@@ -1,0 +1,26 @@
+{
+  "name": "@agent-mobile/host",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "am": "./src/cli.ts",
+    "agent-mobile": "./src/cli.ts"
+  },
+  "exports": "./src/index.ts",
+  "scripts": {
+    "start": "bun src/cli.ts daemon",
+    "pair": "bun src/cli.ts pair"
+  },
+  "dependencies": {
+    "@agent-mobile/protocol": "workspace:*",
+    "@agent-mobile/relay": "workspace:*",
+    "pngjs": "5.0.0",
+    "qrcode": "^1.5.4",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/pngjs": "^6.0.5",
+    "@types/qrcode": "^1.5.4"
+  }
+}

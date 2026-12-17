@@ -1,0 +1,596 @@
+import type { TerminalPalette } from './theme';
+
+/**
+ * 零外部网络依赖、100% 离线内联的高保真终端 TUI 渲染引擎（运行在 react-native-webview 内）：
+ * - 完整支持 24-bit TrueColor (38;2;r;g;b / 48;2;r;g;b)、xterm 256 色与 16 色主题；
+ * - 完整支持主屏幕与备用全屏缓冲区 (?1049h / ?1049l，适配 Claude Code / Codex / OpenCode / AGY / vim / htop)；
+ * - 支持 DEC Mode 2026 (?2026h ... ?2026l) 同步重绘原子提交，彻底消除 TUI 状态栏与 Spinner 闪烁；
+ * - 支持 Box-Drawing 无缝圆角框线对齐、CJK 双宽字符计算、双指捏合无级缩放字号、150ms 防抖自适应 cols×rows 计算，以及可选直通键盘模式。
+ */
+export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSize = 12.5): string {
+  const paletteJson = JSON.stringify(palette);
+  return `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: ${palette.bg}; color: ${palette.fg};
+    overflow: hidden;
+    font-family: "JetBrains Mono", "SF Mono", Menlo, Monaco, "Noto Sans Mono CJK SC", "PingFang SC", ui-monospace, monospace;
+  }
+  #viewport {
+    width: 100%; height: 100%;
+    overflow-y: auto; overflow-x: hidden;
+    padding: 6px 8px;
+    -webkit-overflow-scrolling: touch;
+  }
+  #screen {
+    white-space: pre;
+    font-variant-ligatures: none;
+    line-height: 1.18;
+    letter-spacing: 0;
+    font-size: ${initialFontSize}px;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+  #readerView {
+    display: none;
+    white-space: pre-wrap;
+    word-break: break-word;
+    line-height: 1.5;
+    font-size: 14px;
+    padding: 4px 2px 24px 2px;
+  }
+  .row { min-height: 1.18em; }
+  .cur { background: ${palette.cursor}; color: ${palette.bg}; }
+  #measure {
+    position: absolute; visibility: hidden; top: -9999px; left: -9999px;
+    white-space: pre; line-height: 1.18; font-size: ${initialFontSize}px;
+  }
+  #rawInput {
+    position: fixed; opacity: 0; pointer-events: none; top: 0; left: 0; width: 1px; height: 1px;
+  }
+</style>
+</head>
+<body>
+  <div id="measure">MMMMMMMMMM</div>
+  <input id="rawInput" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" />
+  <div id="viewport">
+    <div id="screen"></div>
+    <div id="readerView"></div>
+  </div>
+<script>
+(function() {
+  const PAL = ${paletteJson};
+  let fontSize = ${initialFontSize};
+  let cols = 72, rows = 28;
+  let readerMode = false;
+  let rawKeyboardEnabled = false;
+  let inSyncFrame = false;
+  let renderPending = false;
+  let totalAckedBytes = 0;
+  let unackedBytes = 0;
+
+  const viewportEl = document.getElementById('viewport');
+  const screenEl = document.getElementById('screen');
+  const readerEl = document.getElementById('readerView');
+  const measureEl = document.getElementById('measure');
+  const rawInputEl = document.getElementById('rawInput');
+
+  function postRN(msg) {
+    if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
+      window.ReactNativeWebView.postMessage(JSON.stringify(msg));
+    }
+  }
+
+  function color256(idx) {
+    if (idx < 16) return PAL.ansi[idx];
+    if (idx < 232) {
+      const n = idx - 16;
+      const r = Math.floor(n / 36), g = Math.floor((n % 36) / 6), b = n % 6;
+      const conv = (v) => (v === 0 ? 0 : 55 + v * 40);
+      return 'rgb(' + conv(r) + ',' + conv(g) + ',' + conv(b) + ')';
+    }
+    const gray = 8 + (idx - 232) * 10;
+    return 'rgb(' + gray + ',' + gray + ',' + gray + ')';
+  }
+
+  function charWidth(cp) {
+    if (cp < 32) return 0;
+    if (
+      (cp >= 0x1100 && cp <= 0x115f) ||
+      (cp >= 0x2e80 && cp <= 0xa4cf && cp !== 0x303f) ||
+      (cp >= 0xac00 && cp <= 0xd7a3) ||
+      (cp >= 0xf900 && cp <= 0xfaff) ||
+      (cp >= 0xfe10 && cp <= 0xfe6f) ||
+      (cp >= 0xff00 && cp <= 0xff60) ||
+      (cp >= 0xffe0 && cp <= 0xffe6) ||
+      (cp >= 0x1f300 && cp <= 0x1faff)
+    ) return 2;
+    return 1;
+  }
+
+  function makeEmptyRow(width) {
+    const arr = new Array(width);
+    for (let i = 0; i < width; i++) arr[i] = { ch: ' ', fg: null, bg: null, b: 0, u: 0, inv: 0, widePad: false };
+    return arr;
+  }
+
+  function createBuffer(w, h, keepScrollback) {
+    const grid = [];
+    for (let r = 0; r < h; r++) grid.push(makeEmptyRow(w));
+    return {
+      grid,
+      scrollback: keepScrollback ? [] : null,
+      cx: 0,
+      cy: 0,
+      savedCx: 0,
+      savedCy: 0,
+      scrollTop: 0,
+      scrollBottom: h - 1,
+    };
+  }
+
+  let mainBuf = createBuffer(cols, rows, true);
+  let altBuf = createBuffer(cols, rows, false);
+  let useAlt = false;
+  let attr = { fg: null, bg: null, b: 0, u: 0, inv: 0 };
+  let escState = 'normal';
+  let escBuf = '';
+
+  function activeBuf() { return useAlt ? altBuf : mainBuf; }
+
+  function resizeBuffers(newCols, newRows) {
+    if (newCols === cols && newRows === rows) return;
+    const adapt = (buf) => {
+      const nextGrid = [];
+      for (let r = 0; r < newRows; r++) {
+        const oldRow = buf.grid[r];
+        const row = makeEmptyRow(newCols);
+        if (oldRow) {
+          const lim = Math.min(oldRow.length, newCols);
+          for (let c = 0; c < lim; c++) row[c] = oldRow[c];
+        }
+        nextGrid.push(row);
+      }
+      buf.grid = nextGrid;
+      buf.cx = Math.min(buf.cx, newCols - 1);
+      buf.cy = Math.min(buf.cy, newRows - 1);
+      buf.scrollTop = 0;
+      buf.scrollBottom = newRows - 1;
+    };
+    adapt(mainBuf);
+    adapt(altBuf);
+    cols = newCols;
+    rows = newRows;
+    scheduleRender();
+  }
+
+  function scrollUp(buf) {
+    const top = buf.scrollTop;
+    const bot = Math.min(buf.scrollBottom, rows - 1);
+    const removed = buf.grid.splice(top, 1)[0];
+    if (buf.scrollback && top === 0 && removed) {
+      buf.scrollback.push(removed);
+      if (buf.scrollback.length > 2500) buf.scrollback.shift();
+    }
+    buf.grid.splice(bot, 0, makeEmptyRow(cols));
+  }
+
+  function scrollDown(buf) {
+    const top = buf.scrollTop;
+    const bot = Math.min(buf.scrollBottom, rows - 1);
+    buf.grid.splice(bot, 1);
+    buf.grid.splice(top, 0, makeEmptyRow(cols));
+  }
+
+  function lineFeed(buf) {
+    if (buf.cy === buf.scrollBottom) scrollUp(buf);
+    else if (buf.cy < rows - 1) buf.cy++;
+  }
+
+  function applySgr(params) {
+    if (params.length === 0) params = [0];
+    for (let i = 0; i < params.length; i++) {
+      const p = params[i];
+      if (p === 0) attr = { fg: null, bg: null, b: 0, u: 0, inv: 0 };
+      else if (p === 1) attr.b = 1;
+      else if (p === 22) attr.b = 0;
+      else if (p === 4) attr.u = 1;
+      else if (p === 24) attr.u = 0;
+      else if (p === 7) attr.inv = 1;
+      else if (p === 27) attr.inv = 0;
+      else if (p >= 30 && p <= 37) attr.fg = PAL.ansi[p - 30 + (attr.b ? 8 : 0)];
+      else if (p === 39) attr.fg = null;
+      else if (p >= 40 && p <= 47) attr.bg = PAL.ansi[p - 40];
+      else if (p === 49) attr.bg = null;
+      else if (p >= 90 && p <= 97) attr.fg = PAL.ansi[p - 90 + 8];
+      else if (p >= 100 && p <= 107) attr.bg = PAL.ansi[p - 100 + 8];
+      else if (p === 38 || p === 48) {
+        const isFg = p === 38;
+        const mode = params[i + 1];
+        if (mode === 5 && i + 2 < params.length) {
+          const col = color256(params[i + 2]);
+          if (isFg) attr.fg = col; else attr.bg = col;
+          i += 2;
+        } else if (mode === 2 && i + 4 < params.length) {
+          const col = 'rgb(' + params[i + 2] + ',' + params[i + 3] + ',' + params[i + 4] + ')';
+          if (isFg) attr.fg = col; else attr.bg = col;
+          i += 4;
+        }
+      }
+    }
+  }
+
+  function handleCsi(seq, finalChar) {
+    const buf = activeBuf();
+    const priv = seq.startsWith('?');
+    const body = priv ? seq.slice(1) : seq;
+    const parts = body.length ? body.split(';').map((x) => parseInt(x || '0', 10)) : [];
+    const n1 = parts[0] || 1;
+    const n2 = parts[1] || 1;
+
+    if (priv) {
+      if (finalChar === 'h' || finalChar === 'l') {
+        const on = finalChar === 'h';
+        for (const code of parts) {
+          if (code === 1049 || code === 47 || code === 1047) {
+            if (on && !useAlt) {
+              mainBuf.savedCx = mainBuf.cx; mainBuf.savedCy = mainBuf.cy;
+              altBuf = createBuffer(cols, rows, false);
+              useAlt = true;
+            } else if (!on && useAlt) {
+              useAlt = false;
+              mainBuf.cx = Math.min(mainBuf.savedCx, cols - 1);
+              mainBuf.cy = Math.min(mainBuf.savedCy, rows - 1);
+            }
+          } else if (code === 2026) {
+            inSyncFrame = on;
+            if (!on) scheduleRender();
+          }
+        }
+      }
+      return;
+    }
+
+    switch (finalChar) {
+      case 'm': applySgr(parts); break;
+      case 'A': buf.cy = Math.max(0, buf.cy - n1); break;
+      case 'B': buf.cy = Math.min(rows - 1, buf.cy + n1); break;
+      case 'C': buf.cx = Math.min(cols - 1, buf.cx + n1); break;
+      case 'D': buf.cx = Math.max(0, buf.cx - n1); break;
+      case 'G': case '\\x60': buf.cx = Math.min(cols - 1, Math.max(0, n1 - 1)); break;
+      case 'd': buf.cy = Math.min(rows - 1, Math.max(0, n1 - 1)); break;
+      case 'H': case 'f':
+        buf.cy = Math.min(rows - 1, Math.max(0, (parts[0] || 1) - 1));
+        buf.cx = Math.min(cols - 1, Math.max(0, (parts[1] || 1) - 1));
+        break;
+      case 'J': {
+        const mode = parts[0] || 0;
+        if (mode === 2 || mode === 3) {
+          for (let r = 0; r < rows; r++) buf.grid[r] = makeEmptyRow(cols);
+          if (mode === 3 && buf.scrollback) buf.scrollback = [];
+        } else if (mode === 0) {
+          for (let c = buf.cx; c < cols; c++) buf.grid[buf.cy][c] = { ch: ' ', fg: null, bg: null, b: 0, u: 0, inv: 0, widePad: false };
+          for (let r = buf.cy + 1; r < rows; r++) buf.grid[r] = makeEmptyRow(cols);
+        } else if (mode === 1) {
+          for (let r = 0; r < buf.cy; r++) buf.grid[r] = makeEmptyRow(cols);
+          for (let c = 0; c <= buf.cx; c++) buf.grid[buf.cy][c] = { ch: ' ', fg: null, bg: null, b: 0, u: 0, inv: 0, widePad: false };
+        }
+        break;
+      }
+      case 'K': {
+        const mode = parts[0] || 0;
+        const row = buf.grid[buf.cy];
+        if (!row) break;
+        const s = mode === 0 ? buf.cx : 0;
+        const e = mode === 1 ? buf.cx + 1 : cols;
+        for (let c = s; c < e; c++) row[c] = { ch: ' ', fg: null, bg: null, b: 0, u: 0, inv: 0, widePad: false };
+        break;
+      }
+      case 'L': {
+        for (let i = 0; i < n1; i++) {
+          buf.grid.splice(buf.scrollBottom, 1);
+          buf.grid.splice(buf.cy, 0, makeEmptyRow(cols));
+        }
+        break;
+      }
+      case 'M': {
+        for (let i = 0; i < n1; i++) {
+          buf.grid.splice(buf.cy, 1);
+          buf.grid.splice(buf.scrollBottom, 0, makeEmptyRow(cols));
+        }
+        break;
+      }
+      case 'r': {
+        buf.scrollTop = Math.max(0, (parts[0] || 1) - 1);
+        buf.scrollBottom = Math.min(rows - 1, (parts[1] || rows) - 1);
+        buf.cx = 0; buf.cy = 0;
+        break;
+      }
+      case 'S': for (let i = 0; i < n1; i++) scrollUp(buf); break;
+      case 'T': for (let i = 0; i < n1; i++) scrollDown(buf); break;
+      case 's': buf.savedCx = buf.cx; buf.savedCy = buf.cy; break;
+      case 'u': buf.cx = buf.savedCx; buf.cy = buf.savedCy; break;
+    }
+  }
+
+  function feedText(str) {
+    for (let i = 0; i < str.length; i++) {
+      // A single PTY frame can contain both a screen switch and text.
+      const buf = activeBuf();
+      const ch = str[i];
+      const cp = str.codePointAt(i);
+      if (cp > 0xffff) i++;
+      const glyph = String.fromCodePoint(cp);
+
+      if (escState === 'esc') {
+        if (ch === '[') { escState = 'csi'; escBuf = ''; }
+        else if (ch === ']') { escState = 'osc'; escBuf = ''; }
+        else if (ch === 'M') {
+          if (buf.cy === buf.scrollTop) scrollDown(buf);
+          else if (buf.cy > 0) buf.cy--;
+          escState = 'normal';
+        } else if (ch === '7') { buf.savedCx = buf.cx; buf.savedCy = buf.cy; escState = 'normal'; }
+        else if (ch === '8') { buf.cx = buf.savedCx; buf.cy = buf.savedCy; escState = 'normal'; }
+        else { escState = 'normal'; }
+        continue;
+      }
+      if (escState === 'csi') {
+        if (cp >= 0x40 && cp <= 0x7e) {
+          handleCsi(escBuf, ch);
+          escState = 'normal';
+        } else {
+          escBuf += ch;
+        }
+        continue;
+      }
+      if (escState === 'osc') {
+        if (ch === '\\x07') escState = 'normal';
+        else if (ch === '\\x1b' && str[i + 1] === '\\\\') { i++; escState = 'normal'; }
+        continue;
+      }
+
+      if (ch === '\\x1b') { escState = 'esc'; continue; }
+      if (ch === '\\r') { buf.cx = 0; continue; }
+      if (ch === '\\n' || ch === '\\x0b' || ch === '\\x0c') { lineFeed(buf); continue; }
+      if (ch === '\\x08') { if (buf.cx > 0) buf.cx--; continue; }
+      if (ch === '\\t') { buf.cx = Math.min(cols - 1, (Math.floor(buf.cx / 8) + 1) * 8); continue; }
+      if (cp < 32) continue;
+
+      const w = charWidth(cp);
+      if (buf.cx + w > cols) {
+        buf.cx = 0;
+        lineFeed(buf);
+      }
+      const row = buf.grid[buf.cy];
+      if (row) {
+        row[buf.cx] = { ch: glyph, fg: attr.fg, bg: attr.bg, b: attr.b, u: attr.u, inv: attr.inv, widePad: false };
+        if (w === 2 && buf.cx + 1 < cols) {
+          row[buf.cx + 1] = { ch: '', fg: attr.fg, bg: attr.bg, b: attr.b, u: attr.u, inv: attr.inv, widePad: true };
+        }
+      }
+      buf.cx += w;
+    }
+    if (!inSyncFrame) scheduleRender();
+  }
+
+  function escapeHtml(s) {
+    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function renderRowHtml(row, isCursorRow, cursorX) {
+    let html = '';
+    let curStyle = '';
+    let spanText = '';
+    for (let c = 0; c < row.length; c++) {
+      const cell = row[c];
+      if (cell.widePad) continue;
+      const isCur = isCursorRow && c === cursorX;
+      let fg = cell.inv ? (cell.bg || PAL.bg) : cell.fg;
+      let bg = cell.inv ? (cell.fg || PAL.fg) : cell.bg;
+      if (isCur) { fg = PAL.bg; bg = PAL.cursor; }
+      let st = '';
+      if (fg) st += 'color:' + fg + ';';
+      if (bg) st += 'background:' + bg + ';';
+      if (cell.b) st += 'font-weight:700;';
+      if (cell.u) st += 'text-decoration:underline;';
+      if (st !== curStyle) {
+        if (spanText) {
+          html += curStyle ? '<span style="' + curStyle + '">' + escapeHtml(spanText) + '</span>' : escapeHtml(spanText);
+          spanText = '';
+        }
+        curStyle = st;
+      }
+      spanText += cell.ch || ' ';
+    }
+    if (spanText) {
+      html += curStyle ? '<span style="' + curStyle + '">' + escapeHtml(spanText) + '</span>' : escapeHtml(spanText);
+    }
+    return '<div class="row">' + html + '</div>';
+  }
+
+  function flushRender() {
+    renderPending = false;
+    const buf = activeBuf();
+    const wasAtBottom = viewportEl.scrollHeight - viewportEl.scrollTop - viewportEl.clientHeight < 42;
+
+    if (readerMode) {
+      const allRows = (buf.scrollback || []).concat(buf.grid);
+      const lines = allRows.map((r) => r.map((c) => (c.widePad ? '' : c.ch)).join('').replace(/\\s+$/, ''));
+      readerEl.textContent = lines.filter((l, idx) => l.length > 0 || idx === lines.length - 1).join('\\n');
+    } else {
+      const parts = [];
+      if (buf.scrollback && !useAlt) {
+        const sb = buf.scrollback;
+        const start = Math.max(0, sb.length - 400);
+        for (let i = start; i < sb.length; i++) parts.push(renderRowHtml(sb[i], false, -1));
+      }
+      for (let r = 0; r < buf.grid.length; r++) {
+        parts.push(renderRowHtml(buf.grid[r], r === buf.cy, buf.cx));
+      }
+      screenEl.innerHTML = parts.join('');
+    }
+    if (wasAtBottom || useAlt) {
+      viewportEl.scrollTop = viewportEl.scrollHeight;
+    }
+  }
+
+  function scheduleRender() {
+    if (renderPending) return;
+    renderPending = true;
+    requestAnimationFrame(flushRender);
+  }
+
+  let resizeTimer = null;
+  function measureAndFit() {
+    measureEl.style.fontSize = fontSize + 'px';
+    screenEl.style.fontSize = fontSize + 'px';
+    const rect = measureEl.getBoundingClientRect();
+    const cw = (rect.width / 10) || (fontSize * 0.6);
+    const ch = rect.height || (fontSize * 1.18);
+    const availW = Math.max(120, viewportEl.clientWidth - 16);
+    const availH = Math.max(80, viewportEl.clientHeight - 12);
+    const nextCols = Math.max(28, Math.min(220, Math.floor(availW / cw)));
+    const nextRows = Math.max(10, Math.min(120, Math.floor(availH / ch)));
+    if (nextCols !== cols || nextRows !== rows) {
+      resizeBuffers(nextCols, nextRows);
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        postRN({ type: 'resize', cols: nextCols, rows: nextRows, fontSize });
+      }, 150);
+    }
+  }
+
+  new ResizeObserver(() => measureAndFit()).observe(viewportEl);
+  setTimeout(measureAndFit, 30);
+
+  // 双指捏合无级缩放终端字号
+  let pinchStartDist = 0;
+  let pinchStartSize = fontSize;
+  viewportEl.addEventListener('touchstart', (e) => {
+    if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      pinchStartDist = Math.hypot(dx, dy);
+      pinchStartSize = fontSize;
+    }
+  }, { passive: true });
+  viewportEl.addEventListener('touchmove', (e) => {
+    if (e.touches.length === 2 && pinchStartDist > 10) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const ratio = Math.hypot(dx, dy) / pinchStartDist;
+      const next = Math.round(Math.min(18, Math.max(9, pinchStartSize * ratio)) * 2) / 2;
+      if (next !== fontSize) {
+        fontSize = next;
+        measureAndFit();
+      }
+    }
+  }, { passive: true });
+
+  // 直通全键盘模式 (用于通用终端 vim / htop)
+  rawInputEl.addEventListener('keydown', (e) => {
+    if (!rawKeyboardEnabled) return;
+    const map = {
+      Enter: '\\r', Backspace: '\\x7f', Tab: '\\t', Escape: '\\x1b',
+      ArrowUp: '\\x1b[A', ArrowDown: '\\x1b[B', ArrowRight: '\\x1b[C', ArrowLeft: '\\x1b[D',
+    };
+    if (e.ctrlKey && e.key.length === 1) {
+      const code = e.key.toUpperCase().charCodeAt(0) - 64;
+      if (code > 0 && code < 32) {
+        e.preventDefault();
+        postRN({ type: 'rawKey', sequence: String.fromCharCode(code) });
+        return;
+      }
+    }
+    if (map[e.key]) {
+      e.preventDefault();
+      postRN({ type: 'rawKey', sequence: map[e.key] });
+    }
+  });
+  rawInputEl.addEventListener('input', () => {
+    if (!rawKeyboardEnabled) { rawInputEl.value = ''; return; }
+    const val = rawInputEl.value;
+    rawInputEl.value = '';
+    if (val) postRN({ type: 'rawKey', sequence: val });
+  });
+
+  let decoder = new TextDecoder('utf-8');
+  let ackTimer;
+  function acknowledge() {
+    clearTimeout(ackTimer);
+    if (!unackedBytes) return;
+    unackedBytes = 0;
+    postRN({ type: 'ack', ackOffset: totalAckedBytes });
+  }
+
+  function resetTerminal() {
+    clearTimeout(ackTimer);
+    unackedBytes = 0;
+    decoder = new TextDecoder('utf-8');
+    escState = 'normal';
+    escBuf = '';
+    attr = { fg: null, bg: null, b: 0, u: 0, inv: 0 };
+    inSyncFrame = false;
+    mainBuf = createBuffer(cols, rows, true);
+    altBuf = createBuffer(cols, rows, false);
+    useAlt = false;
+    flushRender();
+  }
+
+  function decodeB64Utf8(b64) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return { text: decoder.decode(bytes, { stream: true }), byteLen: bytes.byteLength };
+  }
+
+  function handleHostCommand(cmd) {
+    if (cmd.type === 'ptyChunk') {
+      if (cmd.isSnapshotReset) resetTerminal();
+      if (cmd.dataBase64) {
+        const decoded = decodeB64Utf8(cmd.dataBase64);
+        feedText(decoded.text);
+        unackedBytes += decoded.byteLen;
+        totalAckedBytes = cmd.endOffset;
+        clearTimeout(ackTimer);
+        if (unackedBytes >= 65536) acknowledge();
+        else ackTimer = setTimeout(acknowledge, 120);
+      }
+    } else if (cmd.type === 'setReaderMode') {
+      readerMode = Boolean(cmd.enabled);
+      screenEl.style.display = readerMode ? 'none' : 'block';
+      readerEl.style.display = readerMode ? 'block' : 'none';
+      flushRender();
+    } else if (cmd.type === 'setRawKeyboard') {
+      rawKeyboardEnabled = Boolean(cmd.enabled);
+      if (rawKeyboardEnabled) {
+        rawInputEl.style.pointerEvents = 'auto';
+        rawInputEl.focus();
+      } else {
+        rawInputEl.blur();
+      }
+    } else if (cmd.type === 'setFontSize') {
+      fontSize = cmd.fontSize;
+      measureAndFit();
+    } else if (cmd.type === 'reset') {
+      resetTerminal();
+    }
+  }
+
+  window.addEventListener('message', (ev) => {
+    try { handleHostCommand(typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data); } catch {}
+  });
+  document.addEventListener('message', (ev) => {
+    try { handleHostCommand(typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data); } catch {}
+  });
+})();
+</script>
+</body>
+</html>`;
+}

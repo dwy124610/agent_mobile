@@ -1,0 +1,34 @@
+{
+  "name": "agent_mobile",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test packages/",
+    "test:harness": "bun test scripts/harness-e2e.test.ts",
+    "relay": "bun run --cwd packages/relay start",
+    "host": "bun run --cwd packages/host start",
+    "pair": "bun run --cwd packages/host pair",
+    "mobile": "bun run --cwd apps/mobile start",
+    "open": "bun packages/host/src/cli.ts open",
+    "build:host": "bun build packages/host/src/cli.ts --target=bun --outfile=distribution/dist/host.js --metafile=distribution/dist/metafile.json && bun scripts/notices.ts",
+    "build:relay": "bun build packages/relay/src/cli.ts --target=bun --outfile=packages/relay/dist/relay.js",
+    "pack:host": "bun run build:host && cd distribution && npm pack",
+    "check": "bun run typecheck && bun test && bun run build:host && bun run build:relay",
+    "test:browser": "bun scripts/browser-smoke.mjs",
+    "test:public": "AM_TEST_PUBLIC=1 bun test scripts/harness-e2e.test.ts",
+    "test:simulator": "bun scripts/simulator-smoke.ts",
+    "release:stage": "sh scripts/stage-release.sh"
+  },
+  "devDependencies": {
+    "@agent-mobile/protocol": "workspace:*",
+    "@types/bun": "^1.4.0",
+    "playwright-core": "^1.66.0",
+    "typescript": "~5.9.3"
+  }
+}

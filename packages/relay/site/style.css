@@ -1,0 +1,30 @@
+:root{color-scheme:dark;--mint:#78e5b0;--text:#f7f9fd;--line:#2c313b;--muted:#a6afbd;font:16px/1.7 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;background:#0e1014;color:var(--text)}
+*{box-sizing:border-box}
+body{width:min(1030px,90%);margin:0 auto}
+header,footer,.intro,.row,.command,strong{display:flex;justify-content:space-between;align-items:center;gap:12px}
+header{padding:21px 0;border-bottom:1px solid var(--line)}
+strong{font-size:20px;letter-spacing:-.4px}
+b{display:inline-grid;place-content:center;line-height:32px;width:32px;background:var(--mint);border-radius:9px;color:#082116;font-family:monospace}
+h1,h2,p{margin:0}
+h1{font-size:clamp(32px,4.3vw,53px);line-height:1.26;letter-spacing:-1px;margin:15px 0 18px}
+h2{font-size:18px;font-weight:600}
+a{color:var(--mint);text-decoration:none}
+a:hover{text-decoration:underline}
+#health{font-size:14px}
+#health.online:before{content:'●';font-size:12px;margin-right:8px}
+.eyebrow,i{font:600 13px ui-monospace,monospace;letter-spacing:1.5px;color:var(--mint)}
+.intro{padding:48px 0 38px}
+.intro p{max-width:485px}
+.system{width:40%}
+section{background:#181b21;border:1px solid var(--line);border-radius:13px;padding:22px 25px}
+p,span,small{color:var(--muted)}
+small,span,footer{font-size:14px}
+.command{background:#090c10;padding:14px 14px 14px 20px;margin:13px 0;border:1px solid var(--line);border-radius:8px}
+code{font:14px/1.7 ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere;color:var(--text)}
+button{background:var(--mint);border:0;border-radius:7px;color:#082116;cursor:pointer;padding:11px 17px;flex-shrink:0;font-size:14px;font-weight:620;min-height:44px}
+button:hover{background:#a1f0cd}
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:46px;margin:35px 0 47px}
+article h2{margin:8px 0}
+article p{font-size:15px}
+footer{border-top:1px solid var(--line);padding:20px 0}
+@media(max-width:750px){.steps{grid-template-columns:1fr;gap:20px}.system{display:none}.intro{padding:32px 0}.command,.row{flex-direction:column;align-items:stretch;gap:6px}.command{padding:15px;gap:16px}section{padding:18px}footer span{font-size:12px}small,span{font-size:13px}}

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Agent Mobile · 安装与连接</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/site.js"></script>
+</head>
+<body>
+  <header><strong><b>›_</b> Agent Mobile</strong><a id="health" href="/health">检查中继</a></header>
+  <main>
+    <div class="intro">
+      <div>
+        <div class="eyebrow">HOST CLI &nbsp; / &nbsp; v1.0.1</div>
+        <h1>电脑上运行脚本，<br>手机上接管终端。</h1>
+        <p>在 Mac 或 Linux 上安装宿主服务。用本机浏览器管理脚本和配对设备，手机通过加密中继连接电脑。</p>
+      </div>
+      <svg class="system" viewBox="0 0 380 230" fill="none" aria-hidden="true">
+        <defs>
+          <pattern id="dots" width="15" height="15" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="1" fill="#323e49"/></pattern>
+          <linearGradient id="glass" x2="1" y2="1"><stop stop-color="#23392f"/><stop offset="1" stop-color="#10161a"/></linearGradient>
+        </defs>
+        <rect width="380" height="230" fill="url(#dots)"/>
+        <g stroke="#78e5b0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path stroke-dasharray="3 7" d="M170 116h126"/>
+          <rect x="21" y="52" width="156" height="110" rx="11" fill="url(#glass)"/>
+          <path d="M6 170h185l-10 8H16zM65 95l16 14-16 14m29 0h25"/>
+          <circle cx="225" cy="116" r="23" fill="#10241f"/>
+          <rect x="217" y="113" width="16" height="12" rx="2"/>
+          <path d="M220 113v-4a5 5 0 0 1 10 0v4"/>
+          <rect x="275" y="36" width="78" height="159" rx="14" fill="url(#glass)"/>
+          <path d="M305 46h18m-18 139h18M297 86h28m-28 12h17m-17 12h34m-34 12h20m-20 24 6 5-6 5m14 0h8"/>
+        </g>
+      </svg>
+    </div>
+    <section>
+      <div class="row"><h2>安装宿主服务</h2><span>Node.js 20+ · npm · x64 / arm64</span></div>
+      <div class="command">
+        <code id="install">npm install -g --allow-remote=root https://am.dwy520ryj.xin/releases/agent-mobile-host-1.0.1.tgz &amp;&amp; am start</code>
+        <button id="copy">复制命令</button>
+      </div>
+      <small>此命令从本站下载 npm 包，安装后自动打开本机控制台。<a href="/releases/agent-mobile-host-1.0.1.tgz.sha256">校验 SHA-256 ↗</a></small>
+    </section>
+    <div class="steps">
+      <article><i>01</i><h2>运行本机脚本</h2><p>在「脚本工作台」创建命令、指定目录，查看输出与退出码。终端中按 Ctrl+C 可停止宿主服务。</p></article>
+      <article><i>02</i><h2>连接你的手机</h2><p>按照<a href="https://github.com/dwy124610/agent_mobile#手机端">源码说明</a>启动手机 App，在「设备绑定」生成二维码。仅授权可信设备，配对码五分钟内一次有效。</p></article>
+      <article><i>03</i><h2>管理访问权限</h2><p>在运行服务的电脑上执行 <code>am open</code> 回到管理页。解绑后，手机需重新扫码才能操作终端。</p></article>
+    </div>
+  </main>
+  <footer><span>本机管理页仅在 127.0.0.1 开放</span><a href="https://github.com/dwy124610/agent_mobile">GitHub ↗</a></footer>
+</body>
+</html>

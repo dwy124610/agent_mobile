@@ -1,0 +1,40 @@
+{
+  "name": "agent-mobile-host",
+  "version": "1.0.1",
+  "description": "Local terminal host and browser console for Agent Mobile on macOS and Linux",
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dwy124610/agent_mobile.git",
+    "directory": "distribution"
+  },
+  "bin": {
+    "am": "bin/am.cjs",
+    "agent-mobile": "bin/am.cjs",
+    "agent-mobile-host": "bin/am.cjs"
+  },
+  "files": [
+    "bin/am.cjs",
+    "dist/host.js",
+    "THIRD_PARTY_NOTICES.txt"
+  ],
+  "os": [
+    "darwin",
+    "linux"
+  ],
+  "cpu": [
+    "x64",
+    "arm64"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "optionalDependencies": {
+    "@oven/bun-darwin-aarch64": "1.4.5",
+    "@oven/bun-darwin-x64": "1.4.5",
+    "@oven/bun-linux-aarch64": "1.4.5",
+    "@oven/bun-linux-x64": "1.4.5",
+    "@oven/bun-linux-aarch64-musl": "1.4.5",
+    "@oven/bun-linux-x64-musl": "1.4.5"
+  }
+}

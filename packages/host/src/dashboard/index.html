@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="icon" href="data:,">
+  <title>Agent Mobile · 本机控制台</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap top">
+      <div class="brand"><span class="logo" data-icon="terminal"></span>Agent Mobile</div>
+      <nav aria-label="控制台">
+        <button data-tab="workspace" class="selected" data-icon="grid">脚本工作台</button>
+        <button data-tab="devices" data-icon="phone">设备绑定</button>
+        <button data-tab="agents" data-icon="layers">Agent 配置</button>
+      </nav>
+      <div class="end">
+        <span class="state" id="relayState" role="status">连接中</span>
+        <button class="icon" id="settings" aria-label="中继设置" data-icon="settings"></button>
+      </div>
+    </div>
+  </header>
+  <main class="wrap" hidden>
+    <div class="titlebar">
+      <div>
+        <h1 id="pageTitle">脚本工作台</h1>
+        <div class="row small muted host"><span data-icon="computer" id="host"></span><span id="os"></span><span id="summary"></span></div>
+      </div>
+      <button class="primary" id="create" data-icon="plus">新建脚本</button>
+    </div>
+    <section id="workspace">
+      <div class="columns">
+        <article>
+          <div class="bar">
+            <h2>脚本库 <small id="count"></small></h2>
+            <label class="search" data-icon="search"><input type="search" id="search" aria-label="搜索脚本" placeholder="搜索脚本"></label>
+          </div>
+          <div id="library" class="list"></div>
+        </article>
+        <article id="console">
+          <div class="bar">
+            <h2 data-icon="terminal">运行输出</h2>
+            <div class="row">
+              <button id="copy" class="icon" data-icon="copy" aria-label="复制输出"></button>
+              <button id="expand" class="icon" data-icon="expand" aria-label="展开或收起输出"></button>
+            </div>
+          </div>
+          <div class="terminal" tabindex="0" role="region" aria-label="脚本输出">
+            <div class="folder" data-icon="folder"><span id="cwd"></span></div>
+            <pre id="cmd"></pre>
+            <pre id="log"></pre>
+            <span id="cursor"></span>
+          </div>
+          <div class="bar controls">
+            <span id="status" role="status">选择脚本后运行</span>
+            <button class="primary" id="run" data-icon="play">运行脚本</button>
+          </div>
+        </article>
+      </div>
+      <article class="history">
+        <div class="bar"><h2 data-icon="history">运行记录</h2><span class="muted small">本次启动 · 最近 25 条</span></div>
+        <div id="records"></div>
+      </article>
+    </section>
+    <section id="devices" hidden>
+      <div class="columns">
+        <article class="pad pairing">
+          <h2 data-icon="scan">绑定新设备</h2>
+          <p>在手机上打开 Agent Mobile，扫描一次性二维码或粘贴配对链接。绑定将允许设备操作本机终端。</p>
+          <div id="qrArea">
+            <div data-icon="scan" id="placeholder"></div>
+            <img hidden id="qr" alt="一次性手机配对二维码" width="260" height="260">
+          </div>
+          <p id="expiry"></p>
+          <div class="row center">
+            <button class="primary" id="generate" data-icon="scan">生成配对码</button>
+            <button hidden id="copyLink" class="outline" data-icon="copy">复制链接</button>
+          </div>
+        </article>
+        <article>
+          <div class="bar"><h2 data-icon="phone">已绑定设备 <small id="deviceCount"></small></h2></div>
+          <div id="deviceList"></div>
+        </article>
+      </div>
+    </section>
+    <section id="agents" hidden>
+      <article>
+        <div class="bar"><h2 data-icon="layers">手机底部菜单</h2><span class="small muted">保存后同步到已连接设备</span></div>
+        <div id="agentList"></div>
+      </article>
+    </section>
+    <footer><span data-icon="lock">仅限本机访问</span><button id="endpoint" data-icon="link"></button></footer>
+  </main>
+  <article class="pad locked" id="locked" hidden>
+    <h1 data-icon="lock">打开本机控制台</h1>
+    <p>在这台电脑的终端运行以下命令，浏览器会自动打开已授权的页面。</p><pre>am open</pre>
+    <p>如从源码启动，请在项目目录运行 <code>bun run open</code>。</p>
+    <button class="outline" id="retry">重新连接</button>
+  </article>
+  <dialog id="editor">
+    <form>
+      <div class="row between"><h2 id="editorTitle">新建脚本</h2><button type="button" class="icon" data-close data-icon="x" aria-label="关闭"></button></div>
+      <input type="hidden" name="id">
+      <label>脚本名称<input required maxlength="64" name="name" placeholder="例如，运行单元测试"></label>
+      <label>工作目录<input required maxlength="2048" name="cwd" spellcheck="false" placeholder="~/projects/app"></label>
+      <label>Shell 命令<textarea required rows="5" maxlength="8192" name="command" placeholder="npm test" spellcheck="false"></textarea></label>
+      <p>命令由本机 /bin/sh 执行。请勿在脚本中保存密钥。</p>
+      <div class="row"><button type="button" class="danger" id="remove">删除脚本</button><button class="primary push">保存脚本</button></div>
+    </form>
+  </dialog>
+  <dialog id="relay">
+    <form>
+      <div class="row between"><h2>中继设置</h2><button type="button" class="icon" data-close data-icon="x" aria-label="关闭"></button></div>
+      <label>中继域名或局域网地址<input required name="relayEndpoint" maxlength="256" spellcheck="false"></label>
+      <p>公网默认使用 WSS。切换中继将断开现有连接，手机需要使用相同地址重新绑定。</p>
+      <div class="row between"><button type="button" id="reset">恢复默认</button><button class="primary">保存并重连</button></div>
+    </form>
+  </dialog>
+  <div id="toast" role="alert" hidden></div>
+</body>
+</html>

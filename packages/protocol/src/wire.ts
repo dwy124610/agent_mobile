@@ -1,0 +1,188 @@
+import { z } from 'zod';
+
+export const DEFAULT_RELAY_DOMAIN = 'am.dwy520ryj.xin';
+export const PAIR_DEEP_LINK_SCHEME = 'agent-mobile';
+export const MAX_ENVELOPE_BYTES = 1_572_864;
+
+const PROTO_SEP = ':' + '//';
+
+export interface NormalizedRelayEndpoints {
+  wsBase: string;
+  httpBase: string;
+  displayHost: string;
+  isSecure: boolean;
+}
+
+export function normalizeRelayEndpoints(rawRelayInput?: string): NormalizedRelayEndpoints {
+  const trimmed = (rawRelayInput ?? '').trim() || DEFAULT_RELAY_DOMAIN;
+  const sepIdx = trimmed.indexOf(PROTO_SEP);
+  let scheme = '';
+  let remainder = trimmed;
+  if (sepIdx > 0) {
+    scheme = trimmed.slice(0, sepIdx).toLowerCase();
+    remainder = trimmed.slice(sepIdx + PROTO_SEP.length);
+  }
+  const hostPort = remainder.replace(/\/+$/, '');
+  const match = /^(\[[\da-f:]+\]|[a-z0-9_-]+(?:\.[a-z0-9_-]+)*)(?::(\d{1,5}))?$/i.exec(hostPort);
+  if (!['', 'wss', 'ws', 'https', 'http'].includes(scheme) || !match ||
+      (match[2] && (Number(match[2]) < 1 || Number(match[2]) > 65535))) {
+    throw new Error('请填写有效的中继域名或 IP:端口，不要包含路径和账号');
+  }
+  const host = match[1]!.toLowerCase();
+  const isLocal = host === 'localhost' || host === '[::1]' ||
+    (/^\d+\.\d+\.\d+\.\d+$/.test(host) && /^(127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host));
+  try {
+    new URL('https://' + hostPort);
+  } catch {
+    throw new Error('中继地址无效');
+  }
+  const isSecure =
+    scheme === 'wss' || scheme === 'https' ? true : scheme === 'ws' || scheme === 'http' ? false : !isLocal;
+
+  const wsProto = (isSecure ? 'wss' : 'ws') + PROTO_SEP;
+  const httpProto = (isSecure ? 'https' : 'http') + PROTO_SEP;
+  return {
+    wsBase: `${wsProto}${hostPort}`,
+    httpBase: `${httpProto}${hostPort}`,
+    displayHost: hostPort,
+    isSecure,
+  };
+}
+
+export const transportIdSchema = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/);
+export const base64TokenSchema = z.string().regex(/^[A-Za-z0-9_-]{16,512}$/);
+export const envelopeQosSchema = z.enum(['high', 'droppable']).default('high');
+export type EnvelopeQos = z.infer<typeof envelopeQosSchema>;
+
+export const envelopeSchema = z.object({
+  v: z.literal(1),
+  senderId: transportIdSchema,
+  targetId: transportIdSchema,
+  iv: z.string().regex(/^[A-Za-z0-9_-]{16}$/),
+  ct: z.string().min(16).max(MAX_ENVELOPE_BYTES),
+  qos: envelopeQosSchema.optional(),
+});
+export type EncryptedEnvelope = z.infer<typeof envelopeSchema>;
+
+export const pairingUriPayloadSchema = z.object({
+  v: z.literal(1),
+  relay: z.string().min(3).max(256),
+  hostId: transportIdSchema,
+  secret: base64TokenSchema,
+  pub: base64TokenSchema,
+  name: z.string().min(1).max(80),
+});
+export type PairingUriPayload = z.infer<typeof pairingUriPayloadSchema>;
+
+export function buildPairingUri(payload: PairingUriPayload): string {
+  const params = new URLSearchParams({
+    v: '1',
+    relay: payload.relay,
+    hostId: payload.hostId,
+    secret: payload.secret,
+    pub: payload.pub,
+    name: payload.name,
+  });
+  return `${PAIR_DEEP_LINK_SCHEME}${PROTO_SEP}pair?${params.toString()}`;
+}
+
+export function parsePairingUri(uri: string): PairingUriPayload {
+  const trimmed = uri.trim();
+  const prefix = `${PAIR_DEEP_LINK_SCHEME}${PROTO_SEP}pair?`;
+  if (!trimmed.startsWith(prefix)) {
+    throw new Error(`无效的 Agent Mobile 配对链接（需以 ${PAIR_DEEP_LINK_SCHEME} 开头）`);
+  }
+  const params = new URLSearchParams(trimmed.slice(prefix.length));
+  return pairingUriPayloadSchema.parse({
+    v: Number(params.get('v')),
+    relay: params.get('relay') ?? DEFAULT_RELAY_DOMAIN,
+    hostId: params.get('hostId') ?? '',
+    secret: params.get('secret') ?? '',
+    pub: params.get('pub') ?? '',
+    name: params.get('name') ?? 'Mac Host',
+  });
+}
+
+export const pairClaimSchema = z.object({
+  hostId: transportIdSchema,
+  otp: base64TokenSchema,
+  mobileId: transportIdSchema,
+  deviceName: z.string().min(1).max(80),
+  mobilePubKey: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  proof: base64TokenSchema,
+});
+export type PairClaimRequest = z.infer<typeof pairClaimSchema>;
+
+export const welcomePayloadSchema = z.object({
+  hostId: transportIdSchema,
+  hostName: z.string(),
+  platform: z.enum(['darwin', 'linux', 'win32']),
+  relayAccessToken: base64TokenSchema,
+  pairedAt: z.string(),
+});
+export type WelcomePayload = z.infer<typeof welcomePayloadSchema>;
+
+export const hostAuthSchema = z.object({
+  type: z.literal('host.auth'),
+  publicKey: base64TokenSchema,
+  signature: base64TokenSchema,
+});
+
+export const mobileAuthSchema = z.object({
+  type: z.literal('mobile.auth'),
+  mobileId: transportIdSchema,
+  accessToken: base64TokenSchema,
+});
+
+export const hostRelayControlSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('mobile.authorizations'),
+    devices: z.array(z.object({ mobileId: transportIdSchema, authHash: base64TokenSchema })).max(64),
+  }),
+  z.object({
+    type: z.literal('mobile.revoke'),
+    mobileId: transportIdSchema,
+  }),
+  z.object({
+    type: z.literal('pair.registerOtp'),
+    requestId: z.string().min(1).max(64),
+    otpHash: base64TokenSchema,
+    ttlSec: z.number().int().min(30).max(900),
+  }),
+  z.object({
+    type: z.literal('pair.accept'),
+    claimId: transportIdSchema,
+    mobileId: transportIdSchema,
+    authHash: base64TokenSchema,
+    encryptedWelcome: envelopeSchema,
+  }),
+  z.object({
+    type: z.literal('pair.reject'),
+    claimId: transportIdSchema,
+    reason: z.string().optional(),
+  }),
+]);
+export type HostRelayControl = z.infer<typeof hostRelayControlSchema>;
+
+export const relayToPeerControlSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('relay.challenge'), nonce: base64TokenSchema }),
+  z.object({ type: z.literal('relay.authenticated') }),
+  z.object({ type: z.literal('host.presence'), online: z.boolean() }),
+  z.object({ type: z.literal('mobile.presence'), mobileId: transportIdSchema, online: z.boolean() }),
+  z.object({ type: z.literal('device.revoked') }),
+  z.object({
+    type: z.literal('pair.otpRegistered'),
+    requestId: z.string(),
+    expiresAt: z.string(),
+  }),
+  z.object({
+    type: z.literal('pair.request'),
+    claimId: transportIdSchema,
+    otpHash: base64TokenSchema,
+    mobileId: transportIdSchema,
+    deviceName: z.string().min(1).max(80),
+    mobilePubKey: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+    proof: base64TokenSchema,
+  }),
+]);
+export type RelayToPeerControl = z.infer<typeof relayToPeerControlSchema>;

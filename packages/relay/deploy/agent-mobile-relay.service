@@ -1,0 +1,28 @@
+[Unit]
+Description=Agent Mobile encrypted relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=/opt/agent_mobile
+Environment=NODE_ENV=production
+Environment=AM_RELAY_HOST=127.0.0.1
+Environment=AM_RELAY_PORT=8790
+Environment=AM_RELAY_DOMAIN=am.dwy520ryj.xin
+ExecStart=/opt/agent_mobile/runtime/node_modules/@oven/bun-linux-x64/bin/bun /opt/agent_mobile/relay.js
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65535
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=384M
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

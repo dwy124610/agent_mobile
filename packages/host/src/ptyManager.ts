@@ -1,0 +1,632 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
+import { randomId } from '@agent-mobile/protocol';
+import type {
+  AgentProfileConfig,
+  DirectoryListing,
+  GitDiffFileItem,
+  PendingApprovalPrompt,
+  PtyStreamChunk,
+  SessionStatus,
+  TerminalSessionSummary,
+} from '@agent-mobile/protocol';
+import type { AccountAndQuotaManager } from './accounts';
+import { resolveExecutableOnHost } from './agents';
+import {
+  ByteOffsetRingBuffer,
+  PtyFrameCoalescer,
+  detectApprovalPromptFromTail,
+  extractLastPreviewLine,
+} from './ringBuffer';
+
+interface ManagedSession {
+  summary: TerminalSessionSummary;
+  proc: ReturnType<typeof Bun.spawn>;
+  ring: ByteOffsetRingBuffer;
+  coalescer: PtyFrameCoalescer;
+  subscribers: Map<string, { ack: number; sent: number }>;
+  promptTimer?: ReturnType<typeof setTimeout>;
+  pendingEchoAckId?: string;
+  idleTimer?: ReturnType<typeof setTimeout>;
+}
+
+export interface PtyManagerCallbacks {
+  onPtyChunk: (mobileIds: string[], chunk: PtyStreamChunk) => void;
+  onStatusChanged: (summary: TerminalSessionSummary) => void;
+  onSessionListChanged: () => void;
+}
+
+function runGitSafe(cwd: string, args: string[]): string | undefined {
+  try {
+    return execFileSync('git', args, {
+      cwd,
+      encoding: 'utf-8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 3000,
+    }).trimEnd();
+  } catch {
+    return undefined;
+  }
+}
+
+export class PtySessionManager {
+  private readonly hostId: string;
+  private readonly dashboardPort: number;
+  private readonly accountMgr: AccountAndQuotaManager;
+  private readonly callbacks: PtyManagerCallbacks;
+  private readonly sessions = new Map<string, ManagedSession>();
+  private readonly tmuxBin: string | undefined;
+  private rssTimer?: ReturnType<typeof setInterval>;
+
+  constructor(
+    hostId: string,
+    dashboardPort: number,
+    accountMgr: AccountAndQuotaManager,
+    callbacks: PtyManagerCallbacks,
+  ) {
+    this.hostId = hostId;
+    this.dashboardPort = dashboardPort;
+    this.accountMgr = accountMgr;
+    this.callbacks = callbacks;
+    this.tmuxBin = resolveExecutableOnHost('tmux');
+    this.rssTimer = setInterval(() => this.refreshMemoryMetrics(), 10_000);
+  }
+
+  get isTmuxAvailable(): boolean {
+    return Boolean(this.tmuxBin);
+  }
+
+  listSummaries(agentFilter?: string): TerminalSessionSummary[] {
+    const all = Array.from(this.sessions.values()).map((s) => ({
+      ...s.summary,
+      latestOffset: s.ring.latestOffset,
+    }));
+    const filtered = agentFilter ? all.filter((s) => s.agentId === agentFilter) : all;
+    const rank = (st: SessionStatus) =>
+      st === 'waiting_input' ? 0 : st === 'working' ? 1 : st === 'idle' ? 2 : 3;
+    return filtered.sort(
+      (a, b) => rank(a.status) - rank(b.status) || b.updatedAt.localeCompare(a.updatedAt),
+    );
+  }
+
+  getSession(sessionId: string): ManagedSession | undefined {
+    return this.sessions.get(sessionId);
+  }
+
+  getSessionCleanTranscript(sessionId: string, maxBytes = 24_000): string {
+    const s = this.sessions.get(sessionId);
+    return s ? s.ring.tailCleanText(maxBytes) : '';
+  }
+
+  createSession(opts: {
+    agentProfile?: AgentProfileConfig;
+    agentId: string;
+    cwd: string;
+    title?: string;
+    customCommand?: string;
+    extraArgs?: string[];
+    accountSlotId?: string;
+    worktreeBranch?: string;
+    initialPrompt?: string;
+    cols: number;
+    rows: number;
+    resumeToken?: string;
+  }): TerminalSessionSummary {
+    let targetCwd = resolve(opts.cwd.replace(/^~(?=$|\/)/, homedir()));
+    if (!existsSync(targetCwd)) {
+      targetCwd = homedir();
+    }
+
+    let isWorktree = false;
+    if (opts.worktreeBranch && opts.worktreeBranch.trim()) {
+      const branch = opts.worktreeBranch.trim().replace(/[^A-Za-z0-9._/-]/g, '-');
+      const repoRoot = runGitSafe(targetCwd, ['rev-parse', '--show-toplevel']);
+      if (repoRoot) {
+        const wtParent = join(dirname(repoRoot), `${basename(repoRoot)}-worktrees`);
+        mkdirSync(wtParent, { recursive: true });
+        const wtPath = join(wtParent, branch.replace(/\//g, '-'));
+        if (!existsSync(wtPath)) {
+          try {
+            execFileSync('git', ['worktree', 'add', '-b', branch, wtPath], {
+              cwd: repoRoot,
+              stdio: 'ignore',
+              timeout: 8000,
+            });
+          } catch {
+            // 若分支已存在，直接检出已有分支为 worktree
+            try {
+              execFileSync('git', ['worktree', 'add', wtPath, branch], {
+                cwd: repoRoot,
+                stdio: 'ignore',
+                timeout: 8000,
+              });
+            } catch {
+              // fallback to original cwd
+            }
+          }
+        }
+        if (existsSync(wtPath)) {
+          targetCwd = wtPath;
+          isWorktree = true;
+        }
+      }
+    }
+
+    const gitBranch = runGitSafe(targetCwd, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    const sessionId = `am_${randomId().slice(0, 10)}`;
+
+    let executable: string;
+    let cmdArgs: string[] = [];
+    const shell = process.env.SHELL || (process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash');
+    if (opts.customCommand) {
+      executable = shell;
+      cmdArgs = ['-lc', opts.customCommand];
+    } else if (opts.agentId === 'shell') {
+      executable = shell;
+      cmdArgs = ['-l'];
+    } else if (opts.agentProfile) {
+      const resolvedBin =
+        opts.agentProfile.resolvedBinaryPath ??
+        resolveExecutableOnHost(opts.agentProfile.command) ??
+        opts.agentProfile.command;
+      executable = resolvedBin;
+      cmdArgs = [...opts.agentProfile.defaultArgs, ...(opts.extraArgs ?? [])];
+    } else {
+      executable = resolveExecutableOnHost(opts.agentId) ?? opts.agentId;
+      cmdArgs = opts.extraArgs ?? [];
+    }
+
+    const { slot, env: accountEnv } = this.accountMgr.resolveSlotForSession(
+      opts.agentId,
+      opts.accountSlotId,
+    );
+
+    const extraPath = [
+      '/opt/homebrew/bin',
+      '/usr/local/bin',
+      join(homedir(), '.local', 'bin'),
+      join(homedir(), '.grok', 'bin'),
+      join(homedir(), '.bun', 'bin'),
+      process.env.PATH ?? '/usr/bin:/bin',
+    ].join(':');
+
+    const childEnv: Record<string, string> = {
+      ...(process.env as Record<string, string>),
+      ...(opts.agentProfile?.envOverrides ?? {}),
+      ...accountEnv,
+      PATH: extraPath,
+      TERM: 'xterm-256color',
+      COLORTERM: 'truecolor',
+      LANG: process.env.LANG || 'en_US.UTF-8',
+      AM_SESSION_ID: sessionId,
+      AM_HOST_ID: this.hostId,
+      AM_DASHBOARD_PORT: String(this.dashboardPort),
+    };
+
+    const ring = new ByteOffsetRingBuffer();
+    // A shared tmux server inherits the first session's environment. Never mix account credentials.
+    const useTmux = this.tmuxBin && !slot && !opts.agentProfile?.envOverrides &&
+      !opts.customCommand && process.env.AM_DISABLE_TMUX !== '1';
+    let tmuxSessionName: string | undefined;
+
+    let spawnCmd = [executable, ...cmdArgs];
+    if (useTmux && this.tmuxBin) {
+      const quotedInner = [executable, ...cmdArgs]
+        .map((part) => `'${part.replace(/'/g, `'\\''`)}' `)
+        .join('')
+        .trim();
+      try {
+        execFileSync(
+          this.tmuxBin,
+          ['new-session', '-d', '-s', sessionId, '-c', targetCwd, '-x', String(opts.cols), '-y', String(opts.rows), quotedInner],
+          { env: childEnv, stdio: 'ignore', timeout: 4000 },
+        );
+        tmuxSessionName = sessionId;
+        spawnCmd = [this.tmuxBin, 'attach-session', '-t', sessionId];
+        execFileSync(this.tmuxBin, ['set-option', '-t', sessionId, 'status', 'off'], {
+          env: childEnv,
+          stdio: 'ignore',
+        });
+      } catch {
+        // Use the native PTY when new-session failed. Never start a command twice.
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const displayTitle =
+      opts.title?.trim() ||
+      `${opts.agentProfile?.shortLabel ?? (opts.agentId === 'shell' ? 'Shell' : opts.agentId)} · ${basename(targetCwd) || 'Home'}`;
+
+    const summary: TerminalSessionSummary = {
+      sessionId,
+      backend: tmuxSessionName ? 'tmux' : 'bun_pty',
+      tmuxSessionName,
+      hostId: this.hostId,
+      title: displayTitle,
+      agentId: opts.agentId,
+      command: [basename(executable), ...cmdArgs].join(' '),
+      cwd: targetCwd,
+      gitBranch,
+      isWorktree,
+      pinnedAccountSlotId: slot?.slotId,
+      pinnedAccountLabel: slot?.label,
+      status: 'idle',
+      lastLinePreview: `已启动 ${displayTitle}`,
+      memoryRssMb: 12,
+      cols: opts.cols,
+      rows: opts.rows,
+      latestOffset: 0,
+      startedAt: nowIso,
+      updatedAt: nowIso,
+      resumeToken: opts.resumeToken,
+    };
+
+    const coalescer = new PtyFrameCoalescer((merged) => {
+      this.handleCoalescedOutput(sessionId, merged);
+    });
+
+    const proc = Bun.spawn(spawnCmd, {
+      cwd: targetCwd,
+      env: childEnv,
+      terminal: {
+        cols: opts.cols,
+        rows: opts.rows,
+        data(_term, data) {
+          coalescer.push(data);
+        },
+      },
+    });
+
+    const managed: ManagedSession = {
+      summary,
+      proc,
+      ring,
+      coalescer,
+      subscribers: new Map(),
+    };
+    this.sessions.set(sessionId, managed);
+
+    proc.exited.then((code) => {
+      clearTimeout(managed.promptTimer);
+      if (this.sessions.get(sessionId) !== managed) return;
+      managed.coalescer.flushNow();
+      if (managed.idleTimer) clearTimeout(managed.idleTimer);
+      managed.summary.status = 'exited';
+      managed.summary.exitCode = code;
+      managed.summary.pendingApproval = undefined;
+      managed.summary.updatedAt = new Date().toISOString();
+      this.callbacks.onStatusChanged({ ...managed.summary, latestOffset: managed.ring.latestOffset });
+      this.callbacks.onSessionListChanged();
+    });
+
+    if (opts.initialPrompt && opts.initialPrompt.trim()) {
+      managed.promptTimer = setTimeout(() => {
+        if (this.sessions.get(sessionId) !== managed || managed.summary.status === 'exited' ||
+            !proc.terminal || proc.terminal.closed) return;
+        this.sendInput(sessionId, {
+          text: opts.initialPrompt!.trim(),
+          submit: true,
+          bracketedPaste: true,
+        });
+      }, 650);
+    }
+
+    this.callbacks.onSessionListChanged();
+    return summary;
+  }
+
+  private handleCoalescedOutput(sessionId: string, merged: Uint8Array): void {
+    const s = this.sessions.get(sessionId);
+    if (!s) return;
+    const { startOffset, endOffset } = s.ring.append(merged);
+    s.summary.latestOffset = endOffset;
+    s.summary.updatedAt = new Date().toISOString();
+
+    const tailClean = s.ring.tailCleanText(4096);
+    const preview = extractLastPreviewLine(tailClean);
+    if (preview) s.summary.lastLinePreview = preview;
+
+    if (s.summary.status !== 'exited') {
+      if (s.summary.status !== 'working' && !s.summary.pendingApproval) {
+        s.summary.status = 'working';
+        this.callbacks.onStatusChanged({ ...s.summary });
+      }
+      if (s.idleTimer) clearTimeout(s.idleTimer);
+      s.idleTimer = setTimeout(() => this.evaluateQuietState(sessionId), 750);
+    }
+
+    // 256KB 滑动窗口流控：仅向在途未确认字节小于 256KB 的在线订阅手机推送实时流
+    const readyMobiles: string[] = [];
+    for (const [mobId, cursor] of s.subscribers) {
+      if (cursor.sent !== startOffset || endOffset - cursor.ack > 262_144) {
+        // Wait for an ACK before resuming. An oversized first frame has no outstanding ACK.
+        if (cursor.sent === cursor.ack) this.catchUp(s, mobId, cursor);
+        continue;
+      }
+      cursor.sent = endOffset;
+      readyMobiles.push(mobId);
+    }
+    const echoAckId = s.pendingEchoAckId;
+    s.pendingEchoAckId = undefined;
+
+    if (readyMobiles.length > 0) {
+      this.callbacks.onPtyChunk(readyMobiles, {
+        sessionId,
+        startOffset,
+        endOffset,
+        isSnapshotReset: false,
+        dataBase64: Buffer.from(merged).toString('base64'),
+        echoAckId,
+      });
+    }
+  }
+
+  private evaluateQuietState(sessionId: string): void {
+    const s = this.sessions.get(sessionId);
+    if (!s || s.summary.status === 'exited') return;
+    const cleanTail = s.ring.tailCleanText(3072);
+    if (s.summary.pinnedAccountSlotId && /^(?:api error[: ]+|http(?:\/\d(?:\.\d)?)? |status[: ]+)429\b/im.test(cleanTail)) {
+      if (this.accountMgr.markRateLimited(s.summary.agentId, s.summary.pinnedAccountSlotId)) {
+        this.callbacks.onSessionListChanged();
+      }
+    }
+    const detectedPrompt =
+      s.summary.agentId !== 'shell' ? detectApprovalPromptFromTail(cleanTail) : undefined;
+    if (detectedPrompt) {
+      s.summary.status = 'waiting_input';
+      s.summary.pendingApproval = detectedPrompt;
+    } else {
+      s.summary.status = 'idle';
+      s.summary.pendingApproval = undefined;
+    }
+    s.summary.updatedAt = new Date().toISOString();
+    this.callbacks.onStatusChanged({ ...s.summary, latestOffset: s.ring.latestOffset });
+  }
+
+  applyHookEvent(
+    sessionId: string,
+    status: SessionStatus,
+    approval?: PendingApprovalPrompt,
+  ): void {
+    const s = this.sessions.get(sessionId);
+    if (!s || s.summary.status === 'exited') return;
+    s.summary.status = status;
+    s.summary.pendingApproval = approval;
+    s.summary.updatedAt = new Date().toISOString();
+    this.callbacks.onStatusChanged({ ...s.summary, latestOffset: s.ring.latestOffset });
+  }
+
+  attachMobile(
+    mobileId: string,
+    sessionId: string,
+    lastKnownOffset?: number,
+    cols?: number,
+    rows?: number,
+  ): { summary: TerminalSessionSummary; replayChunk: PtyStreamChunk } {
+    const s = this.sessions.get(sessionId);
+    if (!s) throw new Error(`会话不存在或已关闭: ${sessionId}`);
+    if (cols && rows && (cols !== s.summary.cols || rows !== s.summary.rows)) {
+      this.resizeSession(sessionId, cols, rows);
+    }
+    const replayChunk = s.ring.readSince(sessionId, lastKnownOffset);
+    s.subscribers.set(mobileId, { ack: replayChunk.startOffset, sent: replayChunk.endOffset });
+    return {
+      summary: { ...s.summary, latestOffset: s.ring.latestOffset },
+      replayChunk,
+    };
+  }
+
+  detachMobile(mobileId: string, sessionId?: string): void {
+    if (sessionId) {
+      this.sessions.get(sessionId)?.subscribers.delete(mobileId);
+      return;
+    }
+    for (const s of this.sessions.values()) {
+      s.subscribers.delete(mobileId);
+    }
+  }
+
+  ackMobileOffset(mobileId: string, sessionId: string, ackOffset: number): void {
+    const s = this.sessions.get(sessionId);
+    if (!s || !s.subscribers.has(mobileId)) return;
+    const cursor = s.subscribers.get(mobileId)!;
+    if (ackOffset <= cursor.ack || ackOffset > cursor.sent) return;
+    cursor.ack = ackOffset;
+    if (cursor.sent === cursor.ack && cursor.sent < s.ring.latestOffset) {
+      this.catchUp(s, mobileId, cursor);
+    }
+  }
+
+  private catchUp(s: ManagedSession, mobileId: string, cursor: { ack: number; sent: number }): void {
+    const chunk = s.ring.readSince(s.summary.sessionId, cursor.sent);
+    cursor.ack = chunk.startOffset;
+    cursor.sent = chunk.endOffset;
+    this.callbacks.onPtyChunk([mobileId], chunk);
+  }
+
+  sendInput(
+    sessionId: string,
+    opts: { text: string; submit: boolean; bracketedPaste: boolean; echoAckId?: string },
+  ): void {
+    const s = this.sessions.get(sessionId);
+    if (!s || !s.proc.terminal) throw new Error(`会话未就绪: ${sessionId}`);
+    if (opts.echoAckId) s.pendingEchoAckId = opts.echoAckId;
+
+    const normalized = opts.text.replace(/\r\n/g, '\n');
+    const isMultiline = normalized.includes('\n');
+    if (opts.bracketedPaste && isMultiline) {
+      s.proc.terminal.write(`\x1b[200~${normalized}\x1b[201~`);
+      if (opts.submit) {
+        setTimeout(() => {
+          try {
+            s.proc.terminal?.write('\r');
+          } catch {
+            // ignore closed terminal
+          }
+        }, 35);
+      }
+    } else {
+      s.proc.terminal.write(opts.submit ? `${normalized}\r` : normalized);
+    }
+
+    if (s.summary.pendingApproval) {
+      s.summary.pendingApproval = undefined;
+      s.summary.status = 'working';
+      this.callbacks.onStatusChanged({ ...s.summary });
+    }
+  }
+
+  sendRawKey(sessionId: string, sequence: string): void {
+    const s = this.sessions.get(sessionId);
+    if (!s || !s.proc.terminal) throw new Error(`会话未就绪: ${sessionId}`);
+    s.proc.terminal.write(sequence);
+    if (s.summary.pendingApproval) {
+      s.summary.pendingApproval = undefined;
+      s.summary.status = 'working';
+      this.callbacks.onStatusChanged({ ...s.summary });
+    }
+  }
+
+  resizeSession(sessionId: string, cols: number, rows: number): void {
+    const s = this.sessions.get(sessionId);
+    if (!s || !s.proc.terminal) return;
+    try {
+      s.proc.terminal.resize(cols, rows);
+      s.summary.cols = cols;
+      s.summary.rows = rows;
+    } catch {
+      // ignore if already exited
+    }
+  }
+
+  renameSession(sessionId: string, title: string): TerminalSessionSummary {
+    const s = this.sessions.get(sessionId);
+    if (!s) throw new Error(`会话不存在: ${sessionId}`);
+    s.summary.title = title.trim();
+    this.callbacks.onSessionListChanged();
+    return { ...s.summary };
+  }
+
+  killSession(sessionId: string, hibernateForResume = false): void {
+    const s = this.sessions.get(sessionId);
+    if (!s) return;
+    if (s.idleTimer) clearTimeout(s.idleTimer);
+    clearTimeout(s.promptTimer);
+    try {
+      s.proc.terminal?.close();
+    } catch {
+      // ignore
+    }
+    try {
+      s.proc.kill();
+    } catch {
+      // ignore
+    }
+    if (s.summary.backend === 'tmux' && this.tmuxBin && s.summary.tmuxSessionName) {
+      try {
+        execFileSync(this.tmuxBin, ['kill-session', '-t', s.summary.tmuxSessionName], {
+          stdio: 'ignore',
+        });
+      } catch {
+        // ignore
+      }
+    }
+    if (!hibernateForResume) {
+      this.sessions.delete(sessionId);
+    } else {
+      s.summary.status = 'exited';
+      s.summary.memoryRssMb = 0;
+    }
+    this.callbacks.onSessionListChanged();
+  }
+
+  listDirectories(basePath?: string): DirectoryListing {
+    const home = homedir();
+    const rawTarget = basePath ? basePath.replace(/^~(?=$|\/)/, home) : home;
+    const currentPath = existsSync(rawTarget) ? resolve(rawTarget) : home;
+    const parentPath = dirname(currentPath) !== currentPath ? dirname(currentPath) : undefined;
+    const currentBranch = runGitSafe(currentPath, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    const isGitRepo = Boolean(currentBranch);
+    const branchesOut = isGitRepo
+      ? runGitSafe(currentPath, ['branch', '--format=%(refname:short)'])
+      : undefined;
+    const branches = branchesOut ? branchesOut.split('\n').filter(Boolean).slice(0, 30) : [];
+
+    const subdirs: DirectoryListing['subdirs'] = [];
+    try {
+      for (const name of readdirSync(currentPath)) {
+        if (name.startsWith('.') || name === 'node_modules') continue;
+        const subFull = join(currentPath, name);
+        try {
+          if (statSync(subFull).isDirectory()) {
+            subdirs.push({
+              name,
+              path: subFull,
+              isGitRepo: existsSync(join(subFull, '.git')),
+            });
+          }
+        } catch {
+          // ignore permission error
+        }
+      }
+    } catch {
+      // ignore
+    }
+    subdirs.sort((a, b) => Number(b.isGitRepo) - Number(a.isGitRepo) || a.name.localeCompare(b.name));
+    return { currentPath, parentPath, isGitRepo, currentBranch, branches, subdirs: subdirs.slice(0, 60) };
+  }
+
+  getGitDiff(sessionId: string): GitDiffFileItem[] {
+    const s = this.sessions.get(sessionId);
+    if (!s) throw new Error(`会话不存在: ${sessionId}`);
+    const statusOut = runGitSafe(s.summary.cwd, ['status', '--porcelain']);
+    if (!statusOut) return [];
+    const items: GitDiffFileItem[] = [];
+    for (const line of statusOut.split('\n').filter(Boolean).slice(0, 25)) {
+      const status = line.slice(0, 2).trim() || 'M';
+      const filePath = line.slice(3).trim();
+      const patch = runGitSafe(s.summary.cwd, ['diff', '--', filePath]) ?? '';
+      let additions = 0;
+      let deletions = 0;
+      for (const pl of patch.split('\n')) {
+        if (pl.startsWith('+') && !pl.startsWith('+++')) additions++;
+        else if (pl.startsWith('-') && !pl.startsWith('---')) deletions++;
+      }
+      items.push({
+        filePath,
+        status,
+        additions,
+        deletions,
+        patch: patch.slice(0, 12_000),
+      });
+    }
+    return items;
+  }
+
+  private refreshMemoryMetrics(): void {
+    for (const s of this.sessions.values()) {
+      if (s.summary.status === 'exited') continue;
+      try {
+        const out = execFileSync('ps', ['-o', 'rss=', '-p', String(s.proc.pid)], {
+          encoding: 'utf-8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+        }).trimEnd();
+        const kb = Number(out);
+        if (Number.isFinite(kb) && kb > 0) {
+          s.summary.memoryRssMb = Math.max(1, Math.round(kb / 1024));
+        }
+      } catch {
+        // ignore exited process
+      }
+    }
+  }
+
+  async shutdownAll(): Promise<void> {
+    if (this.rssTimer) clearInterval(this.rssTimer);
+    for (const id of Array.from(this.sessions.keys())) {
+      this.killSession(id, false);
+    }
+  }
+}
