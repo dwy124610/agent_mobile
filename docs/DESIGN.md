@@ -5,7 +5,7 @@
 | **工程名称** | `agent_mobile`（Bun Workspaces TypeScript Monorepo） |
 | **线上公网中继域名** | `am.dyyrjj.xyz`（443 TLS WebSocket 与 HTTPS 配对认领入口） |
 | **本机配置与数据路径** | 配置：`~/.config/agent-mobile/`（权限 `0600`）· 运行态与上传/截帧：`~/.local/share/agent-mobile/` |
-| **移动端应用标识** | Deep Link Scheme：`agent-mobile` · Bundle / Package ID：`xyz.dyyrjj.agentmobile` |
+| **移动端应用标识** | Deep Link Scheme：`agent-mobile` · iOS Bundle ID：`xin.dwy520ryj.agentmobile` · Android Package：`xyz.dyyrjj.agentmobile` |
 
 ## 1. 模块架构与拓扑
 

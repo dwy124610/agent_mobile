@@ -4,7 +4,7 @@
 | :--- | :--- |
 | **产品名称** | **Agent Mobile**（项目标识 `agent_mobile`，完全独立的跨端终端操控与编排服务） |
 | **默认公网中继域名** | **`am.dyyrjj.xyz`**（启用 TLS 443 加密 WebSocket 与 HTTPS 配对认领） |
-| **客户端支持平台** | **iOS**（iPhone / iPad，Bundle ID `xyz.dyyrjj.agentmobile`）与 **Android**（Application ID `xyz.dyyrjj.agentmobile`） |
+| **客户端支持平台** | **iOS**（iPhone / iPad，Bundle ID `xin.dwy520ryj.agentmobile`）与 **Android**（Application ID `xyz.dyyrjj.agentmobile`） |
 | **宿主机支持平台** | **macOS**（支持全套 CLI、iOS Simulator 与 Android Emulator）及 **Linux**（支持全套 CLI 与 Android Emulator） |
 
 ## 1. 产品定位与参考基线

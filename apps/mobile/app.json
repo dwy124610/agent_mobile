@@ -7,7 +7,7 @@
     "scheme": "agent-mobile",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "bundleIdentifier": "xyz.dyyrjj.agentmobile",
+      "bundleIdentifier": "xin.dwy520ryj.agentmobile",
       "buildNumber": "2",
       "supportsTablet": true,
       "infoPlist": {
