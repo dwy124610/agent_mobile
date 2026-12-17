@@ -13,9 +13,9 @@
   <main>
     <div class="intro">
       <div>
-        <div class="eyebrow">HOST CLI &nbsp; / &nbsp; v1.0.1</div>
+        <div class="eyebrow">HOST CLI &nbsp; / &nbsp; v1.0.2</div>
         <h1>电脑上运行脚本，<br>手机上接管终端。</h1>
-        <p>在 Mac 或 Linux 上安装宿主服务。用本机浏览器管理脚本和配对设备，手机通过加密中继连接电脑。</p>
+        <p>在 Mac 或 Linux 上安装宿主，打开手机扫码连接。</p>
       </div>
       <svg class="system" viewBox="0 0 380 230" fill="none" aria-hidden="true">
         <defs>
@@ -38,17 +38,17 @@
     <section>
       <div class="row"><h2>安装宿主服务</h2><span>Node.js 20+ · npm · x64 / arm64</span></div>
       <div class="command">
-        <code id="install">npm install -g --allow-remote=root https://am.dwy520ryj.xin/releases/agent-mobile-host-1.0.1.tgz &amp;&amp; am start</code>
+        <code id="install">npm install -g --allow-remote=root https://am.dyyrjj.xyz/releases/agent-mobile-host-1.0.2.tgz &amp;&amp; am start</code>
         <button id="copy">复制命令</button>
       </div>
-      <small>此命令从本站下载 npm 包，安装后自动打开本机控制台。<a href="/releases/agent-mobile-host-1.0.1.tgz.sha256">校验 SHA-256 ↗</a></small>
+      <small><a href="/releases/agent-mobile-host-1.0.2.tgz.sha256">校验 SHA-256 ↗</a></small>
     </section>
     <div class="steps">
-      <article><i>01</i><h2>运行本机脚本</h2><p>在「脚本工作台」创建命令、指定目录，查看输出与退出码。终端中按 Ctrl+C 可停止宿主服务。</p></article>
-      <article><i>02</i><h2>连接你的手机</h2><p>按照<a href="https://github.com/dwy124610/agent_mobile#手机端">源码说明</a>启动手机 App，在「设备绑定」生成二维码。仅授权可信设备，配对码五分钟内一次有效。</p></article>
-      <article><i>03</i><h2>管理访问权限</h2><p>在运行服务的电脑上执行 <code>am open</code> 回到管理页。解绑后，手机需重新扫码才能操作终端。</p></article>
+      <article><i>01</i><h2>运行本机脚本</h2><p>在「脚本工作台」创建命令、指定目录，查看运行结果。</p></article>
+      <article><i>02</i><h2>连接你的手机</h2><p>在「设备绑定」生成二维码，用 <a href="https://github.com/dwy124610/agent_mobile#手机端">Agent Mobile</a> 扫码。</p></article>
+      <article><i>03</i><h2>管理访问权限</h2><p>运行 <code>am open</code>，可查看和解绑设备。</p></article>
     </div>
   </main>
-  <footer><span>本机管理页仅在 127.0.0.1 开放</span><a href="https://github.com/dwy124610/agent_mobile">GitHub ↗</a></footer>
+  <footer><span>Agent Mobile</span><a href="https://github.com/dwy124610/agent_mobile">GitHub ↗</a></footer>
 </body>
 </html>

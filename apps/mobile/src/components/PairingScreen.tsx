@@ -1,204 +1,197 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
-  Alert,
-  StyleSheet,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  View,
+  ActivityIndicator, AppState, Image, KeyboardAvoidingView, Linking, Platform,
+  ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View,
 } from 'react-native';
-import { CameraView, useCameraPermissions } from 'expo-camera';
+import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'expo-camera';
+import { isDevice } from 'expo-device';
 import * as Clipboard from 'expo-clipboard';
-import { DEFAULT_RELAY_DOMAIN } from '@agent-mobile/protocol';
 import { useAgentMobileStore } from '../store';
-import { DARK_UI } from '../theme';
+import { readPairingCode } from '../pairing';
+import { TYPOGRAPHY, useAppTheme, type UiColors } from '../theme';
+import { AppIcon } from './AppIcons';
+
+type Step = 'idle' | 'permission' | 'camera' | 'paste' | 'claim';
 
 export function PairingScreen({ onCancel }: { onCancel?: () => void }) {
-  const pairWithUri = useAgentMobileStore((s) => s.pairWithUri);
+  const { ui, isDark } = useAppTheme();
+  const styles = useMemo(() => createStyles(ui), [ui]);
+  const pair = useAgentMobileStore(s => s.pairWithUri);
+  const update = useAgentMobileStore(s => s.updateUiPrefs);
   const [permission, requestPermission] = useCameraPermissions();
-  const [scanning, setScanning] = useState(false);
-  const [manualUri, setManualUri] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [step, setStep] = useState<Step>('idle');
+  const [manual, setManual] = useState(false);
+  const [input, setInput] = useState('');
+  const [error, setError] = useState('');
+  const [blocked, setBlocked] = useState(false);
+  const mounted = useRef(true);
+  const active = useRef<Step>('idle');
+  const pending = useRef('');
+  const onPaired = useRef(onCancel);
+  onPaired.current = onCancel;
 
-  const handlePair = async (uri: string) => {
-    if (busy || !uri.trim()) return;
-    setBusy(true);
+  // Native camera callbacks can arrive together before React commits a render.
+  const move = useCallback((next: Step, message = '') => {
+    active.current = next;
+    setStep(next);
+    setError(message);
+  }, []);
+
+  useEffect(() => {
+    mounted.current = true;
+    const listener = AppState.addEventListener('change', state => {
+      if (state === 'background' && active.current === 'camera') move('idle');
+    });
+    return () => {
+      mounted.current = false;
+      pending.current = '';
+      listener.remove();
+    };
+  }, [move]);
+
+  // The camera has unmounted by this commit. Consume the URI once, including in Strict Mode.
+  useEffect(() => {
+    if (step !== 'claim' || !pending.current) return;
+    const uri = pending.current;
+    pending.current = '';
+    void pair(uri).then(() => {
+      if (mounted.current) onPaired.current?.();
+    }).catch(err => {
+      if (mounted.current) move('idle', err instanceof Error ? err.message : '配对失败，请重试');
+    });
+  }, [step, pair, move]);
+
+  const submit = (text: string, source: Step) => {
+    if (!mounted.current || active.current !== source) return;
     try {
-      await pairWithUri(uri.trim());
-      setScanning(false);
-      onCancel?.();
-    } catch (err) {
-      Alert.alert('绑定失败', err instanceof Error ? err.message : '请检查配对码是否已过期');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const pasteAndPair = async () => {
-    const clip = await Clipboard.getStringAsync();
-    if (!clip) {
-      Alert.alert('剪贴板为空', '请先在宿主机复制一次性配对链接');
+      readPairingCode(text);
+    } catch {
+      move(source === 'camera' ? 'camera' : 'idle', '配对码无效，请使用电脑生成的配对码');
       return;
     }
-    setManualUri(clip);
-    await handlePair(clip);
+    pending.current = text.trim();
+    move('claim');
   };
 
-  const openScanner = async () => {
-    if (!permission?.granted) {
-      const res = await requestPermission();
-      if (!res.granted) {
-        Alert.alert('需要相机权限', '请在系统设置中允许相机权限，或直接粘贴配对链接绑定。');
-        return;
+  const openCamera = async () => {
+    if (active.current !== 'idle') return;
+    move('permission');
+    setBlocked(false);
+    try {
+      if (!isDevice) return move('idle', '此设备无相机，请粘贴配对链接');
+      const result = permission?.granted ? permission : await requestPermission();
+      if (!mounted.current) return;
+      if (!result.granted) {
+        setBlocked(!result.canAskAgain);
+        move('idle', '没有相机权限，可粘贴链接配对');
+      } else if (mounted.current && AppState.currentState !== 'background') {
+        move('camera');
+      } else if (mounted.current) move('idle');
+    } catch {
+      if (mounted.current) move('idle', '相机不可用，请粘贴配对链接');
+    }
+  };
+
+  const paste = async () => {
+    if (active.current !== 'idle') return;
+    move('paste');
+    try {
+      const value = await Clipboard.getStringAsync();
+      if (!mounted.current) return;
+      if (!value.trim()) {
+        setManual(true);
+        return move('idle', '没有读到配对链接，请手动粘贴');
+      }
+      submit(value, 'paste');
+    } catch {
+      if (mounted.current) {
+        setManual(true);
+        move('idle', '请手动粘贴配对链接');
       }
     }
-    setScanning(true);
   };
-
+  const busy = step !== 'idle';
   return (
-    <View style={styles.container}>
-      <View style={styles.headerBlock}>
-        <Text style={styles.badge}>E2EE · {DEFAULT_RELAY_DOMAIN}</Text>
-        <Text style={styles.title}>Agent Mobile</Text>
-        <Text style={styles.subtitle}>
-          独立跨公网终端操控与多智能体编排中心。在你的 Mac / Linux 运行 am pair 获取一次性配对二维码。
-        </Text>
-      </View>
-
-      {scanning ? (
-        <View style={styles.cameraCard}>
-          <CameraView
-            style={styles.camera}
-            barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
-            onBarcodeScanned={(res) => {
-              if (res.data && !busy) {
-                handlePair(res.data);
-              }
-            }}
-          />
-          <TouchableOpacity style={styles.closeScanBtn} onPress={() => setScanning(false)}>
-            <Text style={styles.closeScanText}>关闭相机扫码</Text>
-          </TouchableOpacity>
-        </View>
-      ) : (
-        <View style={styles.card}>
-          <TouchableOpacity style={styles.primaryBtn} onPress={openScanner} disabled={busy}>
-            <Text style={styles.primaryBtnText}>📷 扫描宿主机配对二维码</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity style={styles.secondaryBtn} onPress={pasteAndPair} disabled={busy}>
-            <Text style={styles.secondaryBtnText}>📋 从剪贴板粘贴配对链接绑定</Text>
-          </TouchableOpacity>
-
-          <View style={styles.inputRow}>
-            <TextInput
-              style={styles.input}
-              value={manualUri}
-              onChangeText={setManualUri}
-              placeholder="或手动粘贴配对链接..."
-              placeholderTextColor={DARK_UI.textMuted}
-              autoCapitalize="none"
-              autoCorrect={false}
-            />
-            <TouchableOpacity
-              style={[styles.goBtn, !manualUri.trim() && { opacity: 0.45 }]}
-              disabled={busy || !manualUri.trim()}
-              onPress={() => handlePair(manualUri)}
-            >
-              {busy ? <ActivityIndicator color="#fff" size="small" /> : <Text style={styles.goText}>连接</Text>}
-            </TouchableOpacity>
-          </View>
-        </View>
-      )}
-
-      {onCancel && (
-        <TouchableOpacity style={styles.cancelLink} onPress={onCancel}>
-          <Text style={{ color: DARK_UI.textMuted, fontSize: 14 }}>返回已绑定主机</Text>
+    <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <View style={styles.top}>
+        {onCancel && !busy ? <TouchableOpacity accessibilityLabel="返回主机" onPress={onCancel} style={styles.icon}>
+          <AppIcon name="chevronLeft" size={22} color={ui.text} />
+        </TouchableOpacity> : <View />}
+        <TouchableOpacity accessibilityLabel="切换主题" style={styles.icon}
+          onPress={() => void update({ themeMode: isDark ? 'light' : 'dark' })}>
+          <AppIcon name={isDark ? 'sun' : 'moon'} size={21} color={ui.text} />
         </TouchableOpacity>
-      )}
-    </View>
+      </View>
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+        {step === 'camera' ? <View style={styles.column}>
+          <Text style={styles.heading}>扫描配对码</Text>
+          <View style={styles.preview}>
+            <CameraView style={StyleSheet.absoluteFill} facing="back" mode="picture" mute
+              barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
+              onBarcodeScanned={({ data }: BarcodeScanningResult) => submit(data, 'camera')}
+              onMountError={() => {
+                if (mounted.current && active.current === 'camera') move('idle', '相机启动失败，请粘贴链接');
+              }} />
+          </View>
+          {!!error && <Text style={styles.error}>{error}</Text>}
+          <TouchableOpacity style={styles.secondary} onPress={() => move('idle')}>
+            <Text style={styles.label}>取消扫码</Text>
+          </TouchableOpacity>
+        </View> : <View style={styles.column}>
+          <Image source={require('../../assets/icon.png')} style={styles.logo} />
+          <Text style={styles.heading}>Agent Mobile</Text>
+          <Text style={styles.hint}>在电脑上运行 <Text style={styles.command}>am pair</Text> 获取配对码</Text>
+          <TouchableOpacity accessibilityRole="button" disabled={busy} style={styles.primary} onPress={openCamera}>
+            {busy ? <ActivityIndicator color={ui.onPrimary} /> : <AppIcon name="camera" size={21} color={ui.onPrimary} />}
+            <Text style={[styles.label, { color: ui.onPrimary }]}>{busy ? (step === 'claim' ? '正在配对' : '请稍候') : '扫描二维码'}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity accessibilityRole="button" disabled={busy} style={styles.secondary} onPress={paste}>
+            <AppIcon name="clipboard" size={20} color={ui.text} />
+            <Text style={styles.label}>粘贴配对链接</Text>
+          </TouchableOpacity>
+          {manual ? <View style={styles.form}>
+            <TextInput accessibilityLabel="配对链接" style={styles.input} autoFocus autoCapitalize="none" autoCorrect={false}
+              value={input} onChangeText={v => { setInput(v); setError(''); }} editable={!busy}
+              placeholder="输入配对链接" placeholderTextColor={ui.textMuted} returnKeyType="go"
+              onSubmitEditing={() => submit(input, 'idle')} />
+            <TouchableOpacity style={styles.icon} disabled={busy || !input.trim()} onPress={() => submit(input, 'idle')}>
+              <Text style={{ ...TYPOGRAPHY.bodyMedium, color: input.trim() ? ui.accentText : ui.textMuted }}>连接</Text>
+            </TouchableOpacity>
+          </View> : <TouchableOpacity disabled={busy} style={styles.textButton} onPress={() => setManual(true)}>
+            <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.accentText }]}>手动输入</Text>
+          </TouchableOpacity>}
+          {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+          {blocked && <TouchableOpacity style={styles.textButton} onPress={() => Linking.openSettings().catch(() => setError('请在系统设置中允许相机权限'))}>
+            <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.accentText }]}>打开设置</Text>
+          </TouchableOpacity>}
+        </View>}
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: DARK_UI.bg,
-    paddingHorizontal: 22,
-    justifyContent: 'center',
-  },
-  headerBlock: { marginBottom: 26 },
-  badge: {
-    alignSelf: 'flex-start',
-    backgroundColor: 'rgba(59,130,246,0.16)',
-    color: '#60A5FA',
-    fontSize: 12,
-    fontWeight: '700',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 999,
-    marginBottom: 10,
-  },
-  title: { color: DARK_UI.text, fontSize: 30, fontWeight: '800', letterSpacing: -0.5 },
-  subtitle: { color: DARK_UI.textMuted, fontSize: 14, lineHeight: 21, marginTop: 8 },
-  card: {
-    backgroundColor: DARK_UI.surface,
-    borderColor: DARK_UI.border,
-    borderWidth: 1,
-    borderRadius: 18,
-    padding: 18,
-    gap: 12,
-  },
-  primaryBtn: {
-    backgroundColor: DARK_UI.primary,
-    paddingVertical: 14,
-    borderRadius: 12,
-    alignItems: 'center',
-  },
-  primaryBtnText: { color: '#FFFFFF', fontSize: 16, fontWeight: '700' },
-  secondaryBtn: {
-    backgroundColor: DARK_UI.surfaceElevated,
-    borderColor: DARK_UI.border,
-    borderWidth: 1,
-    paddingVertical: 13,
-    borderRadius: 12,
-    alignItems: 'center',
-  },
-  secondaryBtnText: { color: DARK_UI.text, fontSize: 15, fontWeight: '600' },
-  inputRow: { flexDirection: 'row', gap: 8, marginTop: 4 },
-  input: {
-    flex: 1,
-    backgroundColor: DARK_UI.bg,
-    borderColor: DARK_UI.border,
-    borderWidth: 1,
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    color: DARK_UI.text,
-    fontSize: 13,
-  },
-  goBtn: {
-    backgroundColor: DARK_UI.primary,
-    paddingHorizontal: 16,
-    borderRadius: 10,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  goText: { color: '#fff', fontWeight: '700', fontSize: 14 },
-  cameraCard: {
-    height: 340,
-    borderRadius: 18,
-    overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: DARK_UI.border,
-  },
-  camera: { flex: 1 },
-  closeScanBtn: {
-    backgroundColor: DARK_UI.surface,
-    paddingVertical: 13,
-    alignItems: 'center',
-  },
-  closeScanText: { color: DARK_UI.text, fontWeight: '600' },
-  cancelLink: { marginTop: 20, alignItems: 'center' },
-});
+function createStyles(ui: UiColors) {
+  const action = {
+    minHeight: 54, borderRadius: 16, flexDirection: 'row' as const, gap: 10,
+    justifyContent: 'center' as const, alignItems: 'center' as const, paddingHorizontal: 14,
+  };
+  return StyleSheet.create({
+    root: { flex: 1, backgroundColor: ui.bg },
+    top: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 12, paddingTop: 6 },
+    icon: { width: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center' },
+    content: { flexGrow: 1, paddingHorizontal: 26, paddingTop: 16, paddingBottom: 68, justifyContent: 'center', alignItems: 'center' },
+    column: { width: '100%', maxWidth: 390, gap: 12 },
+    logo: { alignSelf: 'center', width: 92, height: 92, borderRadius: 23, borderColor: ui.border, borderWidth: StyleSheet.hairlineWidth, marginBottom: 10 },
+    heading: { textAlign: 'center', fontSize: 31, fontWeight: '700', letterSpacing: -0.9, color: ui.text },
+    hint: { textAlign: 'center', color: ui.textMuted, ...TYPOGRAPHY.body, marginBottom: 30 },
+    command: { ...TYPOGRAPHY.mono, fontSize: 15, color: ui.text },
+    primary: { ...action, backgroundColor: ui.primary },
+    secondary: { ...action, backgroundColor: ui.surfaceElevated },
+    textButton: { ...action, minHeight: 48 },
+    label: { fontSize: 16, fontWeight: '600', color: ui.text },
+    form: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, borderWidth: 1, borderColor: ui.borderStrong, borderRadius: 14 },
+    input: { flex: 1, minHeight: 50, fontSize: 16, paddingHorizontal: 8, color: ui.text },
+    preview: { aspectRatio: 1, width: '100%', borderRadius: 22, overflow: 'hidden', backgroundColor: ui.surfaceElevated, marginVertical: 12 },
+    error: { textAlign: 'center', ...TYPOGRAPHY.bodyMedium, color: ui.danger },
+  });
+}

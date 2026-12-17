@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   AppState,
   Modal,
   ScrollView,
@@ -10,10 +11,13 @@ import {
   View,
 } from 'react-native';
 import { authenticateAsync } from 'expo-local-authentication';
+import * as SystemUI from 'expo-system-ui';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import type { TerminalSessionSummary } from '@agent-mobile/protocol';
 import { AgentSessionsScreen } from './src/components/AgentSessionsScreen';
+import { AppIcon } from './src/components/AppIcons';
 import { ConfigScreen } from './src/components/ConfigScreen';
+import { ErrorBoundary } from './src/components/ErrorBoundary';
 import {
   GitDiffReviewModal,
   HandoffModal,
@@ -24,26 +28,40 @@ import { QuotaAccountsScreen } from './src/components/QuotaAccountsScreen';
 import { ShellSessionsScreen } from './src/components/ShellSessionsScreen';
 import { TerminalWorkspaceScreen } from './src/components/TerminalWorkspaceScreen';
 import { useAgentMobileStore } from './src/store';
-import { DARK_UI } from './src/theme';
+import { RADIUS, SPACING, TYPOGRAPHY, ThemeProvider, useAppTheme, type UiColors } from './src/theme';
+
+const tabs = [
+  { kind: 'agent', icon: 'sessions', label: '会话' },
+  { kind: 'shell', icon: 'terminal', label: '终端' },
+  { kind: 'quota', icon: 'quota', label: '额度' },
+  { kind: 'config', icon: 'settings', label: '设置' },
+] as const;
 
 function MainShell() {
+  const { ui, isDark } = useAppTheme();
+  const styles = useMemo(() => createStyles(ui), [ui]);
+
   const initialized = useAgentMobileStore((s) => s.initialized);
   const bootstrap = useAgentMobileStore((s) => s.bootstrapFromStorage);
   const pairedHosts = useAgentMobileStore((s) => s.pairedHosts);
   const activeHostId = useAgentMobileStore((s) => s.activeHostId);
   const switchActiveHost = useAgentMobileStore((s) => s.switchActiveHost);
+  const retryConnection = useAgentMobileStore((s) => s.retryConnection);
   const relayConnected = useAgentMobileStore((s) => s.relayConnected);
   const hostOnline = useAgentMobileStore((s) => s.hostOnline);
   const rttMs = useAgentMobileStore((s) => s.rttMs);
+  const lastConnectionError = useAgentMobileStore((s) => s.lastConnectionError);
   const snapshot = useAgentMobileStore((s) => s.snapshot);
   const activeTab = useAgentMobileStore((s) => s.activeTab);
   const setActiveTab = useAgentMobileStore((s) => s.setActiveTab);
   const openedSessionId = useAgentMobileStore((s) => s.openedSessionId);
   const openSessionWorkspace = useAgentMobileStore((s) => s.openSessionWorkspace);
-
+  const updateUiPrefs = useAgentMobileStore((s) => s.updateUiPrefs);
   const lockEnabled = useAgentMobileStore((s) => s.appLockEnabled);
+
   const [unlocked, setUnlocked] = useState(false);
   const [authenticating, setAuthenticating] = useState(false);
+  const [lastAgent, setLastAgent] = useState('');
   const [addingHost, setAddingHost] = useState(false);
   const [showHostSwitcher, setShowHostSwitcher] = useState(false);
   const [handoffTarget, setHandoffTarget] = useState<TerminalSessionSummary | null>(null);
@@ -51,8 +69,12 @@ function MainShell() {
   const [diffTarget, setDiffTarget] = useState<TerminalSessionSummary | null>(null);
 
   useEffect(() => {
-    bootstrap();
-  }, []);
+    void bootstrap();
+  }, [bootstrap]);
+
+  useEffect(() => {
+    SystemUI.setBackgroundColorAsync(ui.bg).catch(() => {});
+  }, [ui.bg]);
 
   useEffect(() => {
     if (!lockEnabled) return;
@@ -62,34 +84,71 @@ function MainShell() {
     return () => subscription.remove();
   }, [lockEnabled]);
 
+  useEffect(() => {
+    if (activeTab.kind === 'agent') setLastAgent(activeTab.agentId);
+  }, [activeTab]);
+  useEffect(() => {
+    setHandoffTarget(null);
+    setSkillTarget(null);
+    setDiffTarget(null);
+  }, [activeHostId]);
+
+  const toggleQuickTheme = () => {
+    updateUiPrefs({ themeMode: isDark ? 'light' : 'dark' }).catch(() => {});
+  };
+
   if (!initialized) {
-    return <View style={styles.root} />;
+    return (
+      <View style={[styles.root, styles.centered]}>
+        <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
+        <ActivityIndicator color={ui.primary} />
+      </View>
+    );
   }
 
   if (lockEnabled && !unlocked) {
     return (
-      <SafeAreaView style={[styles.root, { alignItems: 'center', justifyContent: 'center', gap: 18 }]}>
-        <Text style={{ color: DARK_UI.text, fontSize: 18 }}>Agent Mobile 已锁定</Text>
-        <TouchableOpacity disabled={authenticating} onPress={async () => {
-          setAuthenticating(true);
-          try {
-            const result = await authenticateAsync({ promptMessage: '解锁 Agent Mobile', cancelLabel: '取消' });
-            setUnlocked(result.success);
-          } catch {
-            setUnlocked(false);
-          } finally {
-            setAuthenticating(false);
-          }
-        }}>
-          <Text style={{ color: DARK_UI.primary, fontSize: 17 }}>{authenticating ? '正在验证…' : '使用系统认证解锁'}</Text>
-        </TouchableOpacity>
+      <SafeAreaView style={[styles.root, styles.centered, { padding: SPACING.xl }]}>
+        <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
+        <View style={styles.lockCard}>
+          <View style={styles.lockIconCircle}>
+            <AppIcon name="lock" size={26} color={ui.primary} />
+          </View>
+          <Text style={[TYPOGRAPHY.pageTitle, { color: ui.text, marginTop: SPACING.md }]}>
+            Agent Mobile
+          </Text>
+          <TouchableOpacity
+            style={styles.unlockBtn}
+            disabled={authenticating}
+            activeOpacity={0.85}
+            onPress={async () => {
+              setAuthenticating(true);
+              try {
+                const result = await authenticateAsync({
+                  promptMessage: '解锁 Agent Mobile',
+                  cancelLabel: '取消',
+                });
+                setUnlocked(result.success);
+              } catch {
+                setUnlocked(false);
+              } finally {
+                setAuthenticating(false);
+              }
+            }}
+          >
+            <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.onPrimary }]}>
+              {authenticating ? '验证中…' : '解锁进入'}
+            </Text>
+          </TouchableOpacity>
+        </View>
       </SafeAreaView>
     );
   }
 
   if (pairedHosts.length === 0 || addingHost) {
     return (
-      <SafeAreaView style={styles.root}>
+      <SafeAreaView style={styles.root} edges={['top', 'bottom']}>
+        <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
         <PairingScreen
           onCancel={pairedHosts.length > 0 ? () => setAddingHost(false) : undefined}
         />
@@ -99,201 +158,225 @@ function MainShell() {
 
   const currentHost = pairedHosts.find((h) => h.hostId === activeHostId) ?? pairedHosts[0]!;
   const openedSession = snapshot?.sessions.find((s) => s.sessionId === openedSessionId) ?? null;
-  const enabledAgents = (snapshot?.agents ?? []).filter((a) => a.enabledInTabBar);
+  const enabledAgents = (snapshot?.agents ?? []).filter(a => a.enabledInTabBar).sort((a, b) => a.sortOrder - b.sortOrder);
+  const waiting = (snapshot?.sessions ?? []).filter(s => s.status === 'waiting_input').length;
   const activeAgentProfile =
     activeTab.kind === 'agent'
       ? enabledAgents.find((a) => a.id === activeTab.agentId) ?? enabledAgents[0]
       : undefined;
 
+  const statusColor =
+    relayConnected && hostOnline ? ui.success : relayConnected ? ui.warning : ui.danger;
+  const statusText =
+    relayConnected && hostOnline
+      ? rttMs
+        ? `在线 ${rttMs}ms`
+        : '在线'
+      : relayConnected
+        ? '等待主机'
+        : '重连中';
+
+  const renderMainBody = () => {
+    if (activeTab.kind === 'config') {
+      return <ConfigScreen onAddAnotherHost={() => setAddingHost(true)} />;
+    }
+    if (!snapshot) {
+      return (
+        <View style={styles.connectingWrap}>
+          <View style={styles.connectingCard}>
+            <ActivityIndicator color={ui.primary} size="small" />
+            <Text style={[TYPOGRAPHY.cardTitle, { color: ui.text, marginTop: SPACING.md }]}>
+              {relayConnected ? '等待电脑主机响应' : '正在连接中继'}
+            </Text>
+            <Text style={[TYPOGRAPHY.caption, { color: ui.textMuted, marginTop: SPACING.xs }]}>
+              {lastConnectionError ?? currentHost.relayEndpoint}
+            </Text>
+            <View style={styles.connectingActions}>
+              <TouchableOpacity
+                style={styles.retryBtn}
+                activeOpacity={0.82}
+                onPress={retryConnection}
+              >
+                <AppIcon name="refresh" size={15} color={ui.onPrimary} />
+                <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.onPrimary }]}>重试连接</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.secondaryBtn}
+                activeOpacity={0.82}
+                onPress={() => setAddingHost(true)}
+              >
+                <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.text }]}>重新扫码</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      );
+    }
+
+    if (activeTab.kind === 'agent' && activeAgentProfile) {
+      return (
+        <AgentSessionsScreen
+          key={activeAgentProfile.id}
+          agent={activeAgentProfile}
+          onRequestHandoff={(s) => setHandoffTarget(s)}
+        />
+      );
+    }
+    if (activeTab.kind === 'shell') {
+      return <ShellSessionsScreen />;
+    }
+    if (activeTab.kind === 'quota') {
+      return <QuotaAccountsScreen />;
+    }
+    return (
+      <View style={[styles.root, styles.centered]}>
+        <Text style={[TYPOGRAPHY.cardTitle, { color: ui.text }]}>暂未启用 Agent</Text>
+        <TouchableOpacity style={styles.textAction} onPress={() => setActiveTab({ kind: 'config' })}>
+          <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.accentText }]}>前往设置</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  };
+
   return (
     <SafeAreaView style={styles.root} edges={['top', 'bottom']}>
+      <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
       {openedSession ? (
-        <TerminalWorkspaceScreen
-          session={openedSession}
-          onClose={() => openSessionWorkspace(null)}
-          onOpenHandoff={(s) => setHandoffTarget(s)}
-          onOpenSkillExtract={(s) => setSkillTarget(s)}
-          onOpenGitDiff={(s) => setDiffTarget(s)}
-        />
+        <ErrorBoundary
+          ui={ui}
+          fallbackTitle="终端视图异常"
+          onReset={() => openSessionWorkspace(null)}
+        >
+          <TerminalWorkspaceScreen
+            key={openedSession.sessionId}
+            session={openedSession}
+            onClose={() => openSessionWorkspace(null)}
+            onOpenHandoff={(s) => setHandoffTarget(s)}
+            onOpenSkillExtract={(s) => setSkillTarget(s)}
+            onOpenGitDiff={(s) => setDiffTarget(s)}
+          />
+        </ErrorBoundary>
       ) : (
         <>
-          {/* 全局顶栏：多主机切换胶囊 + E2EE 在线状态与延迟 */}
           <View style={styles.topHeader}>
             <TouchableOpacity
+              accessibilityLabel="切换主机"
               style={styles.hostSelector}
+              activeOpacity={0.78}
               onPress={() => setShowHostSwitcher(true)}
             >
-              <View
-                style={[
-                  styles.onlineDot,
-                  {
-                    backgroundColor:
-                      relayConnected && hostOnline
-                        ? DARK_UI.success
-                        : relayConnected
-                          ? DARK_UI.warning
-                          : DARK_UI.danger,
-                  },
-                ]}
-              />
-              <Text style={styles.hostNameText}>{currentHost.hostName} ▾</Text>
+              <View style={[styles.onlineDot, { backgroundColor: statusColor }]} />
+              <Text style={styles.hostNameText} numberOfLines={1}>
+                {currentHost.hostName}
+              </Text>
+              <AppIcon name="chevronDown" size={14} color={ui.textMuted} />
             </TouchableOpacity>
 
-            <Text style={styles.e2eeStatus}>
-              {relayConnected && hostOnline
-                ? `E2EE 在线${rttMs ? ` · ${rttMs}ms` : ''}`
-                : relayConnected
-                  ? '中继已连 · 等待主机上线'
-                  : `重连 ${currentHost.relayEndpoint}...`}
-            </Text>
+            <View style={styles.headerRight}>
+              <View style={[styles.statusBadge, { backgroundColor: ui.surfaceElevated }]}>
+                <Text style={[styles.statusBadgeText, { color: statusColor }]}>{statusText}</Text>
+              </View>
+              <TouchableOpacity
+                style={styles.iconActionBtn}
+                accessibilityLabel="切换主题"
+                activeOpacity={0.75}
+                onPress={toggleQuickTheme}
+              >
+                <AppIcon name={isDark ? 'sun' : 'moon'} size={18} color={ui.textSecondary} />
+              </TouchableOpacity>
+            </View>
           </View>
 
-          {/* 主内容视图区 */}
           <View style={{ flex: 1 }}>
-            {activeTab.kind === 'agent' && activeAgentProfile ? (
-              <AgentSessionsScreen
-                agent={activeAgentProfile}
-                onRequestHandoff={(s) => setHandoffTarget(s)}
-              />
-            ) : activeTab.kind === 'shell' ? (
-              <ShellSessionsScreen />
-            ) : activeTab.kind === 'quota' ? (
-              <QuotaAccountsScreen />
-            ) : (
-              <ConfigScreen onAddAnotherHost={() => setAddingHost(true)} />
-            )}
+            <ErrorBoundary key={currentHost.hostId + activeTab.kind} ui={ui}>{renderMainBody()}</ErrorBoundary>
           </View>
 
-          {/* 可配置动态底部导航菜单栏（各启用 Agent + 通用终端 + 额度/账号 + 配置） */}
-          <View style={styles.bottomBar}>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.bottomBarContent}
-            >
-              {enabledAgents.map((ag) => {
-                const isSelected = activeTab.kind === 'agent' && activeAgentProfile?.id === ag.id;
-                const agSessions = (snapshot?.sessions ?? []).filter(
-                  (s) => s.agentId === ag.id && s.status !== 'exited',
-                );
-                const waitingCount = agSessions.filter((s) => s.status === 'waiting_input').length;
-
-                return (
-                  <TouchableOpacity
-                    key={ag.id}
-                    style={[styles.tabItem, isSelected && styles.tabItemActive]}
-                    onPress={() => setActiveTab({ kind: 'agent', agentId: ag.id })}
-                  >
-                    <View style={styles.tabLabelRow}>
-                      <Text
-                        style={[
-                          styles.tabText,
-                          isSelected && { color: ag.accentColor, fontWeight: '800' },
-                        ]}
-                      >
-                        {ag.shortLabel}
-                      </Text>
-                      {waitingCount > 0 ? (
-                        <View style={styles.waitingBadge}>
-                          <Text style={styles.waitingBadgeText}>{waitingCount}</Text>
-                        </View>
-                      ) : agSessions.length > 0 ? (
-                        <View style={styles.activeMiniDot} />
-                      ) : null}
-                    </View>
-                  </TouchableOpacity>
-                );
-              })}
-
-              <TouchableOpacity
-                style={[styles.tabItem, activeTab.kind === 'shell' && styles.tabItemActive]}
-                onPress={() => setActiveTab({ kind: 'shell' })}
-              >
-                <Text
-                  style={[
-                    styles.tabText,
-                    activeTab.kind === 'shell' && { color: '#56D364', fontWeight: '800' },
-                  ]}
-                >
-                  $_ 终端
-                </Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={[styles.tabItem, activeTab.kind === 'quota' && styles.tabItemActive]}
-                onPress={() => setActiveTab({ kind: 'quota' })}
-              >
-                <Text
-                  style={[
-                    styles.tabText,
-                    activeTab.kind === 'quota' && { color: '#60A5FA', fontWeight: '800' },
-                  ]}
-                >
-                  额度/账号
-                </Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={[styles.tabItem, activeTab.kind === 'config' && styles.tabItemActive]}
-                onPress={() => setActiveTab({ kind: 'config' })}
-              >
-                <Text
-                  style={[
-                    styles.tabText,
-                    activeTab.kind === 'config' && { color: '#F8FAFC', fontWeight: '800' },
-                  ]}
-                >
-                  配置
-                </Text>
-              </TouchableOpacity>
-            </ScrollView>
+          <View style={styles.bottomBar} accessibilityRole="tablist">
+            {tabs.map(tab => {
+              const selected = activeTab.kind === tab.kind;
+              const color = selected ? ui.accentText : ui.textMuted;
+              return (
+                <TouchableOpacity key={tab.kind} accessibilityRole="tab" accessibilityState={{ selected }}
+                  accessibilityLabel={tab.label} testID={'tab-' + tab.kind}
+                  style={styles.tabItem} onPress={() => {
+                    if (tab.kind !== 'agent') return setActiveTab({ kind: tab.kind });
+                    const next = enabledAgents.find(a => a.id === lastAgent) ?? enabledAgents[0];
+                    setActiveTab({ kind: 'agent', agentId: next?.id ?? '' });
+                  }}>
+                  <View style={[styles.tabIconWrap, selected && { backgroundColor: ui.tabActiveBg }]}>
+                    <AppIcon name={tab.icon} color={color} size={22} strokeWidth={selected ? 2.1 : 1.8} />
+                    {tab.kind === 'agent' && waiting > 0 && <View style={styles.waitingBadge}>
+                      <Text style={styles.waitingBadgeText}>{waiting > 99 ? '99+' : waiting}</Text>
+                    </View>}
+                  </View>
+                  <Text style={[styles.tabText, { color, fontWeight: selected ? '700' : '500' }]}>{tab.label}</Text>
+                </TouchableOpacity>
+              );
+            })}
           </View>
         </>
       )}
 
-      {/* OC 会话转移、SKILL.md 提取与单列 Git Diff 全局模态框 */}
       <HandoffModal sourceSession={handoffTarget} onClose={() => setHandoffTarget(null)} />
       <SkillExtractModal session={skillTarget} onClose={() => setSkillTarget(null)} />
       <GitDiffReviewModal session={diffTarget} onClose={() => setDiffTarget(null)} />
 
-      {/* 多台宿主机切换抽屉 */}
-      <Modal visible={showHostSwitcher} transparent animationType="fade">
+      <Modal
+        visible={showHostSwitcher}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowHostSwitcher(false)}
+      >
         <TouchableOpacity
           style={styles.switcherBackdrop}
           activeOpacity={1}
           onPress={() => setShowHostSwitcher(false)}
         >
           <View style={styles.switcherCard}>
-            <Text style={styles.switcherTitle}>切换已绑定的开发主机</Text>
-            {pairedHosts.map((h) => (
+            <View style={styles.switcherHeader}>
+              <Text style={styles.switcherTitle}>切换主机</Text>
               <TouchableOpacity
-                key={h.hostId}
-                style={[
-                  styles.hostOption,
-                  h.hostId === currentHost.hostId && { borderColor: DARK_UI.primary },
-                ]}
-                onPress={() => {
-                  switchActiveHost(h.hostId);
-                  setShowHostSwitcher(false);
-                }}
+                accessibilityLabel="关闭"
+                style={styles.closeIconBtn}
+                onPress={() => setShowHostSwitcher(false)}
               >
-                <Text style={{ color: DARK_UI.text, fontWeight: '700', fontSize: 14 }}>
-                  {h.hostId === currentHost.hostId ? '● ' : '○ '}
-                  {h.hostName}
-                </Text>
-                <Text style={{ color: DARK_UI.textMuted, fontSize: 11, marginTop: 2 }}>
-                  中继: {h.relayEndpoint}
-                </Text>
+                <AppIcon name="close" size={18} color={ui.textMuted} />
               </TouchableOpacity>
-            ))}
+            </View>
+            <ScrollView style={{ maxHeight: 350 }} contentContainerStyle={{ gap: 10 }}>
+            {pairedHosts.map((h) => {
+              const selected = h.hostId === currentHost.hostId;
+              return (
+                <TouchableOpacity
+                  key={h.hostId}
+                  style={[styles.hostOption, selected && { borderColor: ui.primary, backgroundColor: ui.primarySoft }]}
+                  activeOpacity={0.8}
+                  onPress={() => {
+                    switchActiveHost(h.hostId);
+                    setShowHostSwitcher(false);
+                  }}
+                >
+                  <View style={styles.hostOptionRow}>
+                    <Text numberOfLines={1} style={[TYPOGRAPHY.bodyMedium, { color: ui.text, flex: 1 }]}>{h.hostName}</Text>
+                    {selected && <AppIcon name="check" size={16} color={ui.primary} />}
+                  </View>
+                  <Text style={[TYPOGRAPHY.caption, { color: ui.textMuted, marginTop: 2 }]}>
+                    {h.relayEndpoint}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+            </ScrollView>
             <TouchableOpacity
               style={styles.addHostBtn}
+              activeOpacity={0.85}
               onPress={() => {
                 setShowHostSwitcher(false);
                 setAddingHost(true);
               }}
             >
-              <Text style={{ color: '#fff', fontWeight: '700' }}>+ 扫码绑定新主机</Text>
+              <AppIcon name="plus" size={16} color={ui.onPrimary} />
+              <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.onPrimary }]}>绑定新主机</Text>
             </TouchableOpacity>
           </View>
         </TouchableOpacity>
@@ -302,103 +385,206 @@ function MainShell() {
   );
 }
 
+function ThemedRoot() {
+  const themeMode = useAgentMobileStore((s) => s.themeMode);
+  return (
+    <ThemeProvider mode={themeMode}>
+      <AppContent />
+    </ThemeProvider>
+  );
+}
+
+function AppContent() {
+  const { ui } = useAppTheme();
+  return <ErrorBoundary ui={ui}><MainShell /></ErrorBoundary>;
+}
+
 export default function App() {
   return (
     <SafeAreaProvider>
-      <StatusBar barStyle="light-content" />
-      <MainShell />
+      <ErrorBoundary>
+        <ThemedRoot />
+      </ErrorBoundary>
     </SafeAreaProvider>
   );
 }
 
-const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: DARK_UI.bg },
-  topHeader: {
-    height: 44,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 14,
-    backgroundColor: DARK_UI.surface,
-    borderBottomWidth: 1,
-    borderBottomColor: DARK_UI.border,
-  },
-  hostSelector: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-    backgroundColor: DARK_UI.surfaceElevated,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-  },
-  onlineDot: { width: 8, height: 8, borderRadius: 4 },
-  hostNameText: { color: DARK_UI.text, fontSize: 13, fontWeight: '700' },
-  e2eeStatus: { color: DARK_UI.textMuted, fontSize: 11, fontWeight: '600' },
-
-  bottomBar: {
-    backgroundColor: DARK_UI.surface,
-    borderTopWidth: 1,
-    borderTopColor: DARK_UI.border,
-    paddingVertical: 6,
-  },
-  bottomBarContent: {
-    flexGrow: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-around',
-    paddingHorizontal: 8,
-    gap: 6,
-  },
-  tabItem: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 10,
-  },
-  tabItemActive: {
-    backgroundColor: DARK_UI.surfaceElevated,
-  },
-  tabLabelRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  tabText: { color: DARK_UI.textMuted, fontSize: 13, fontWeight: '600' },
-  activeMiniDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: DARK_UI.success },
-  waitingBadge: {
-    backgroundColor: DARK_UI.warning,
-    borderRadius: 8,
-    minWidth: 16,
-    height: 16,
-    paddingHorizontal: 4,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  waitingBadgeText: { color: '#090D16', fontSize: 10, fontWeight: '900' },
-
-  switcherBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.6)',
-    justifyContent: 'center',
-    padding: 24,
-  },
-  switcherCard: {
-    backgroundColor: DARK_UI.surface,
-    borderRadius: 18,
-    padding: 18,
-    borderWidth: 1,
-    borderColor: DARK_UI.border,
-    gap: 10,
-  },
-  switcherTitle: { color: DARK_UI.text, fontSize: 16, fontWeight: '800', marginBottom: 4 },
-  hostOption: {
-    backgroundColor: DARK_UI.bg,
-    borderColor: DARK_UI.border,
-    borderWidth: 1,
-    borderRadius: 11,
-    padding: 12,
-  },
-  addHostBtn: {
-    backgroundColor: DARK_UI.primary,
-    borderRadius: 11,
-    paddingVertical: 11,
-    alignItems: 'center',
-    marginTop: 4,
-  },
-});
+const createStyles = (ui: UiColors) =>
+  StyleSheet.create({
+    root: { flex: 1, backgroundColor: ui.bg },
+    centered: { alignItems: 'center', justifyContent: 'center' },
+    lockCard: {
+      width: '100%',
+      maxWidth: 320,
+      backgroundColor: ui.surface,
+      borderColor: ui.border,
+      borderWidth: 1,
+      borderRadius: RADIUS.xl,
+      padding: SPACING.xxl,
+      alignItems: 'center',
+    },
+    lockIconCircle: {
+      width: 56,
+      height: 56,
+      borderRadius: 28,
+      backgroundColor: ui.primarySoft,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    unlockBtn: {
+      marginTop: SPACING.xl,
+      width: '100%',
+      height: 46,
+      borderRadius: RADIUS.md,
+      backgroundColor: ui.primary,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    topHeader: {
+      minHeight: 54,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: SPACING.lg,
+      backgroundColor: ui.bg,
+      gap: SPACING.sm,
+    },
+    hostSelector: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: SPACING.sm,
+      paddingRight: SPACING.sm,
+      minHeight: 44,
+      borderRadius: RADIUS.pill,
+      flexShrink: 1,
+    },
+    onlineDot: { width: 8, height: 8, borderRadius: 4 },
+    hostNameText: { color: ui.text, fontSize: 15, fontWeight: '600', flexShrink: 1 },
+    headerRight: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm },
+    statusBadge: {
+      paddingHorizontal: 10,
+      minHeight: 28,
+      borderRadius: RADIUS.pill,
+      justifyContent: 'center',
+    },
+    statusBadgeText: { fontSize: 13, fontWeight: '600' },
+    iconActionBtn: {
+      width: 44,
+      height: 44,
+      borderRadius: RADIUS.pill,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    connectingWrap: {
+      flex: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+      padding: SPACING.xl,
+    },
+    connectingCard: {
+      width: '100%',
+      maxWidth: 340,
+      backgroundColor: ui.surface,
+      borderColor: ui.border,
+      borderWidth: 1,
+      borderRadius: RADIUS.lg,
+      padding: SPACING.xl,
+      alignItems: 'center',
+    },
+    connectingActions: {
+      flexDirection: 'row',
+      gap: SPACING.sm,
+      marginTop: SPACING.lg,
+      width: '100%',
+    },
+    retryBtn: {
+      flex: 1,
+      minHeight: 46,
+      borderRadius: RADIUS.md,
+      backgroundColor: ui.primary,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
+    },
+    secondaryBtn: {
+      flex: 1,
+      minHeight: 46,
+      borderRadius: RADIUS.md,
+      backgroundColor: ui.surfaceElevated,
+      borderColor: ui.border,
+      borderWidth: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    textAction: { minHeight: 48, justifyContent: 'center', paddingHorizontal: 16 },
+    bottomBar: {
+      backgroundColor: ui.tabBarBg, borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: ui.borderStrong, flexDirection: 'row', paddingVertical: 6,
+    },
+    tabItem: { flex: 1, minHeight: 54, alignItems: 'center', justifyContent: 'center', gap: 3 },
+    tabIconWrap: { width: 54, height: 30, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+    tabText: { fontSize: 13 },
+    waitingBadge: {
+      position: 'absolute',
+      top: -4,
+      right: -8,
+      backgroundColor: ui.warning,
+      borderRadius: 8,
+      minWidth: 16,
+      height: 16,
+      paddingHorizontal: 4,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    waitingBadgeText: { color: ui.onWarning, fontSize: 10, fontWeight: '800' },
+    switcherBackdrop: {
+      flex: 1,
+      backgroundColor: ui.scrim,
+      justifyContent: 'center',
+      padding: SPACING.xl,
+    },
+    switcherCard: {
+      backgroundColor: ui.surface,
+      borderRadius: RADIUS.xl,
+      padding: SPACING.xl,
+      borderWidth: 1,
+      borderColor: ui.border,
+      gap: SPACING.md,
+    },
+    switcherHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+    },
+    switcherTitle: { ...TYPOGRAPHY.cardTitle, color: ui.text },
+    closeIconBtn: {
+      width: 44,
+      height: 44,
+      borderRadius: 16,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    hostOption: {
+      backgroundColor: ui.bg,
+      borderColor: ui.border,
+      borderWidth: 1,
+      borderRadius: RADIUS.md,
+      padding: SPACING.md,
+    },
+    hostOptionRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+    },
+    addHostBtn: {
+      backgroundColor: ui.primary,
+      borderRadius: RADIUS.md,
+      height: 46,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
+      marginTop: SPACING.xs,
+    },
+  });

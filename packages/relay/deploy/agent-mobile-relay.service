@@ -10,7 +10,7 @@ WorkingDirectory=/opt/agent_mobile
 Environment=NODE_ENV=production
 Environment=AM_RELAY_HOST=127.0.0.1
 Environment=AM_RELAY_PORT=8790
-Environment=AM_RELAY_DOMAIN=am.dwy520ryj.xin
+Environment=AM_RELAY_DOMAIN=am.dyyrjj.xyz
 ExecStart=/opt/agent_mobile/runtime/node_modules/@oven/bun-linux-x64/bin/bun /opt/agent_mobile/relay.js
 Restart=on-failure
 RestartSec=3

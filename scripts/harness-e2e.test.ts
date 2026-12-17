@@ -3,6 +3,9 @@ import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
+import jsQR from 'jsqr';
+import { PNG } from 'pngjs';
+import { authenticateMobileSocket, claimHost, openMobileSocket, preparePairingSocket } from '../apps/mobile/src/pairing';
 import {
   DEFAULT_RELAY_DOMAIN,
   createPairProof,
@@ -16,7 +19,7 @@ import {
   peerPayloadSchema,
   randomId,
   relayClaimTokenFromSecret,
-  welcomePayloadSchema,
+  defaultRandomBytes,
 } from '@agent-mobile/protocol';
 import type {
   HandoffBriefDraft,
@@ -43,6 +46,7 @@ describe('Agent Mobile full-stack E2EE relay + host harness', () => {
       disableWebDashboard: false,
     });
     daemon.start();
+    let prepared: WebSocket | undefined;
 
     try {
       // 等待宿主机完成 Ed25519 中继鉴权
@@ -79,48 +83,20 @@ describe('Agent Mobile full-stack E2EE relay + host harness', () => {
       const offer = await (await local('pair', {})).json() as { uri: string; qr: string };
       expect(offer.qr.startsWith('data:image/png;base64,')).toBe(true);
       const claimStart = performance.now();
-      const parsedUri = parsePairingUri(offer.uri);
+      const image = PNG.sync.read(Buffer.from(offer.qr.split(',')[1]!, 'base64'));
+      const decoded = jsQR(new Uint8ClampedArray(image.data), image.width, image.height)?.data;
+      expect(decoded === offer.uri).toBe(true);
+      const parsedUri = parsePairingUri(decoded!);
       expect(parsedUri.hostId).toBe(daemon.state.hostId);
-
-      const mobKem = generateX25519KeyPair();
-      const mobileId = `mob_${randomId().slice(0, 12)}`;
-      const claimToken = relayClaimTokenFromSecret(parsedUri.secret);
-      const proof = createPairProof(parsedUri.secret, parsedUri.hostId, {
-        mobileId,
-        mobilePubKey: mobKem.publicKey,
-        deviceName: 'Test iPhone 16 Pro',
-      });
-
+      expect(parsedUri.relay).toBe(relayAddr);
       const ep = normalizeRelayEndpoints(relayAddr);
-      const claimRes = await fetch(`${ep.httpBase}/pair/claim`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          hostId: parsedUri.hostId,
-          otp: claimToken,
-          mobileId,
-          deviceName: 'Test iPhone 16 Pro',
-          mobilePubKey: mobKem.publicKey,
-          proof,
-        }),
-      });
-      expect(claimRes.status).toBe(200);
-      const claimBody = (await claimRes.json()) as { encryptedWelcome: unknown };
-      const sessionKey = deriveSessionKey(
-        mobKem.privateKey,
-        parsedUri.pub,
-        parsedUri.hostId,
-        mobileId,
-      );
-      const welcome = welcomePayloadSchema.parse(
-        decryptEnvelope(
-          sessionKey,
-          envelopeSchema.parse(claimBody.encryptedWelcome),
-          parsedUri.hostId,
-          mobileId,
-        ),
-      );
-      expect(welcome.hostId).toBe(daemon.state.hostId);
+      prepared = preparePairingSocket(decoded!);
+      const deviceName = 'Test iPhone 16 Pro';
+      const phone = await claimHost(decoded!, deviceName, defaultRandomBytes);
+      const { mobileId, mobilePubKey } = phone;
+      expect(phone.hostId).toBe(daemon.state.hostId);
+      expect(daemon.state.pairedDevices[0]?.mobileId).toBe(mobileId);
+      const sessionKey = deriveSessionKey(phone.mobilePrivKey, parsedUri.pub, parsedUri.hostId, mobileId);
 
       // 2. 模拟手机连接加密 WebSocket 通道
       let ws: WebSocket;
@@ -131,19 +107,10 @@ describe('Agent Mobile full-stack E2EE relay + host harness', () => {
       const receivedSimActions: SimulatorAiActionOverlay[] = [];
       let latestSnapshot: HostSystemSnapshot | null = null;
 
-      const connect = async () => {
-        ws = new WebSocket(`${ep.wsBase}/ws/mobile/${parsedUri.hostId}`);
+      const connect = async (socket?: WebSocket) => {
+        ws = openMobileSocket(`${ep.wsBase}/ws/mobile/${parsedUri.hostId}`, socket);
         await new Promise<void>((resolve, reject) => {
           const t = setTimeout(() => reject(new Error('mobile ws auth timeout')), 8000);
-          ws.onopen = () => {
-            ws.send(
-              JSON.stringify({
-                type: 'mobile.auth',
-                mobileId,
-                accessToken: welcome.relayAccessToken,
-              }),
-            );
-          };
           ws.onmessage = (ev) => {
             const msg = JSON.parse(String(ev.data));
             if (msg.type === 'relay.authenticated') {
@@ -170,11 +137,12 @@ describe('Agent Mobile full-stack E2EE relay + host harness', () => {
               }
             }
           };
+          authenticateMobileSocket(ws, phone);
         });
       };
-      await connect();
+      await connect(prepared);
       const bindMs = Math.round(performance.now() - claimStart);
-      console.log('OTP to encrypted host.ready', bindMs, 'ms');
+      console.log('QR PNG to encrypted host.ready', bindMs, 'ms');
       expect(bindMs).toBeLessThan(3000);
 
       // 重复使用同一 OTP 必须返回 409
@@ -183,11 +151,9 @@ describe('Agent Mobile full-stack E2EE relay + host harness', () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           hostId: parsedUri.hostId,
-          otp: claimToken,
-          mobileId: `mob_${randomId().slice(0, 12)}`,
-          deviceName: 'Replay Attacker',
-          mobilePubKey: mobKem.publicKey,
-          proof,
+          otp: relayClaimTokenFromSecret(parsedUri.secret),
+          mobileId, mobilePubKey, deviceName,
+          proof: createPairProof(parsedUri.secret, parsedUri.hostId, { mobileId, mobilePubKey, deviceName }),
         }),
       });
       expect(replayRes.status).toBe(409);
@@ -333,11 +299,12 @@ describe('Agent Mobile full-stack E2EE relay + host harness', () => {
       expect(daemon.state.pairedDevices).toHaveLength(0);
       const denied = new WebSocket(ep.wsBase + '/ws/mobile/' + parsedUri.hostId);
       const deniedCode = await new Promise<number>((resolve) => {
-        denied.onopen = () => denied.send(JSON.stringify({ type: 'mobile.auth', mobileId, accessToken: welcome.relayAccessToken }));
+        denied.onopen = () => denied.send(JSON.stringify({ type: 'mobile.auth', mobileId, accessToken: phone.relayAccessToken }));
         denied.onclose = (ev) => resolve(ev.code);
       });
       expect(deniedCode).toBe(1008);
     } finally {
+      prepared?.close();
       await daemon.stop();
       await relay?.stop(true);
       rmSync(tmpDir, { recursive: true, force: true });

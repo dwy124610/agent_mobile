@@ -2,17 +2,17 @@
 
 在 macOS 或 Linux 上运行宿主服务，用浏览器管理本机脚本、授权设备和 Agent 菜单。配对后的 iOS 或 Android 客户端可通过加密中继操作终端、接力会话和查看模拟器。
 
-[安装与连接](https://am.dwy520ryj.xin/) · [中继健康检查](https://am.dwy520ryj.xin/health) · [验收报告](docs/VERIFICATION.md) · [发布与部署](docs/RELEASE.md)
+[安装与连接](https://am.dyyrjj.xyz/) · [中继健康检查](https://am.dyyrjj.xyz/health) · [验收报告](docs/VERIFICATION.md) · [发布与部署](docs/RELEASE.md)
 
 ## 一键安装和启动
 
 需要 Node.js 20+ 和 npm。支持 macOS / Linux 的 x64、arm64。可在项目目录运行以下命令，预置脚本会以该目录为默认工作目录。
 
 ```sh
-npm install -g --allow-remote=root https://am.dwy520ryj.xin/releases/agent-mobile-host-1.0.1.tgz && am start
+npm install -g --allow-remote=root https://am.dyyrjj.xyz/releases/agent-mobile-host-1.0.2.tgz && am start
 ```
 
-安装包由本站通过 HTTPS 分发，npm 会按平台安装固定版本的 Bun 运行时，无需预装 Bun。命令中的 `--allow-remote=root` 仅用于此次 URL 安装。也可以先下载 [安装包](https://am.dwy520ryj.xin/releases/agent-mobile-host-1.0.1.tgz)，对照 [SHA-256](https://am.dwy520ryj.xin/releases/agent-mobile-host-1.0.1.tgz.sha256) 后运行 `npm install -g ./agent-mobile-host-1.0.1.tgz`。尚未将该包发布到 npm 公共注册表。
+安装包由本站通过 HTTPS 分发，npm 会按平台安装固定版本的 Bun 运行时，无需预装 Bun。命令中的 `--allow-remote=root` 仅用于此次 URL 安装。也可以先下载 [安装包](https://am.dyyrjj.xyz/releases/agent-mobile-host-1.0.2.tgz)，对照 [SHA-256](https://am.dyyrjj.xyz/releases/agent-mobile-host-1.0.2.tgz.sha256) 后运行 `npm install -g ./agent-mobile-host-1.0.2.tgz`。尚未将该包发布到 npm 公共注册表。
 
 `am start` 在前台运行并自动打开浏览器。请保持该进程运行。按 Ctrl+C 停止服务及其托管任务。已经运行时使用 `am open` 重新打开已授权的控制台。
 
@@ -23,7 +23,7 @@ npm install -g --allow-remote=root https://am.dwy520ryj.xin/releases/agent-mobil
 | 运行脚本 | 在「脚本工作台」新建脚本，填写工作目录和 Shell 命令，保存后点击运行。可查看输出、退出码、耗时或停止进程组 |
 | 绑定手机 | 在「设备绑定」生成一次性二维码，用手机 App 扫码或粘贴链接。5 分钟过期，重新生成会替换旧码 |
 | 撤销设备 | 在「设备绑定」点解绑。已连接设备会断开，旧令牌失效 |
-| 配置 Agent | 在「Agent 配置」切换手机底栏显示。手机端可排序和添加自定义命令 |
+| 配置 Agent | 在「Agent 配置」切换会话页的 Agent 显示。手机端可排序和添加自定义命令 |
 | 切换中继 | 点右上角设置。可用默认公网、自建 WSS 或局域网中继。修改后请让手机使用相同地址 |
 | 无桌面启动 | `am daemon` 或 `am start --no-open`。运行 `am status` 检查连接，`am pair` 在终端显示配对码 |
 | 模拟器 | `am sim list`、`am sim screenshot <deviceId>`。触控命令见 `am --help`。需要技能时执行 `am sim install-skill` |
@@ -35,7 +35,9 @@ npm install -g --allow-remote=root https://am.dwy520ryj.xin/releases/agent-mobil
 
 ## 手机端
 
-本次分发的是宿主 CLI。手机 App 需从源码运行，目前没有商店安装链接。在安装 Bun 1.4.5 的开发机上执行以下命令。
+手机 App 支持跟随系统、白色和暗黑外观。终端默认跟随应用，也可以单独选择配色。底栏固定为会话、终端、额度、设置。
+
+更换应用标识后需安装新版并重新扫码。开发签名 IPA 仅供已登记的 iPhone 使用。也可从源码运行。在安装 Bun 1.4.5 的开发机上执行以下命令。
 
 ```sh
 bun install --frozen-lockfile

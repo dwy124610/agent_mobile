@@ -3,16 +3,16 @@
 | 属性 | 内容 |
 | :--- | :--- |
 | **工程名称** | `agent_mobile`（Bun Workspaces TypeScript Monorepo） |
-| **线上公网中继域名** | `am.dwy520ryj.xin`（443 TLS WebSocket 与 HTTPS 配对认领入口） |
+| **线上公网中继域名** | `am.dyyrjj.xyz`（443 TLS WebSocket 与 HTTPS 配对认领入口） |
 | **本机配置与数据路径** | 配置：`~/.config/agent-mobile/`（权限 `0600`）· 运行态与上传/截帧：`~/.local/share/agent-mobile/` |
-| **移动端应用标识** | Deep Link Scheme：`agent-mobile` · Bundle / Package ID：`xin.dwy520ryj.agentmobile` |
+| **移动端应用标识** | Deep Link Scheme：`agent-mobile` · Bundle / Package ID：`xyz.dyyrjj.agentmobile` |
 
 ## 1. 模块架构与拓扑
 
 ```mermaid
 flowchart TB
     subgraph Mobile["iOS / Android 客户端 (@agent-mobile/mobile)"]
-        TabBar["可配置动态底部菜单 (各启用 Agent + 通用终端 + 额度/账号 + 配置)"]
+        TabBar["固定底栏 (会话 / 终端 / 额度 / 设置)"]
         SimPane["终端内嵌模拟器面板 (分屏/悬浮小窗 + AI 点击涟漪图层 + 反向触控/截帧)"]
         TermView["高保真离线终端视口 (TrueColor + ?1049h 备用屏 + DEC 2026 同步帧 + 圆角边框)"]
         InputBar["原生操控底座 (绑定账号额度胶囊 + 审批条 + 虚拟快捷键栏 + RN 中文输入框)"]
@@ -20,7 +20,7 @@ flowchart TB
         QuotaPage["额度与多账号中心 (5h/周配额倒计时 + 免登 Hot-Swap + 7d/30d 下钻报表)"]
     end
 
-    subgraph Relay["独立公网加密中继 (@agent-mobile/relay · am.dwy520ryj.xin)"]
+    subgraph Relay["独立公网加密中继 (@agent-mobile/relay · am.dyyrjj.xyz)"]
         RoomHub["内存房间转发器 (Ed25519 宿主鉴权 + OTP 配对 + 高优终端通道 / 可丢帧模拟器通道)"]
     end
 
@@ -40,7 +40,8 @@ flowchart TB
 
 1. **密码学命名空间隔离**：所有 HKDF / HMAC / 签名消息均绑定独立域标签 `agent-mobile/<domain>/1`。
 2. **扫码零信任防中间人证明**：
-   - 配对 URI 参数包含 `v=1`、`relay`（默认指向 `am.dwy520ryj.xin`）、`hostId`、`secret`（一次性随机密钥）、`pub`（宿主机 `X25519` 公钥）与 `name`（宿主机名）。
+   - 配对 URI 参数包含 `v=1`、`relay`（默认指向 `am.dyyrjj.xyz`）、`hostId`、`secret`（一次性随机密钥）、`pub`（宿主机 `X25519` 公钥）与 `name`（宿主机名）。
+   - 手机校验二维码后关闭相机，将配对请求与 WebSocket 握手并行处理。只有在解密并核对主机身份、保存设备密钥后，手机才通过当前连接发送认证信息。配对失败时关闭预先建立的连接，握手失败时可重新连接。
    - 宿主机仅向中继注册 `otpHash(relayClaimToken(qrSecret))`；手机向中继提交 `relayClaimToken(qrSecret)` 及基于 `qrSecret` 对 `(hostId, mobileId, mobilePubKey, deviceName)` 计算的 `HMAC-SHA256` `proof`，防止公网中继替换手机公钥实施中间人攻击。
 3. **双优先级信封（QoS Priority Envelope）**：
    - `EncryptedEnvelope` 包含 `{ v: 1, senderId, targetId, iv, ct, qos?: "high" | "droppable" }`；
@@ -63,8 +64,8 @@ flowchart TB
 
 ## 4. 移动端全页面与控件映射（`@agent-mobile/mobile`）
 
-- **页面 M0（扫码与链接绑定页）**：扫描配对二维码或粘贴配对串绑定主机，首次连接引导勾选启用 Agent。
-- **动态底部导航栏**：`[ 已启用并排序的各 Agent Tab ] + [ 通用终端 ] + [ 额度/账号 ] + [ 配置 ]`（带活跃绿点与待审批角标）。
+- **页面 M0（扫码与链接绑定页）**：扫描配对二维码或粘贴配对串绑定主机，支持手动输入配对链接。
+- **底部导航**固定为会话、终端、额度、设置。Agent 在会话页顶部切换，显示活跃状态和待审批角标。
 - **页面 M1（单 Agent 专属会话列表页）**：顶部展示当前默认账号与 5h 配额切换条；上半区展示该 Agent 活跃会话（置顶待审批并支持行内一键放行、显示项目分支、绑定账号标签、等宽输出摘要与内存占用），下半区展示近期本地历史会话一键 `--resume`；右上角支持新建会话（选目录、绑账号、开 Git Worktree）与启动多棒编排。
 - **页面 M2（通用 Mac 终端页）**：管理多个 `zsh`/`bash` 会话，内置 Mac 运维快捷命令芯片与 `vim`/`htop` 直通全键盘开关。
 - **页面 M3（高保真 TUI + 内嵌远程手机模拟器工作区）**：
@@ -75,7 +76,7 @@ flowchart TB
   5. 底部 RN 原生多行中文输入框 + `+` 截图加密上传 `@path` + 运行中待发队列（Queue）。
 - **页面 M4 & M5（OC 会话转移抽屉 / 技能提取与 Git Diff 抽屉）**：逐文件 Token 裁剪跨 Agent 转移、`SKILL.md` 多端同步安装、单列红绿 Diff 点选行号发回修改意见。
 - **页面 M6（额度分析与多账号管理中心）**：`配额与账号池`（5h/周窗口倒计时、免登 Hot-Swap、撞限额顺延策略、单号测活）与 `消耗深度分析`（今日/7d/30d 四宫格、可点击下钻按日柱状图、按 Agent/项目/模型排行榜）。
-- **页面 M7（配置中心）**：底部菜单 Agent 启用开关与排序、新增自定义 CLI、终端主题字号、中继连接模式（`am.dwy520ryj.xin` / 自建 VPS / 局域网）、空闲会话内存释放与应用安全锁。
+- **页面 M7（配置中心）**：会话页 Agent 启用开关与排序、新增自定义 CLI、应用外观与终端配色、中继连接模式（`am.dyyrjj.xyz` / 自建 VPS / 局域网）、空闲会话内存释放与应用安全锁。
 
 ## 5. 本机管理与分发补充设计
 

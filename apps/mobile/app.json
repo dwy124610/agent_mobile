@@ -2,12 +2,13 @@
   "expo": {
     "name": "Agent Mobile",
     "slug": "agent-mobile",
-    "version": "1.0.0",
+    "icon": "./assets/icon.png",
+    "version": "1.0.2",
     "scheme": "agent-mobile",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "bundleIdentifier": "xin.dwy520ryj.agentmobile",
-      "buildNumber": "1",
+      "bundleIdentifier": "xyz.dyyrjj.agentmobile",
+      "buildNumber": "2",
       "supportsTablet": true,
       "infoPlist": {
         "CFBundleDisplayName": "Agent Mobile",
@@ -19,9 +20,13 @@
       }
     },
     "android": {
-      "package": "xin.dwy520ryj.agentmobile",
-      "versionCode": 1,
-      "softwareKeyboardLayoutMode": "resize"
+      "package": "xyz.dyyrjj.agentmobile",
+      "versionCode": 2,
+      "softwareKeyboardLayoutMode": "resize",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#04060A"
+      }
     },
     "plugins": [
       [

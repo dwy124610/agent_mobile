@@ -3,6 +3,7 @@ import {
   Alert,
   Image,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   ScrollView,
   StyleSheet,
@@ -16,7 +17,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import WebView, { type WebViewMessageEvent, type WebViewProps } from 'react-native-webview';
 
-type TerminalWebViewHandle = { postMessage: (data: string) => void };
+type TerminalWebViewHandle = { reload: () => void; postMessage: (data: string) => void };
 const RNWebView = WebView as unknown as React.ComponentType<
   WebViewProps & { ref?: React.Ref<TerminalWebViewHandle> }
 >;
@@ -26,14 +27,16 @@ import type {
   SimulatorDeviceItem,
   TerminalSessionSummary,
 } from '@agent-mobile/protocol';
-import { useAgentMobileStore } from '../store';
+import { EMPTY_PROMPT_QUEUE, useAgentMobileStore } from '../store';
 import { buildOfflineTerminalHtml } from '../terminalHtml';
-import { DARK_UI, TERMINAL_THEMES } from '../theme';
+import { useAppTheme, type UiColors, resolveTerminalPalette, MONO_FONT, TYPOGRAPHY } from '../theme';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { AppIcon } from './AppIcons';
 
 const QUICK_VIRTUAL_KEYS: Array<{ label: string; seq: string; highlight?: boolean }> = [
   { label: 'Esc', seq: '\x1b' },
   { label: 'Tab', seq: '\t' },
-  { label: '⇧Tab 模式', seq: '\x1b[Z', highlight: true },
+  { label: '⇧Tab', seq: '\x1b[Z', highlight: true },
   { label: '↑', seq: '\x1b[A' },
   { label: '↓', seq: '\x1b[B' },
   { label: '←', seq: '\x1b[D' },
@@ -56,10 +59,20 @@ export function TerminalWorkspaceScreen({
   onOpenSkillExtract: (session: TerminalSessionSummary) => void;
   onOpenGitDiff: (session: TerminalSessionSummary) => void;
 }) {
+  const { ui, isDark } = useAppTheme();
+  const insets = useSafeAreaInsets();
+  const styles = useMemo(() => createStyles(ui), [ui]);
+  const [showTools, setShowTools] = useState(false);
+  const nextTool = useRef<(() => void) | null>(null);
+  const runTool = () => {
+    const action = nextTool.current;
+    nextTool.current = null;
+    action?.();
+  };
   const snapshot = useAgentMobileStore((s) => s.snapshot);
   const callRpc = useAgentMobileStore((s) => s.callRpc);
   const subscribePty = useAgentMobileStore((s) => s.subscribePtyListener);
-  const queuedPrompts = useAgentMobileStore((s) => s.queuedPrompts[session.sessionId] ?? []);
+  const queuedPrompts = useAgentMobileStore(s => s.queuedPrompts[session.sessionId]) ?? EMPTY_PROMPT_QUEUE;
   const enqueuePrompt = useAgentMobileStore((s) => s.enqueuePromptForSession);
   const removeQueuedPrompt = useAgentMobileStore((s) => s.removeQueuedPrompt);
   const pendingEchoText = useAgentMobileStore((s) => s.pendingEchoText);
@@ -90,11 +103,9 @@ export function TerminalWorkspaceScreen({
   const touchStart = useRef<{ x: number; y: number } | null>(null);
   const [simCanvasLayout, setSimCanvasLayout] = useState({ w: 180, h: 360 });
 
-  const palette = TERMINAL_THEMES[terminalTheme];
-  const htmlSource = useMemo(
-    () => buildOfflineTerminalHtml(palette, defaultFontSize),
-    [palette.id, defaultFontSize],
-  );
+  const palette = resolveTerminalPalette(terminalTheme, isDark);
+  // Keep a single document for the session. A new HTML source would wipe the scrollback.
+  const [webSource] = useState(() => ({ html: buildOfflineTerminalHtml(palette, defaultFontSize) }));
 
   const agentProfile = snapshot?.agents.find((a) => a.id === session.agentId);
   const slashChips =
@@ -148,6 +159,10 @@ export function TerminalWorkspaceScreen({
       unsub();
     };
   }, [session.sessionId, webViewReady]);
+
+  useEffect(() => {
+    if (webViewReady) postToTerminal({ type: 'setPalette', id: palette.id });
+  }, [webViewReady, palette.id]);
 
   const handleSendText = async (forceNow = false) => {
     const trimmed = inputText;
@@ -262,7 +277,7 @@ export function TerminalWorkspaceScreen({
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flex: 1 }}>
             <View style={styles.rowCenter}>
               {simulators.length === 0 ? (
-                <Text style={{ color: DARK_UI.textMuted, fontSize: 11 }}>未检测到模拟器</Text>
+                <Text style={{ color: ui.textMuted, fontSize: 13 }}>未检测到模拟器</Text>
               ) : (
                 simulators.map((dev) => (
                   <TouchableOpacity
@@ -282,7 +297,7 @@ export function TerminalWorkspaceScreen({
                     }}
                   >
                     <Text style={styles.simDevText}>
-                      {dev.state === 'booted' ? '🟢 ' : '⚪ '}
+                      {dev.state === 'booted' ? '● ' : '○ '}
                       {dev.name}
                     </Text>
                   </TouchableOpacity>
@@ -293,12 +308,12 @@ export function TerminalWorkspaceScreen({
 
           <View style={styles.rowCenter}>
             <TouchableOpacity
-              style={[styles.simToolBtn, simTouchEnabled && { backgroundColor: DARK_UI.primary }]}
+              style={[styles.simToolBtn, simTouchEnabled && { backgroundColor: ui.primarySoft }]}
               onPress={() => { setMarking(false); setMark(undefined); setSimTouchEnabled(!simTouchEnabled); }}
             >
               <Text style={styles.simToolText}>触控</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={[styles.simToolBtn, marking && { backgroundColor: DARK_UI.primary }]}
+            <TouchableOpacity style={[styles.simToolBtn, marking && { backgroundColor: ui.primarySoft }]}
               onPress={() => { setSimTouchEnabled(false); setMark(undefined); setMarking(!marking); }}>
               <Text style={styles.simToolText}>圈选</Text>
             </TouchableOpacity>
@@ -352,12 +367,12 @@ export function TerminalWorkspaceScreen({
             />
           ) : (
             <View style={styles.simPlaceholder}>
-              <Text style={{ color: DARK_UI.textMuted, fontSize: 12 }}>
+              <Text style={{ color: ui.textMuted, fontSize: 12 }}>
                 {activeSim
                   ? activeSim.state === 'booted'
-                    ? '正在接收模拟器加密差分画面流 (静止时 0fps 省流)...'
+                    ? '正在载入画面'
                     : `点击上方 ${activeSim.name} 远程启动模拟器`
-                  : '宿主机暂无可用 iOS Simulator / Android Emulator'}
+                  : '暂无可用模拟器'}
               </Text>
             </View>
           )}
@@ -392,7 +407,7 @@ export function TerminalWorkspaceScreen({
           {latestOverlay && (
             <View pointerEvents="none" style={styles.aiActionCaption}>
               <Text style={styles.aiActionCaptionText} numberOfLines={1}>
-                🤖 {latestOverlay.caption}
+                {latestOverlay.caption}
               </Text>
             </View>
           )}
@@ -401,79 +416,65 @@ export function TerminalWorkspaceScreen({
     );
   };
 
+  const tools = [
+    ...(session.agentId === 'shell' ? [] : [{ label: '转移会话', action: () => onOpenHandoff(session) }]),
+    { label: '提取技能', action: () => onOpenSkillExtract(session) },
+    { label: '查看代码变更', action: () => onOpenGitDiff(session) },
+    { label: readerMode ? '返回终端视图' : '阅读模式', action: () => {
+      setReaderMode(!readerMode);
+      postToTerminal({ type: 'setReaderMode', enabled: !readerMode });
+    } },
+    { label: rawKeyboardMode ? '关闭键盘直通' : '键盘直通', action: () => {
+      setRawKeyboardMode(!rawKeyboardMode);
+      postToTerminal({ type: 'setRawKeyboard', enabled: !rawKeyboardMode });
+    } },
+  ];
+
   return (
     <KeyboardAvoidingView
       style={styles.root}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      {/* 第 1 层：紧凑顶栏（会话快切 + 模拟器贴靠开关 + OC 一键转移 + 技能/Diff） */}
       <View style={styles.topBar}>
-        <TouchableOpacity style={styles.backBtn} onPress={onClose}>
-          <Text style={styles.backText}>‹ 列表</Text>
+        <TouchableOpacity accessibilityLabel="返回列表" style={styles.icon} onPress={onClose}>
+          <AppIcon name="chevronLeft" color={ui.text} size={22} />
         </TouchableOpacity>
-
         <View style={styles.sessionSwitcher}>
-          {allActiveSessions.length > 1 && currentIdx > 0 && (
-            <TouchableOpacity
-              onPress={() => openSessionWorkspace(allActiveSessions[currentIdx - 1]!.sessionId)}
-            >
-              <Text style={styles.switchArrow}>◀</Text>
-            </TouchableOpacity>
-          )}
-          <Text style={styles.topTitle} numberOfLines={1}>
-            {session.title}
-          </Text>
-          {allActiveSessions.length > 1 && currentIdx < allActiveSessions.length - 1 && (
-            <TouchableOpacity
-              onPress={() => openSessionWorkspace(allActiveSessions[currentIdx + 1]!.sessionId)}
-            >
-              <Text style={styles.switchArrow}>▶</Text>
-            </TouchableOpacity>
-          )}
+          {currentIdx > 0 && <TouchableOpacity accessibilityLabel="上一个会话" style={styles.icon}
+            onPress={() => openSessionWorkspace(allActiveSessions[currentIdx - 1]!.sessionId)}>
+            <AppIcon name="chevronLeft" color={ui.textMuted} />
+          </TouchableOpacity>}
+          <Text style={styles.topTitle} numberOfLines={1}>{session.title}</Text>
+          {currentIdx >= 0 && currentIdx + 1 < allActiveSessions.length &&
+            <TouchableOpacity accessibilityLabel="下一个会话" style={styles.icon}
+              onPress={() => openSessionWorkspace(allActiveSessions[currentIdx + 1]!.sessionId)}>
+              <AppIcon name="chevronRight" color={ui.textMuted} />
+            </TouchableOpacity>}
         </View>
-
-        <TouchableOpacity
-          style={[styles.topPill, simPaneOpen && styles.topPillActive]}
-          onPress={() => setSimPaneOpen(!simPaneOpen)}
-        >
-          <Text style={styles.topPillText}>📱模拟器</Text>
+        <TouchableOpacity accessibilityLabel="模拟器" style={styles.icon} onPress={() => setSimPaneOpen(!simPaneOpen)}>
+          <AppIcon name="phone" color={simPaneOpen ? ui.accentText : ui.textSecondary} size={21} />
         </TouchableOpacity>
-
-        {session.agentId !== 'shell' && (
-          <TouchableOpacity style={styles.topPill} onPress={() => onOpenHandoff(session)}>
-            <Text style={styles.topPillText}>⇄转移</Text>
-          </TouchableOpacity>
-        )}
-
-        <TouchableOpacity
-          style={styles.topPill}
-          onPress={() => {
-            Alert.alert(session.title, '选择会话增强操作', [
-              { text: '✦ 提取为 SKILL.md 技能 (对标 OC)', onPress: () => onOpenSkillExtract(session) },
-              { text: '📝 查看工作区 Git Diff 并批注', onPress: () => onOpenGitDiff(session) },
-              {
-                text: readerMode ? '切回高保真 TUI 终端视图' : '切为纯文本自适应阅读流',
-                onPress: () => {
-                  const next = !readerMode;
-                  setReaderMode(next);
-                  postToTerminal({ type: 'setReaderMode', enabled: next });
-                },
-              },
-              {
-                text: rawKeyboardMode ? '关闭直通全键盘模式' : '开启直通键盘 (操控 vim/htop)',
-                onPress: () => {
-                  const next = !rawKeyboardMode;
-                  setRawKeyboardMode(next);
-                  postToTerminal({ type: 'setRawKeyboard', enabled: next });
-                },
-              },
-              { text: '取消', style: 'cancel' },
-            ]);
-          }}
-        >
-          <Text style={styles.topPillText}>⋯</Text>
+        <TouchableOpacity accessibilityLabel="更多操作" style={styles.icon} onPress={() => setShowTools(true)}>
+          <AppIcon name="more" color={ui.text} size={23} />
         </TouchableOpacity>
       </View>
+      <Modal visible={showTools} onDismiss={runTool} transparent animationType="fade" onRequestClose={() => setShowTools(false)}>
+        <View style={styles.backdrop}>
+          <TouchableOpacity style={{ flex: 1 }} accessibilityLabel="关闭操作菜单" onPress={() => setShowTools(false)} />
+          <View style={[styles.tools, { paddingBottom: Math.max(insets.bottom, 12) }]}>
+            <ScrollView>
+              {tools.map(tool => <TouchableOpacity key={tool.label} style={styles.tool} onPress={() => {
+                nextTool.current = tool.action;
+                setShowTools(false);
+                if (Platform.OS !== 'ios') requestAnimationFrame(runTool);
+              }}><Text style={[TYPOGRAPHY.body, { color: ui.text }]}>{tool.label}</Text></TouchableOpacity>)}
+              <TouchableOpacity style={styles.tool} onPress={() => setShowTools(false)}>
+                <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.accentText }]}>取消</Text>
+              </TouchableOpacity>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
 
       {/* 第 2 层（分屏态）：贴靠在终端上方的远程手机模拟器面板 */}
       {simPaneOpen && simPaneLayout === 'split' && renderSimulatorDock()}
@@ -483,12 +484,17 @@ export function TerminalWorkspaceScreen({
         <RNWebView
           ref={webViewRef}
           originWhitelist={['*']}
-          source={{ html: htmlSource }}
+          source={webSource}
           style={{ flex: 1, backgroundColor: palette.bg }}
           scrollEnabled={true}
           showsVerticalScrollIndicator={true}
           keyboardDisplayRequiresUserAction={false}
-          onLoadEnd={() => setWebViewReady(true)}
+          onLoadStart={() => setWebViewReady(false)}
+          onLoad={() => setWebViewReady(true)}
+          onContentProcessDidTerminate={() => {
+            setWebViewReady(false);
+            webViewRef.current?.reload();
+          }}
           onMessage={(ev: WebViewMessageEvent) => {
             try {
               const msg = JSON.parse(ev.nativeEvent.data) as {
@@ -525,7 +531,7 @@ export function TerminalWorkspaceScreen({
       {session.status === 'waiting_input' && session.pendingApproval && (
         <View style={styles.approvalBar}>
           <Text style={styles.approvalSummary} numberOfLines={1}>
-            ⚠️ 待确认: {session.pendingApproval.summary}
+            待确认 · {session.pendingApproval.summary}
           </Text>
           <View style={styles.rowCenter}>
             {session.pendingApproval.quickActions.map((act) => (
@@ -534,14 +540,14 @@ export function TerminalWorkspaceScreen({
                 style={[
                   styles.approvalBtn,
                   act.style === 'primary'
-                    ? { backgroundColor: DARK_UI.success }
+                    ? { backgroundColor: ui.success }
                     : act.style === 'danger'
-                      ? { backgroundColor: DARK_UI.danger }
-                      : { backgroundColor: DARK_UI.surfaceElevated },
+                      ? { backgroundColor: ui.danger }
+                      : { backgroundColor: ui.surfaceElevated },
                 ]}
                 onPress={() => handleSendRawKey(act.keysToSend)}
               >
-                <Text style={styles.approvalBtnText}>{act.label}</Text>
+                <Text style={[styles.approvalBtnText, { color: act.style === 'primary' || act.style === 'danger' ? (ui.isDark ? ui.bg : ui.onPrimary) : ui.text }]}>{act.label}</Text>
               </TouchableOpacity>
             ))}
           </View>
@@ -550,10 +556,10 @@ export function TerminalWorkspaceScreen({
 
       {/* 运行中待发指令队列条（Queue）与弱网预测回显胶囊 */}
       {(queuedPrompts.length > 0 || pendingEchoText) && (
-        <View style={styles.queueStrip}>
+        <ScrollView style={styles.queueStrip} contentContainerStyle={{ gap: 4 }}>
           {pendingEchoText && (
             <Text style={styles.echoPill} numberOfLines={1}>
-              ⚡ 正在送达终端: {pendingEchoText}
+              发送中 · {pendingEchoText}
             </Text>
           )}
           {queuedPrompts.map((q, idx) => (
@@ -563,17 +569,17 @@ export function TerminalWorkspaceScreen({
               onPress={() => removeQueuedPrompt(session.sessionId, idx)}
             >
               <Text style={styles.queueChipText} numberOfLines={1}>
-                ⏳ 排队 #{idx + 1}: {q} ✕
+                排队 {idx + 1} · {q} ✕
               </Text>
             </TouchableOpacity>
           ))}
-        </View>
+        </ScrollView>
       )}
 
       {/* Orca 式会话中途免重登账号热切微条 */}
       {showAccountSwapBar && sameAgentAccounts.length > 0 && (
         <View style={styles.swapAccountBar}>
-          <Text style={{ color: DARK_UI.textMuted, fontSize: 11 }}>无缝热切当前会话至账号:</Text>
+          <Text style={{ color: ui.textMuted, fontSize: 13 }}>切换账号</Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false}>
             <View style={styles.rowCenter}>
               {sameAgentAccounts.map((slot) => (
@@ -582,7 +588,7 @@ export function TerminalWorkspaceScreen({
                   style={styles.swapSlotChip}
                   onPress={() => handleMidSessionAccountSwap(slot)}
                 >
-                  <Text style={{ color: DARK_UI.text, fontSize: 12, fontWeight: '600' }}>
+                  <Text style={{ color: ui.text, fontSize: 13, fontWeight: '600' }}>
                     {slot.label} (已用 {slot.quotaWindows[0] ? slot.quotaWindows[0].usedPercent + '%' : '暂无数据'})
                   </Text>
                 </TouchableOpacity>
@@ -601,13 +607,13 @@ export function TerminalWorkspaceScreen({
                 style={[
                   styles.quotaMiniChip,
                   (boundAccount.quotaWindows[0]?.usedPercent ?? 0) >= 80 && {
-                    borderColor: DARK_UI.warning,
+                    borderColor: ui.warning,
                   },
                 ]}
                 onPress={() => setShowAccountSwapBar(!showAccountSwapBar)}
               >
                 <Text style={styles.quotaMiniText}>
-                  🪪 {boundAccount.label.slice(0, 6)} · {boundAccount.quotaWindows[0] ? boundAccount.quotaWindows[0].usedPercent + '%' : '暂无数据'}
+                  {boundAccount.label.slice(0, 6)} · {boundAccount.quotaWindows[0] ? boundAccount.quotaWindows[0].usedPercent + '%' : '暂无数据'}
                 </Text>
               </TouchableOpacity>
             )}
@@ -642,10 +648,10 @@ export function TerminalWorkspaceScreen({
         </ScrollView>
       </View>
 
-      {/* 第 5 层：底部 React Native 原生多行中文输入合成栏（100% 根治 WebView 输入法乱码吞字） */}
+      {/* 中文输入由原生 TextInput 处理。 */}
       <View style={styles.composerBar}>
-        <TouchableOpacity style={styles.attachBtn} onPress={handleUploadFileToPath}>
-          <Text style={styles.attachText}>＋</Text>
+        <TouchableOpacity accessibilityLabel="添加文件" style={styles.attachBtn} onPress={handleUploadFileToPath}>
+          <AppIcon name="plus" color={ui.text} size={21} />
         </TouchableOpacity>
 
         <TextInput
@@ -654,10 +660,10 @@ export function TerminalWorkspaceScreen({
           onChangeText={setInputText}
           placeholder={
             session.status === 'working' && session.agentId !== 'shell'
-              ? 'Agent 运行中，输入可排队（长按发送强插）...'
-              : `向 ${session.title} 发送中文指令或粘贴代码...`
+              ? '输入下一条指令'
+              : '输入指令'
           }
-          placeholderTextColor={DARK_UI.textMuted}
+          placeholderTextColor={ui.textMuted}
           multiline
           maxLength={32000}
         />
@@ -665,7 +671,7 @@ export function TerminalWorkspaceScreen({
         <TouchableOpacity
           style={[
             styles.sendBtn,
-            session.status === 'working' && session.agentId !== 'shell' && { backgroundColor: '#6366F1' },
+            session.status === 'working' && session.agentId !== 'shell' && { backgroundColor: ui.primary },
             !inputText.trim() && { opacity: 0.45 },
           ]}
           disabled={!inputText.trim()}
@@ -681,50 +687,23 @@ export function TerminalWorkspaceScreen({
   );
 }
 
-const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: DARK_UI.bg },
-  topBar: {
-    height: 46,
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 10,
-    gap: 6,
-    backgroundColor: DARK_UI.surface,
-    borderBottomWidth: 1,
-    borderBottomColor: DARK_UI.border,
-  },
-  backBtn: { paddingRight: 4, paddingVertical: 6 },
-  backText: { color: DARK_UI.primary, fontSize: 15, fontWeight: '700' },
-  sessionSwitcher: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-  },
-  switchArrow: { color: DARK_UI.textMuted, fontSize: 12, paddingHorizontal: 4 },
-  topTitle: { color: DARK_UI.text, fontSize: 14, fontWeight: '700', maxWidth: 165 },
-  topPill: {
-    backgroundColor: DARK_UI.surfaceElevated,
-    borderColor: DARK_UI.border,
-    borderWidth: 1,
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    borderRadius: 8,
-  },
-  topPillActive: {
-    backgroundColor: 'rgba(59,130,246,0.22)',
-    borderColor: DARK_UI.primary,
-  },
-  topPillText: { color: DARK_UI.text, fontSize: 11, fontWeight: '700' },
+const createStyles = (ui: UiColors) => StyleSheet.create({
+  root: { flex: 1, backgroundColor: ui.bg },
+  topBar: { minHeight: 48, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 6, backgroundColor: ui.surface },
+  icon: { width: 44, height: 46, justifyContent: 'center', alignItems: 'center' },
+  sessionSwitcher: { flex: 1, flexDirection: 'row', alignItems: 'center' },
+  topTitle: { color: ui.text, fontSize: 16, fontWeight: '600', flex: 1 },
+  backdrop: { flex: 1, backgroundColor: ui.scrim },
+  tools: { maxHeight: '82%', backgroundColor: ui.surface, borderTopLeftRadius: 22, borderTopRightRadius: 22, paddingHorizontal: 20, paddingTop: 10 },
+  tool: { minHeight: 52, paddingVertical: 10, justifyContent: 'center', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth, borderColor: ui.border },
   terminalWrap: { flex: 1, position: 'relative' },
 
   // 内嵌手机模拟器样式（上下分屏 & 悬浮小窗）
   simSplitContainer: {
     height: 250,
-    backgroundColor: '#05080F',
+    backgroundColor: ui.codeBg,
     borderBottomWidth: 1,
-    borderBottomColor: DARK_UI.border,
+    borderBottomColor: ui.border,
   },
   simPipContainer: {
     position: 'absolute',
@@ -732,10 +711,10 @@ const styles = StyleSheet.create({
     top: 10,
     width: 235,
     height: 290,
-    backgroundColor: '#05080F',
+    backgroundColor: ui.codeBg,
     borderRadius: 14,
     borderWidth: 1.5,
-    borderColor: DARK_UI.primary,
+    borderColor: ui.primary,
     overflow: 'hidden',
     zIndex: 30,
   },
@@ -744,26 +723,26 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 8,
     paddingVertical: 5,
-    backgroundColor: DARK_UI.surface,
+    backgroundColor: ui.surface,
     borderBottomWidth: 1,
-    borderBottomColor: DARK_UI.border,
+    borderBottomColor: ui.border,
     gap: 6,
   },
   simDevPill: {
     paddingHorizontal: 7,
     paddingVertical: 3,
     borderRadius: 6,
-    backgroundColor: DARK_UI.bg,
+    backgroundColor: ui.bg,
   },
-  simDevPillActive: { backgroundColor: 'rgba(59,130,246,0.24)' },
-  simDevText: { color: DARK_UI.text, fontSize: 10, fontWeight: '600' },
+  simDevPillActive: { backgroundColor: ui.primarySoft },
+  simDevText: { color: ui.text, fontSize: 13, fontWeight: '600' },
   simToolBtn: {
     paddingHorizontal: 6,
     paddingVertical: 3,
     borderRadius: 6,
-    backgroundColor: DARK_UI.surfaceElevated,
+    backgroundColor: ui.surfaceElevated,
   },
-  simToolText: { color: '#fff', fontSize: 10, fontWeight: '700' },
+  simToolText: { color: ui.text, fontSize: 13, fontWeight: '700' },
   simScreenArea: {
     flex: 1,
     alignItems: 'center',
@@ -779,61 +758,62 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     backgroundColor: 'rgba(59,130,246,0.36)',
     borderWidth: 2,
-    borderColor: '#60A5FA',
+    borderColor: ui.accentText,
   },
   aiActionCaption: {
     position: 'absolute',
     bottom: 6,
     alignSelf: 'center',
-    backgroundColor: 'rgba(15,23,42,0.88)',
+    backgroundColor: ui.surface,
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: 999,
     borderWidth: 1,
-    borderColor: '#3B82F6',
+    borderColor: ui.primary,
   },
-  aiActionCaptionText: { color: '#93C5FD', fontSize: 11, fontWeight: '700' },
+  aiActionCaptionText: { color: ui.accentText, fontSize: 13, fontWeight: '700' },
 
   approvalBar: {
-    backgroundColor: 'rgba(245,158,11,0.16)',
+    backgroundColor: ui.warningSoft,
     borderTopWidth: 1,
-    borderTopColor: DARK_UI.warning,
+    borderTopColor: ui.warning,
     paddingHorizontal: 10,
     paddingVertical: 7,
     gap: 6,
   },
-  approvalSummary: { color: '#FDE68A', fontSize: 12, fontWeight: '600' },
-  approvalBtn: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8 },
-  approvalBtnText: { color: '#fff', fontSize: 12, fontWeight: '800' },
+  approvalSummary: { color: ui.warning, fontSize: 13, fontWeight: '600' },
+  approvalBtn: { minHeight: 44, minWidth: 44, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8 },
+  approvalBtnText: { color: '#fff', fontSize: 13, fontWeight: '800' },
 
   queueStrip: {
-    backgroundColor: DARK_UI.surface,
+    maxHeight: 122,
+    backgroundColor: ui.surface,
     paddingHorizontal: 10,
     paddingVertical: 5,
     gap: 4,
     borderTopWidth: 1,
-    borderTopColor: DARK_UI.border,
+    borderTopColor: ui.border,
   },
-  echoPill: { color: '#60A5FA', fontSize: 11, fontFamily: 'Menlo' },
-  queueChip: {
-    backgroundColor: 'rgba(99,102,241,0.2)',
+  echoPill: { color: ui.accentText, fontSize: 13, fontFamily: MONO_FONT },
+  queueChip: { minHeight: 44, minWidth: 44, justifyContent: 'center', alignItems: 'center',
+    backgroundColor: ui.primarySoft,
     paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: 6,
   },
-  queueChipText: { color: '#C7D2FE', fontSize: 11 },
+  queueChipText: { color: ui.accentText, fontSize: 13 },
 
   swapAccountBar: {
-    backgroundColor: DARK_UI.surfaceElevated,
+    backgroundColor: ui.surfaceElevated,
     paddingHorizontal: 10,
     paddingVertical: 7,
     gap: 5,
     borderTopWidth: 1,
-    borderTopColor: DARK_UI.border,
+    borderTopColor: ui.border,
   },
-  swapSlotChip: {
-    backgroundColor: DARK_UI.surface,
-    borderColor: DARK_UI.primary,
+  swapSlotChip: { minHeight: 44, minWidth: 44, justifyContent: 'center', alignItems: 'center',
+    backgroundColor: ui.surface,
+    borderColor: ui.primary,
     borderWidth: 1,
     paddingHorizontal: 10,
     paddingVertical: 5,
@@ -841,41 +821,41 @@ const styles = StyleSheet.create({
   },
 
   shortcutStrip: {
-    backgroundColor: DARK_UI.surface,
+    backgroundColor: ui.surface,
     borderTopWidth: 1,
-    borderTopColor: DARK_UI.border,
+    borderTopColor: ui.border,
     paddingVertical: 6,
     paddingHorizontal: 8,
   },
   rowCenter: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  quotaMiniChip: {
-    backgroundColor: DARK_UI.bg,
-    borderColor: DARK_UI.border,
+  quotaMiniChip: { minHeight: 44, minWidth: 44, justifyContent: 'center', alignItems: 'center',
+    backgroundColor: ui.bg,
+    borderColor: ui.border,
     borderWidth: 1,
     paddingHorizontal: 8,
     paddingVertical: 5,
     borderRadius: 7,
   },
-  quotaMiniText: { color: '#93C5FD', fontSize: 11, fontWeight: '700' },
-  vKey: {
-    backgroundColor: DARK_UI.surfaceElevated,
-    borderColor: DARK_UI.border,
+  quotaMiniText: { color: ui.accentText, fontSize: 13, fontWeight: '700' },
+  vKey: { minHeight: 44, minWidth: 44, justifyContent: 'center', alignItems: 'center',
+    backgroundColor: ui.surfaceElevated,
+    borderColor: ui.border,
     borderWidth: 1,
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 7,
   },
-  vKeyHighlight: { borderColor: '#60A5FA', backgroundColor: 'rgba(59,130,246,0.18)' },
-  vKeyText: { color: DARK_UI.text, fontSize: 12, fontWeight: '700', fontFamily: 'Menlo' },
-  slashChip: {
-    backgroundColor: DARK_UI.bg,
-    borderColor: DARK_UI.border,
+  vKeyHighlight: { borderColor: ui.accentText, backgroundColor: ui.primarySoft },
+  vKeyText: { color: ui.text, fontSize: 13, fontWeight: '700', fontFamily: MONO_FONT },
+  slashChip: { minHeight: 44, minWidth: 44, justifyContent: 'center', alignItems: 'center',
+    backgroundColor: ui.bg,
+    borderColor: ui.border,
     borderWidth: 1,
     paddingHorizontal: 9,
     paddingVertical: 5,
     borderRadius: 7,
   },
-  slashChipText: { color: '#A5B4FC', fontSize: 12, fontFamily: 'Menlo' },
+  slashChipText: { color: ui.accentText, fontSize: 13, fontFamily: MONO_FONT },
 
   composerBar: {
     flexDirection: 'row',
@@ -883,39 +863,38 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingHorizontal: 10,
     paddingVertical: 8,
-    backgroundColor: DARK_UI.surface,
+    backgroundColor: ui.surface,
     borderTopWidth: 1,
-    borderTopColor: DARK_UI.border,
+    borderTopColor: ui.border,
   },
   attachBtn: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     borderRadius: 10,
-    backgroundColor: DARK_UI.surfaceElevated,
+    backgroundColor: ui.surfaceElevated,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  attachText: { color: DARK_UI.text, fontSize: 20, fontWeight: '600' },
   composerInput: {
     flex: 1,
-    minHeight: 38,
+    minHeight: 44,
     maxHeight: 112,
-    backgroundColor: DARK_UI.bg,
-    borderColor: DARK_UI.border,
+    backgroundColor: ui.bg,
+    borderColor: ui.border,
     borderWidth: 1,
     borderRadius: 11,
     paddingHorizontal: 11,
     paddingVertical: 8,
-    color: DARK_UI.text,
-    fontSize: 14,
+    color: ui.text,
+    fontSize: 16,
   },
   sendBtn: {
-    height: 38,
+    minHeight: 44,
     paddingHorizontal: 15,
     borderRadius: 10,
-    backgroundColor: DARK_UI.primary,
+    backgroundColor: ui.primary,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  sendText: { color: '#fff', fontSize: 14, fontWeight: '800' },
+  sendText: { color: '#fff', fontSize: 16, fontWeight: '800' },
 });

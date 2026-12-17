@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Alert,
   ScrollView,
@@ -10,9 +10,13 @@ import {
 } from 'react-native';
 import type { ShellSnippetItem, TerminalSessionSummary } from '@agent-mobile/protocol';
 import { useAgentMobileStore } from '../store';
-import { DARK_UI } from '../theme';
+import { RADIUS, SPACING, TYPOGRAPHY, useAppTheme, type UiColors } from '../theme';
+import { AppIcon } from './AppIcons';
 
 export function ShellSessionsScreen() {
+  const { ui } = useAppTheme();
+  const styles = useMemo(() => createStyles(ui), [ui]);
+
   const snapshot = useAgentMobileStore((s) => s.snapshot);
   const openSessionWorkspace = useAgentMobileStore((s) => s.openSessionWorkspace);
   const callRpc = useAgentMobileStore((s) => s.callRpc);
@@ -22,11 +26,14 @@ export function ShellSessionsScreen() {
   const [newSnippetLabel, setNewSnippetLabel] = useState('');
   const [newSnippetCmd, setNewSnippetCmd] = useState('');
   const [addingSnippet, setAddingSnippet] = useState(false);
+  const launching = React.useRef(false);
 
-  const shellSessions = (snapshot?.sessions ?? []).filter((s) => s.agentId === 'shell');
+  const shellSessions = (snapshot?.sessions ?? []).filter((s) => s.agentId === 'shell' && s.status !== 'exited');
   const snippets = snapshot?.shellSnippets ?? [];
 
   const createMacShell = async (initialCommand?: string) => {
+    if (launching.current) return;
+    launching.current = true;
     try {
       const res = await callRpc<{ session: TerminalSessionSummary }>('session.create', {
         agentId: 'shell',
@@ -38,11 +45,14 @@ export function ShellSessionsScreen() {
       openSessionWorkspace(res.session.sessionId);
     } catch (err) {
       Alert.alert('新建终端失败', err instanceof Error ? err.message : '');
+    } finally {
+      launching.current = false;
     }
   };
 
   const adoptExistingTmux = async () => {
-    if (!tmuxAttachName.trim()) return;
+    if (launching.current || !tmuxAttachName.trim()) return;
+    launching.current = true;
     try {
       const res = await callRpc<{ session: TerminalSessionSummary }>('session.adoptTmux', {
         tmuxSessionName: tmuxAttachName.trim(),
@@ -52,6 +62,8 @@ export function ShellSessionsScreen() {
       openSessionWorkspace(res.session.sessionId);
     } catch (err) {
       Alert.alert('接管 tmux 失败', err instanceof Error ? err.message : '');
+    } finally {
+      launching.current = false;
     }
   };
 
@@ -66,215 +78,303 @@ export function ShellSessionsScreen() {
         autoExecute: true,
       },
     ];
-    await callRpc('config.saveSnippets', { snippets: next });
-    setNewSnippetLabel('');
-    setNewSnippetCmd('');
-    setAddingSnippet(false);
+    try {
+      await callRpc('config.saveSnippets', { snippets: next });
+      setNewSnippetLabel('');
+      setNewSnippetCmd('');
+      setAddingSnippet(false);
+    } catch (err) {
+      Alert.alert('保存失败', err instanceof Error ? err.message : '');
+    }
+  };
+
+  const handleKillShell = (sessionId: string) => {
+    callRpc('session.kill', { sessionId }).catch((err) => {
+      Alert.alert('关闭失败', err instanceof Error ? err.message : '');
+    });
   };
 
   return (
-    <ScrollView style={styles.root} contentContainerStyle={{ padding: 14, paddingBottom: 32 }}>
-      <View style={styles.launchCard}>
-        <Text style={styles.title}>Mac 通用终端（zsh / bash）</Text>
-        <Text style={styles.sub}>
-          随时执行常规 macOS 运维命令、Git 操作、进程检查，进入终端后还支持一键开启「直通全键盘」操控 vim / htop。
-        </Text>
-
-        <View style={styles.inputRow}>
-          <TextInput
-            style={styles.input}
-            value={cwd}
-            onChangeText={setCwd}
-            placeholder="启动目录，如 ~/orca"
-            placeholderTextColor={DARK_UI.textMuted}
-            autoCapitalize="none"
-          />
-          <TouchableOpacity style={styles.primaryBtn} onPress={() => createMacShell()}>
-            <Text style={styles.primaryText}>+ 新建终端</Text>
-          </TouchableOpacity>
-        </View>
-
-        {snapshot?.hostInfo.tmuxAvailable && (
-          <View style={[styles.inputRow, { marginTop: 8 }]}>
-            <TextInput
-              style={styles.input}
-              value={tmuxAttachName}
-              onChangeText={setTmuxAttachName}
-              placeholder="输入本机已有 tmux 会话名直接接管..."
-              placeholderTextColor={DARK_UI.textMuted}
-              autoCapitalize="none"
-            />
-            <TouchableOpacity style={styles.ghostBtn} onPress={adoptExistingTmux}>
-              <Text style={styles.ghostText}>接管 tmux</Text>
-            </TouchableOpacity>
-          </View>
-        )}
+    <View style={styles.root}>
+      <View style={styles.pageHeader}>
+        <Text style={styles.pageTitle}>终端</Text>
       </View>
 
-      {/* Mac 常用命令收藏芯片（点按直接开终端或跑命令） */}
-      <View style={styles.rowBetween}>
-        <Text style={styles.sectionHeader}>Mac 快捷运维命令芯片（点按立即在新终端执行）</Text>
-        <TouchableOpacity onPress={() => setAddingSnippet(!addingSnippet)}>
-          <Text style={{ color: DARK_UI.primary, fontSize: 12, fontWeight: '700' }}>
-            {addingSnippet ? '收起' : '+ 自定义'}
-          </Text>
-        </TouchableOpacity>
-      </View>
-
-      {addingSnippet && (
-        <View style={[styles.launchCard, { marginBottom: 10 }]}>
-          <TextInput
-            style={[styles.input, { marginBottom: 8 }]}
-            value={newSnippetLabel}
-            onChangeText={setNewSnippetLabel}
-            placeholder="芯片名称，如 重启服务"
-            placeholderTextColor={DARK_UI.textMuted}
-          />
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={styles.card}>
           <View style={styles.inputRow}>
             <TextInput
               style={styles.input}
-              value={newSnippetCmd}
-              onChangeText={setNewSnippetCmd}
-              placeholder="Shell 命令，如 pm2 restart all"
-              placeholderTextColor={DARK_UI.textMuted}
+              value={cwd}
+              onChangeText={setCwd}
+              placeholder="工作目录，如 ~/projects"
+              placeholderTextColor={ui.textMuted}
               autoCapitalize="none"
             />
-            <TouchableOpacity style={styles.primaryBtn} onPress={saveNewSnippet}>
-              <Text style={styles.primaryText}>保存</Text>
+            <TouchableOpacity
+              style={styles.primaryBtn}
+              activeOpacity={0.85}
+              onPress={() => createMacShell()}
+            >
+              <AppIcon name="plus" size={15} color={ui.onPrimary} />
+              <Text style={styles.primaryText}>新建</Text>
             </TouchableOpacity>
           </View>
-        </View>
-      )}
 
-      <View style={styles.chipsWrap}>
-        {snippets.map((sn) => (
-          <TouchableOpacity
-            key={sn.id}
-            style={styles.snippetChip}
-            onPress={() => {
-              const firstActive = shellSessions.find((s) => s.status !== 'exited');
-              if (firstActive) {
-                callRpc('pty.input', {
-                  sessionId: firstActive.sessionId,
-                  text: sn.command,
-                  submit: sn.autoExecute,
-                  bracketedPaste: false,
-                }).catch(() => {});
-                openSessionWorkspace(firstActive.sessionId);
-              } else {
-                createMacShell(sn.command);
-              }
-            }}
-          >
-            <Text style={styles.snippetLabel}>⚡ {sn.label}</Text>
-            <Text style={styles.snippetCmd} numberOfLines={1}>
-              {sn.command}
-            </Text>
-          </TouchableOpacity>
-        ))}
-      </View>
-
-      <Text style={[styles.sectionHeader, { marginTop: 18 }]}>
-        活跃中的通用终端窗口 ({shellSessions.length})
-      </Text>
-      {shellSessions.length === 0 ? (
-        <Text style={{ color: DARK_UI.textMuted, fontSize: 13 }}>暂无活跃 Shell 窗口</Text>
-      ) : (
-        shellSessions.map((sess) => (
-          <TouchableOpacity
-            key={sess.sessionId}
-            style={styles.shellCard}
-            onPress={() => openSessionWorkspace(sess.sessionId)}
-          >
-            <View style={styles.rowBetween}>
-              <Text style={styles.shellTitle}>$_ {sess.title}</Text>
+          {snapshot?.hostInfo.tmuxAvailable && (
+            <View style={[styles.inputRow, { marginTop: SPACING.sm }]}>
+              <TextInput
+                style={styles.input}
+                value={tmuxAttachName}
+                onChangeText={setTmuxAttachName}
+                placeholder="tmux 会话名"
+                placeholderTextColor={ui.textMuted}
+                autoCapitalize="none"
+              />
               <TouchableOpacity
-                onPress={() => callRpc('session.kill', { sessionId: sess.sessionId })}
+                style={styles.ghostBtn}
+                activeOpacity={0.8}
+                onPress={adoptExistingTmux}
               >
-                <Text style={{ color: DARK_UI.danger, fontSize: 12, fontWeight: '700' }}>关闭</Text>
+                <Text style={styles.ghostText}>接管 tmux</Text>
               </TouchableOpacity>
             </View>
-            <Text style={styles.shellCwd}>{sess.cwd}</Text>
-            <Text style={styles.shellPreview} numberOfLines={2}>
-              {sess.lastLinePreview}
-            </Text>
+          )}
+        </View>
+
+        <View style={styles.sectionHeaderRow}>
+          <Text style={styles.sectionHeader}>快捷命令</Text>
+          <TouchableOpacity onPress={() => setAddingSnippet(!addingSnippet)}>
+            <Text style={styles.linkText}>{addingSnippet ? '收起' : '+ 新增'}</Text>
           </TouchableOpacity>
-        ))
-      )}
-    </ScrollView>
+        </View>
+
+        {addingSnippet && (
+          <View style={[styles.card, { marginBottom: SPACING.md }]}>
+            <TextInput
+              style={[styles.input, { marginBottom: SPACING.sm }]}
+              value={newSnippetLabel}
+              onChangeText={setNewSnippetLabel}
+              placeholder="名称，如 重启服务"
+              placeholderTextColor={ui.textMuted}
+            />
+            <View style={styles.inputRow}>
+              <TextInput
+                style={styles.input}
+                value={newSnippetCmd}
+                onChangeText={setNewSnippetCmd}
+                placeholder="Shell 命令"
+                placeholderTextColor={ui.textMuted}
+                autoCapitalize="none"
+              />
+              <TouchableOpacity style={styles.primaryBtn} onPress={saveNewSnippet}>
+                <Text style={styles.primaryText}>保存</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
+
+        <View style={styles.chipsGrid}>
+          {snippets.map((sn) => (
+            <TouchableOpacity
+              key={sn.id}
+              style={styles.snippetChip}
+              activeOpacity={0.8}
+              onPress={() => {
+                const firstActive = shellSessions[0];
+                if (firstActive) {
+                  callRpc('pty.input', {
+                    sessionId: firstActive.sessionId,
+                    text: sn.command,
+                    submit: sn.autoExecute,
+                    bracketedPaste: false,
+                  }).catch((err) => {
+                    Alert.alert('发送失败', err instanceof Error ? err.message : '');
+                  });
+                  openSessionWorkspace(firstActive.sessionId);
+                } else {
+                  void createMacShell(sn.command);
+                }
+              }}
+            >
+              <Text style={styles.snippetLabel} numberOfLines={1}>
+                {sn.label}
+              </Text>
+              <Text style={styles.snippetCmd} numberOfLines={1}>
+                {sn.command}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        <View style={[styles.sectionHeaderRow, { marginTop: SPACING.xl }]}>
+          <Text style={styles.sectionHeader}>活跃窗口</Text>
+          <Text style={styles.sectionCount}>{shellSessions.length}</Text>
+        </View>
+
+        {shellSessions.length === 0 ? (
+          <Text style={styles.mutedEmpty}>暂无活跃终端</Text>
+        ) : (
+          shellSessions.map((sess) => (
+            <TouchableOpacity
+              key={sess.sessionId}
+              style={styles.shellCard}
+              activeOpacity={0.82}
+              onPress={() => openSessionWorkspace(sess.sessionId)}
+            >
+              <View style={styles.rowBetween}>
+                <View style={styles.shellTitleRow}>
+                  <AppIcon name="terminal" size={15} color={ui.success} />
+                  <Text style={styles.shellTitle} numberOfLines={1}>
+                    {sess.title}
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  style={styles.closeBtn}
+                  onPress={() => handleKillShell(sess.sessionId)}
+                >
+                  <Text style={styles.closeBtnText}>关闭</Text>
+                </TouchableOpacity>
+              </View>
+              <Text style={styles.shellCwd} numberOfLines={1}>
+                {sess.cwd}
+              </Text>
+              <Text style={styles.shellPreview} numberOfLines={2}>
+                {sess.lastLinePreview || '…'}
+              </Text>
+            </TouchableOpacity>
+          ))
+        )}
+      </ScrollView>
+    </View>
   );
 }
 
-const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: DARK_UI.bg },
-  launchCard: {
-    backgroundColor: DARK_UI.surface,
-    borderColor: DARK_UI.border,
-    borderWidth: 1,
-    borderRadius: 15,
-    padding: 14,
-    marginBottom: 16,
-  },
-  title: { color: DARK_UI.text, fontSize: 16, fontWeight: '800' },
-  sub: { color: DARK_UI.textMuted, fontSize: 12, lineHeight: 18, marginTop: 4, marginBottom: 10 },
-  inputRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
-  input: {
-    flex: 1,
-    backgroundColor: DARK_UI.bg,
-    borderColor: DARK_UI.border,
-    borderWidth: 1,
-    borderRadius: 10,
-    paddingHorizontal: 11,
-    paddingVertical: 9,
-    color: DARK_UI.text,
-    fontSize: 13,
-  },
-  primaryBtn: {
-    backgroundColor: DARK_UI.primary,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 10,
-  },
-  primaryText: { color: '#fff', fontWeight: '700', fontSize: 13 },
-  ghostBtn: {
-    backgroundColor: DARK_UI.surfaceElevated,
-    borderColor: DARK_UI.border,
-    borderWidth: 1,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderRadius: 10,
-  },
-  ghostText: { color: DARK_UI.text, fontWeight: '600', fontSize: 12 },
-  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
-  sectionHeader: { color: DARK_UI.textMuted, fontSize: 12, fontWeight: '700' },
-  chipsWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  snippetChip: {
-    width: '48%',
-    backgroundColor: DARK_UI.surface,
-    borderColor: DARK_UI.border,
-    borderWidth: 1,
-    borderRadius: 11,
-    padding: 10,
-  },
-  snippetLabel: { color: DARK_UI.text, fontSize: 13, fontWeight: '700' },
-  snippetCmd: { color: DARK_UI.textMuted, fontSize: 11, fontFamily: 'Menlo', marginTop: 3 },
-  shellCard: {
-    backgroundColor: DARK_UI.surface,
-    borderColor: DARK_UI.border,
-    borderWidth: 1,
-    borderRadius: 13,
-    padding: 12,
-    marginBottom: 9,
-  },
-  shellTitle: { color: '#56D364', fontSize: 14, fontWeight: '700', fontFamily: 'Menlo' },
-  shellCwd: { color: DARK_UI.textMuted, fontSize: 11, marginTop: 3 },
-  shellPreview: {
-    color: '#CBD5E1',
-    fontSize: 12,
-    fontFamily: 'Menlo',
-    backgroundColor: DARK_UI.bg,
-    padding: 8,
-    borderRadius: 8,
-    marginTop: 7,
-  },
-});
+const createStyles = (ui: UiColors) =>
+  StyleSheet.create({
+    root: { flex: 1, backgroundColor: ui.bg },
+    pageHeader: {
+      backgroundColor: ui.bg,
+      borderBottomWidth: 1,
+      borderBottomColor: ui.border,
+      paddingHorizontal: SPACING.lg,
+      paddingVertical: SPACING.md,
+    },
+    pageTitle: { ...TYPOGRAPHY.pageTitle, color: ui.text },
+    scroll: { flex: 1 },
+    scrollContent: { padding: SPACING.lg, paddingBottom: 32 },
+    card: {
+      backgroundColor: ui.surface,
+      borderColor: ui.border,
+      borderWidth: 1,
+      borderRadius: RADIUS.lg,
+      padding: SPACING.md,
+      marginBottom: SPACING.lg,
+    },
+    inputRow: { flexDirection: 'row', gap: SPACING.sm, alignItems: 'center' },
+    input: {
+      flex: 1,
+      minHeight: 44,
+      backgroundColor: ui.bg,
+      borderColor: ui.border,
+      borderWidth: 1,
+      borderRadius: RADIUS.md,
+      paddingHorizontal: SPACING.md,
+      color: ui.text,
+      fontSize: 14,
+    },
+    primaryBtn: {
+      backgroundColor: ui.primary,
+      paddingHorizontal: 14,
+      minHeight: 44,
+      borderRadius: RADIUS.md,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 5,
+    },
+    primaryText: { color: ui.onPrimary, fontWeight: '700', fontSize: 14 },
+    ghostBtn: {
+      backgroundColor: ui.surfaceElevated,
+      borderColor: ui.border,
+      borderWidth: 1,
+      paddingHorizontal: 12,
+      minHeight: 44,
+      borderRadius: RADIUS.md,
+      justifyContent: 'center',
+    },
+    ghostText: { color: ui.text, fontWeight: '600', fontSize: 13 },
+    sectionHeaderRow: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      marginBottom: SPACING.sm,
+    },
+    sectionHeader: { ...TYPOGRAPHY.sectionTitle, color: ui.text },
+    sectionCount: {
+      ...TYPOGRAPHY.caption,
+      color: ui.textMuted,
+      backgroundColor: ui.surfaceElevated,
+      paddingHorizontal: 8,
+      paddingVertical: 2,
+      borderRadius: RADIUS.pill,
+      overflow: 'hidden',
+    },
+    linkText: { color: ui.accentText, fontSize: 13, fontWeight: '700' },
+    chipsGrid: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      justifyContent: 'space-between',
+      rowGap: SPACING.sm,
+    },
+    snippetChip: {
+      width: '48.6%',
+      backgroundColor: ui.surface,
+      borderColor: ui.border,
+      borderWidth: 1,
+      borderRadius: RADIUS.md,
+      padding: SPACING.md,
+    },
+    snippetLabel: { ...TYPOGRAPHY.bodyMedium, color: ui.text },
+    snippetCmd: { ...TYPOGRAPHY.mono, fontSize: 13, color: ui.textMuted, marginTop: 4 },
+    mutedEmpty: { ...TYPOGRAPHY.body, color: ui.textMuted, paddingVertical: SPACING.sm },
+    rowBetween: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      gap: SPACING.sm,
+    },
+    shellCard: {
+      backgroundColor: ui.surface,
+      borderColor: ui.border,
+      borderWidth: 1,
+      borderRadius: RADIUS.lg,
+      padding: SPACING.lg,
+      marginBottom: SPACING.md,
+    },
+    shellTitleRow: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 },
+    shellTitle: { ...TYPOGRAPHY.cardTitle, color: ui.text, flexShrink: 1 },
+    closeBtn: {
+      paddingHorizontal: 10,
+      height: 30,
+      borderRadius: RADIUS.sm,
+      backgroundColor: ui.dangerSoft,
+      justifyContent: 'center',
+    },
+    closeBtnText: { color: ui.danger, fontSize: 13, fontWeight: '700' },
+    shellCwd: { ...TYPOGRAPHY.caption, color: ui.textMuted, marginTop: 6 },
+    shellPreview: {
+      ...TYPOGRAPHY.mono,
+      color: ui.codeText,
+      backgroundColor: ui.codeBg,
+      paddingHorizontal: 10,
+      paddingVertical: 8,
+      borderRadius: RADIUS.sm,
+      marginTop: SPACING.sm,
+      overflow: 'hidden',
+    },
+  });

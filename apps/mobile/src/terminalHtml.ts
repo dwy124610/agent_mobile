@@ -1,4 +1,4 @@
-import type { TerminalPalette } from './theme';
+import { TERMINAL_THEMES, type TerminalPalette } from './palettes';
 
 /**
  * 零外部网络依赖、100% 离线内联的高保真终端 TUI 渲染引擎（运行在 react-native-webview 内）：
@@ -45,7 +45,7 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
     font-size: 14px;
     padding: 4px 2px 24px 2px;
   }
-  .row { min-height: 1.18em; }
+  .row { height: var(--row-height, 1.18em); }
   .cur { background: ${palette.cursor}; color: ${palette.bg}; }
   #measure {
     position: absolute; visibility: hidden; top: -9999px; left: -9999px;
@@ -65,13 +65,25 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
   </div>
 <script>
 (function() {
-  const PAL = ${paletteJson};
+  const palettes = ${JSON.stringify(TERMINAL_THEMES)};
+  let PAL = ${paletteJson};
+  const ansi = PAL.ansi.map((_, i) => 'var(--ansi-' + i + ')');
+  function applyPalette(next) {
+    PAL = next;
+    for (const el of [document.documentElement, document.body]) {
+      el.style.backgroundColor = PAL.bg;
+      el.style.color = PAL.fg;
+    }
+    PAL.ansi.forEach((value, i) => document.documentElement.style.setProperty('--ansi-' + i, value));
+  }
+  applyPalette(PAL);
   let fontSize = ${initialFontSize};
   let cols = 72, rows = 28;
   let readerMode = false;
   let rawKeyboardEnabled = false;
   let inSyncFrame = false;
   let renderPending = false;
+  let followResize = false;
   let totalAckedBytes = 0;
   let unackedBytes = 0;
 
@@ -88,7 +100,7 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
   }
 
   function color256(idx) {
-    if (idx < 16) return PAL.ansi[idx];
+    if (idx < 16) return ansi[idx];
     if (idx < 232) {
       const n = idx - 16;
       const r = Math.floor(n / 36), g = Math.floor((n % 36) / 6), b = n % 6;
@@ -147,6 +159,23 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
   function resizeBuffers(newCols, newRows) {
     if (newCols === cols && newRows === rows) return;
     const adapt = (buf) => {
+      // Keep the shell prompt in view when the keyboard opens. Rows above it
+      // move to scrollback and can be pulled back when the viewport grows.
+      if (buf.scrollback) {
+        const shift = Math.max(0, buf.cy + 1 - newRows);
+        if (shift) {
+          buf.scrollback.push(...buf.grid.splice(0, shift));
+          if (buf.scrollback.length > 2500) buf.scrollback.splice(0, buf.scrollback.length - 2500);
+          buf.cy -= shift;
+          buf.savedCy = Math.max(0, buf.savedCy - shift);
+        } else if (newRows > rows) {
+          const count = Math.min(newRows - rows, buf.scrollback.length);
+          const restored = buf.scrollback.splice(buf.scrollback.length - count, count);
+          buf.grid.unshift(...restored);
+          buf.cy += count;
+          buf.savedCy += count;
+        }
+      }
       const nextGrid = [];
       for (let r = 0; r < newRows; r++) {
         const oldRow = buf.grid[r];
@@ -160,6 +189,8 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
       buf.grid = nextGrid;
       buf.cx = Math.min(buf.cx, newCols - 1);
       buf.cy = Math.min(buf.cy, newRows - 1);
+      buf.savedCx = Math.min(buf.savedCx, newCols - 1);
+      buf.savedCy = Math.min(buf.savedCy, newRows - 1);
       buf.scrollTop = 0;
       buf.scrollBottom = newRows - 1;
     };
@@ -204,12 +235,12 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
       else if (p === 24) attr.u = 0;
       else if (p === 7) attr.inv = 1;
       else if (p === 27) attr.inv = 0;
-      else if (p >= 30 && p <= 37) attr.fg = PAL.ansi[p - 30 + (attr.b ? 8 : 0)];
+      else if (p >= 30 && p <= 37) attr.fg = ansi[p - 30 + (attr.b ? 8 : 0)];
       else if (p === 39) attr.fg = null;
-      else if (p >= 40 && p <= 47) attr.bg = PAL.ansi[p - 40];
+      else if (p >= 40 && p <= 47) attr.bg = ansi[p - 40];
       else if (p === 49) attr.bg = null;
-      else if (p >= 90 && p <= 97) attr.fg = PAL.ansi[p - 90 + 8];
-      else if (p >= 100 && p <= 107) attr.bg = PAL.ansi[p - 100 + 8];
+      else if (p >= 90 && p <= 97) attr.fg = ansi[p - 90 + 8];
+      else if (p >= 100 && p <= 107) attr.bg = ansi[p - 100 + 8];
       else if (p === 38 || p === 48) {
         const isFg = p === 38;
         const mode = params[i + 1];
@@ -435,9 +466,10 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
       }
       screenEl.innerHTML = parts.join('');
     }
-    if (wasAtBottom || useAlt) {
+    if (wasAtBottom || followResize || useAlt) {
       viewportEl.scrollTop = viewportEl.scrollHeight;
     }
+    followResize = false;
   }
 
   function scheduleRender() {
@@ -447,17 +479,24 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
   }
 
   let resizeTimer = null;
+  let lastHeight = viewportEl.clientHeight;
   function measureAndFit() {
+    const nearBottom = viewportEl.scrollHeight - viewportEl.scrollTop - lastHeight < 42;
+    lastHeight = viewportEl.clientHeight;
     measureEl.style.fontSize = fontSize + 'px';
     screenEl.style.fontSize = fontSize + 'px';
+    // WebKit can round an inline measurement and a block line box differently.
+    const ch = Math.ceil(fontSize * 1.2);
+    screenEl.style.setProperty('--row-height', ch + 'px');
+    screenEl.style.lineHeight = ch + 'px';
     const rect = measureEl.getBoundingClientRect();
     const cw = (rect.width / 10) || (fontSize * 0.6);
-    const ch = rect.height || (fontSize * 1.18);
     const availW = Math.max(120, viewportEl.clientWidth - 16);
     const availH = Math.max(80, viewportEl.clientHeight - 12);
     const nextCols = Math.max(28, Math.min(220, Math.floor(availW / cw)));
     const nextRows = Math.max(10, Math.min(120, Math.floor(availH / ch)));
     if (nextCols !== cols || nextRows !== rows) {
+      followResize = followResize || nearBottom;
       resizeBuffers(nextCols, nextRows);
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
@@ -562,6 +601,9 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
         if (unackedBytes >= 65536) acknowledge();
         else ackTimer = setTimeout(acknowledge, 120);
       }
+    } else if (cmd.type === 'setPalette' && Object.prototype.hasOwnProperty.call(palettes, cmd.id)) {
+      applyPalette(palettes[cmd.id]);
+      scheduleRender();
     } else if (cmd.type === 'setReaderMode') {
       readerMode = Boolean(cmd.enabled);
       screenEl.style.display = readerMode ? 'none' : 'block';

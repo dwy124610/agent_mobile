@@ -122,7 +122,7 @@ function library() {
   const running = data.runs.filter(active);
   if (!changed('library', [scripts, current, running])) return;
   $('count').textContent = data.scripts.length;
-  if (!scripts.length) return $('library').replaceChildren(empty('terminal', q ? '没有匹配的脚本' : '点击「新建脚本」添加第一条命令'));
+  if (!scripts.length) return $('library').replaceChildren(empty('terminal', q ? '没有匹配的脚本' : '暂无脚本'));
   $('library').replaceChildren(...scripts.map((s) => {
     const item = el('div', 'item' + (s.id === current ? ' active' : ''));
     const live = running.find((r) => r.scriptId === s.id);
@@ -142,7 +142,7 @@ function library() {
 }
 function historyList() {
   if (!changed('records', data.runs)) return;
-  if (!data.runs.length) return $('records').replaceChildren(empty('history', '暂无运行记录，运行脚本后将在这里显示'));
+  if (!data.runs.length) return $('records').replaceChildren(empty('history', '暂无运行记录'));
   $('records').replaceChildren(...data.runs.map((run) => {
     const row = el('button', 'record');
     row.append(el('span', '', run.name), el('span', run.status, labels[run.status]),
@@ -221,7 +221,7 @@ function deviceList() {
   $('generate').disabled = !data.relayConnected;
   $('generate').lastChild.textContent = offer ? '重新生成' : '生成配对码';
   $('expiry').textContent = offer ? '仅限一次 · ' + Math.ceil((offer.end - Date.now()) / 1000) + ' 秒后失效' :
-    data.relayConnected ? '有效期 5 分钟，请勿分享给他人' : '等待中继连接';
+    data.relayConnected ? '配对码 5 分钟内有效' : '等待中继连接';
 }
 function agentList() {
   if (!changed('agents', data.agents)) return;
@@ -339,6 +339,8 @@ $('endpoint').onclick = $('settings').onclick = () => {
 $('reset').onclick = () => relayForm.elements.relayEndpoint.value = data.defaultRelay;
 relayForm.onsubmit = (e) => {
   e.preventDefault();
+  const next = relayForm.elements.relayEndpoint.value.trim();
+  if (next !== data.relayEndpoint && !confirm('切换中继将断开当前连接，继续？')) return;
   change(async () => {
     await api('relay', Object.fromEntries(new FormData(relayForm)));
     $('relay').close();

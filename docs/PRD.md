@@ -3,13 +3,13 @@
 | 属性 | 内容 |
 | :--- | :--- |
 | **产品名称** | **Agent Mobile**（项目标识 `agent_mobile`，完全独立的跨端终端操控与编排服务） |
-| **默认公网中继域名** | **`am.dwy520ryj.xin`**（启用 TLS 443 加密 WebSocket 与 HTTPS 配对认领） |
-| **客户端支持平台** | **iOS**（iPhone / iPad，Bundle ID `xin.dwy520ryj.agentmobile`）与 **Android**（Application ID `xin.dwy520ryj.agentmobile`） |
+| **默认公网中继域名** | **`am.dyyrjj.xyz`**（启用 TLS 443 加密 WebSocket 与 HTTPS 配对认领） |
+| **客户端支持平台** | **iOS**（iPhone / iPad，Bundle ID `xyz.dyyrjj.agentmobile`）与 **Android**（Application ID `xyz.dyyrjj.agentmobile`） |
 | **宿主机支持平台** | **macOS**（支持全套 CLI、iOS Simulator 与 Android Emulator）及 **Linux**（支持全套 CLI 与 Android Emulator） |
 
 ## 1. 产品定位与参考基线
 
-`agent_mobile` 是一个不依赖任何外部桌面网关客户端的**完全独立服务**。宿主机运行轻量守护进程（`@agent-mobile/host`，提供 `am` CLI 与本地 Web 配对页），通过部署在 `am.dwy520ryj.xin` 的零信任端到端加密中继（`@agent-mobile/relay`）与手机 App（`@agent-mobile/mobile`）直连。
+`agent_mobile` 是一个不依赖任何外部桌面网关客户端的**完全独立服务**。宿主机运行轻量守护进程（`@agent-mobile/host`，提供 `am` CLI 与本地 Web 配对页），通过部署在 `am.dyyrjj.xyz` 的零信任端到端加密中继（`@agent-mobile/relay`）与手机 App（`@agent-mobile/mobile`）直连。
 
 各核心模块的设计借鉴来源标注如下：
 - **端到端加密配对与纯内存密文转发中继**：采用 `@noble` `X25519 + Ed25519 + HKDF-SHA256 + AES-256-GCM` 零信任握手机制与宿主纯出站反向连接思路（借鉴 `owenthereal/upterm`）。
@@ -20,15 +20,15 @@
 
 ## 2. 八大核心功能域（Epics & User Stories）
 
-### Epic 1：独立扫码配对、多主机切换与 `am.dwy520ryj.xin` 公网中继
+### Epic 1：独立扫码配对、多主机切换与 `am.dyyrjj.xyz` 公网中继
 - **US-01**：宿主机执行 `am pair` 或打开本地配对控制台（`127.0.0.1:45880`）生成一次性配对二维码；手机扫码自动协商 256 位对称密钥并绑定机器。
-- **US-02**：支持 `默认公网中继 (am.dwy520ryj.xin)`、`自建 VPS 中继` 与 `局域网 / Tailscale 直连` 三种连接方式；中继仅在内存转发密文帧，零明文落盘。
+- **US-02**：支持 `默认公网中继 (am.dyyrjj.xyz)`、`自建 VPS 中继` 与 `局域网 / Tailscale 直连` 三种连接方式；中继仅在内存转发密文帧，零明文落盘。
 - **US-03**：支持同时绑定多台 Mac / Linux 主机，手机顶栏一键切换当前主机，任一端解绑即时吊销权限。
 
-### Epic 2：可配置动态 Agent 底部菜单与按 Agent 专属会话列表
-- **US-04**：在「配置」页自动探测本机已安装的 `Claude Code (claude)`、`Codex (codex)`、`OpenCode (opencode)`、`Antigravity (agy)`、`Grok (grok)`，支持开关决定哪些显示在底部菜单、调整排列顺序，以及新增自定义 CLI Agent。
-- **US-05**：底部菜单栏动态渲染 `[ 已开启的各 Agent 菜单 ] + [ 通用终端 ] + [ 额度/账号 ] + [ 配置 ]`，并展示运行绿点与待审批琥珀色数字角标。
-- **US-06**：点击某个 Agent 底部菜单，展示该 Agent 专属的**活跃中会话列表**与本机**近期可一键 `--resume` 的历史会话列表**；支持新建会话时指定工作目录、指定绑定账号槽位及自动创建独立 Git Worktree 分支。
+### Epic 2：会话页 Agent 切换与按 Agent 专属会话列表
+- **US-04**：在「配置」页自动探测本机已安装的 `Claude Code (claude)`、`Codex (codex)`、`OpenCode (opencode)`、`Antigravity (agy)`、`Grok (grok)`，支持开关决定哪些显示在会话页、调整排列顺序，以及新增自定义 CLI Agent。
+- **US-05**：底栏固定为会话、终端、额度、设置。会话页顶部按配置展示 Agent，并展示运行绿点与待审批琥珀色数字角标。
+- **US-06**：在会话页顶部选择 Agent，展示该 Agent 专属的**活跃中会话列表**与本机**近期可一键 `--resume` 的历史会话列表**；支持新建会话时指定工作目录、指定绑定账号槽位及自动创建独立 Git Worktree 分支。
 
 ### Epic 3：桌面级高保真 TUI 渲染与底部 RN 原生中文操控
 - **US-07**：终端主视口完整支持 **24-bit TrueColor 真彩色**、**256 色**、**备用屏幕缓冲（`?1049h`）**、**无缝圆角与双线 Box-Drawing 边框（`╭─╮╰─╯`）**、**DEC 2026 同步重绘防闪烁**与**中英文 2:1 等宽对齐**，支持双指捏合缩放字号并自动触发 `150ms` 防抖 `pty.resize` 重排 TUI 列宽。

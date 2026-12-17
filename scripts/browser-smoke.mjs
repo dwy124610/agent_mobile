@@ -4,11 +4,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
+import { DEFAULT_RELAY_DOMAIN } from '@agent-mobile/protocol';
+import { version } from '../distribution/package.json';
 import { AgentMobileHostDaemon } from '../packages/host/src/daemon';
 import { readDashboardToken } from '../packages/host/src/webDashboard';
 import { startAgentMobileRelay } from '../packages/relay/src/server';
 import { buildOfflineTerminalHtml } from '../apps/mobile/src/terminalHtml';
-import { TERMINAL_THEMES } from '../apps/mobile/src/theme';
+import { TERMINAL_THEMES } from '../apps/mobile/src/palettes';
 
 const browser = await chromium.launch({ channel: 'chrome', headless: true });
 const dir = mkdtempSync(join(tmpdir(), 'am-browser-'));
@@ -97,15 +99,62 @@ try {
   await feed(chinese.subarray(2));
   assert.match(await screen.textContent(), /╭─╮中文/);
   assert.match(await screen.innerHTML(), /rgb\(31,\s*128,\s*205\)/);
+  await feed('\x1b[31mRED\x1b[0m');
+  for (const palette of [TERMINAL_THEMES.clean_light, TERMINAL_THEMES.ghostty_dark]) {
+    await terminal.evaluate((id) => window.dispatchEvent(new MessageEvent('message', {
+      data: { type: 'setPalette', id },
+    })), palette.id);
+    const colors = await terminal.evaluate(() => {
+      const root = getComputedStyle(document.documentElement);
+      return [root.getPropertyValue('--ansi-1'), getComputedStyle(document.body).backgroundColor];
+    });
+    assert.equal(colors[0], palette.ansi[1]);
+    assert.equal(colors[1], palette.isDark ? 'rgb(13, 17, 23)' : 'rgb(255, 255, 255)');
+    assert.match(await screen.textContent(), /中文RED/);
+  }
   await feed('\x1b[?1049hALT');
   assert.match(await screen.textContent(), /ALT/);
   assert.doesNotMatch(await screen.textContent(), /中文/);
   await feed('\x1b[?1049l\x1b[?2026hPENDING');
   assert.doesNotMatch(await screen.textContent(), /PENDING/);
   await feed('\x1b[?2026l');
-  assert.match(await screen.textContent(), /中文PENDING/);
+  assert.match(await screen.textContent(), /中文REDPENDING/);
+  // The soft keyboard can take away more than half the rows during a live session.
+  const lines = Array.from({ length: 25 }, (_, n) => 'output-' + String(n).padStart(2, '0'));
+  await feed('\x1b[2J\x1b[H' + lines.join('\r\n'));
+  for (const height of [233, 540, 310, 540]) {
+    await terminal.setViewportSize({ width: 390, height });
+    await terminal.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const visible = await terminal.locator('.row').evaluateAll(rows => {
+      const last = rows.find(r => r.textContent.includes('output-24'));
+      const bounds = last?.getBoundingClientRect();
+      return !!bounds && bounds.top >= 0 && bounds.bottom <= window.innerHeight;
+    });
+    assert.equal(visible, true, 'the latest output must stay visible at ' + height + 'px');
+    assert.equal((await screen.textContent()).match(/output-\d+/g)?.length, lines.length);
+  }
+  const install = await browser.newPage();
+  install.on('pageerror', (err) => errors.push(err.message));
+  const site = 'https://' + DEFAULT_RELAY_DOMAIN;
+  await install.route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== site) return route.abort();
+    if (url.pathname === '/health') return route.fulfill({ json: { ok: true } });
+    const file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
+    if (!['index.html', 'style.css', 'site.js'].includes(file)) return route.abort();
+    return route.fulfill({ path: join(import.meta.dir, '../packages/relay/site', file) });
+  });
+  await install.goto(site);
+  await install.getByText('中继在线', { exact: true }).waitFor({ timeout: 5000 });
+  const release = '/releases/agent-mobile-host-' + version + '.tgz';
+  assert.ok((await install.locator('#install').textContent()).includes(site + release));
+  assert.equal(await install.locator('small a').getAttribute('href'), release + '.sha256');
+  for (const width of [320, 390, 768, 1366]) {
+    await install.setViewportSize({ width, height: 820 });
+    assert.equal(await install.evaluate(() => document.documentElement.scrollWidth), width);
+  }
   assert.deepEqual(errors, []);
-  console.log('PASS: dashboard lifecycle, QR, Agent toggles, mobile layout and offline terminal');
+  console.log('PASS: dashboard, QR, Agent toggles, responsive install page and offline terminal');
 } finally {
   await browser.close();
   await daemon.stop();

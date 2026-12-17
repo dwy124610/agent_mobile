@@ -3,19 +3,15 @@ import * as Device from 'expo-device';
 import * as SecureStore from 'expo-secure-store';
 import { create } from 'zustand';
 import {
-  createPairProof,
   decryptEnvelope,
   deriveSessionKey,
   encryptEnvelope,
   envelopeSchema,
-  generateX25519KeyPair,
+  migrateRelayEndpoint,
   normalizeRelayEndpoints,
-  parsePairingUri,
   peerPayloadSchema,
   randomId,
-  relayClaimTokenFromSecret,
   relayToPeerControlSchema,
-  welcomePayloadSchema,
 } from '@agent-mobile/protocol';
 import type {
   AgentProfileConfig,
@@ -28,10 +24,14 @@ import type {
   UsageAnalyticsOverview,
   UsagePeriod,
 } from '@agent-mobile/protocol';
-import type { TerminalThemeId } from './theme';
+import { authenticateMobileSocket, claimHost, openMobileSocket, preparePairingSocket } from './pairing';
+import type { AppThemeMode, TerminalPreference } from './palettes';
 
 const SECURE_HOSTS_KEY = 'agent_mobile_paired_hosts_v1';
 const SECURE_PREFS_KEY = 'agent_mobile_ui_prefs_v1';
+
+export const EMPTY_HISTORY_LIST: HistoricalSessionEntry[] = [];
+export const EMPTY_PROMPT_QUEUE: string[] = [];
 
 export interface PairedHostProfile {
   hostId: string;
@@ -66,6 +66,7 @@ export interface MobileAppState {
   relayConnected: boolean;
   hostOnline: boolean;
   rttMs: number | null;
+  lastConnectionError: string | null;
   snapshot: HostSystemSnapshot | null;
   historyByAgent: Record<string, HistoricalSessionEntry[]>;
   usageAnalytics: UsageAnalyticsOverview | null;
@@ -76,7 +77,6 @@ export interface MobileAppState {
   queuedPrompts: Record<string, string[]>;
   pendingEchoText: string | null;
 
-  // 终端内嵌远程手机模拟器状态（对标 Orca Mobile Emulator）
   simPaneOpen: boolean;
   simPaneLayout: 'split' | 'pip';
   simTouchEnabled: boolean;
@@ -84,8 +84,8 @@ export interface MobileAppState {
   latestSimFrame: SimulatorFramePacket | null;
   recentSimActions: SimulatorAiActionOverlay[];
 
-  // UI 外观与安全设置
-  terminalTheme: TerminalThemeId;
+  themeMode: AppThemeMode;
+  terminalTheme: TerminalPreference;
   defaultFontSize: number;
   predictiveEchoEnabled: boolean;
   appLockEnabled: boolean;
@@ -93,6 +93,7 @@ export interface MobileAppState {
   bootstrapFromStorage: () => Promise<void>;
   pairWithUri: (rawUri: string) => Promise<void>;
   switchActiveHost: (hostId: string) => void;
+  retryConnection: () => void;
   unbindCurrentHost: () => Promise<void>;
   setActiveTab: (tab: ActiveBottomTab) => void;
   openSessionWorkspace: (sessionId: string | null) => void;
@@ -108,7 +109,14 @@ export interface MobileAppState {
   selectSimDevice: (deviceId: string | null) => void;
   loadHistoryForAgent: (agentId: string) => Promise<void>;
   loadUsageAnalytics: (period: UsagePeriod, selectedDate?: string) => Promise<void>;
-  updateUiPrefs: (patch: Partial<Pick<MobileAppState, 'terminalTheme' | 'defaultFontSize' | 'predictiveEchoEnabled' | 'appLockEnabled'>>) => Promise<void>;
+  updateUiPrefs: (
+    patch: Partial<
+      Pick<
+        MobileAppState,
+        'themeMode' | 'terminalTheme' | 'defaultFontSize' | 'predictiveEchoEnabled' | 'appLockEnabled'
+      >
+    >,
+  ) => Promise<void>;
 }
 
 let activeSocket: WebSocket | null = null;
@@ -118,8 +126,33 @@ let pingTimer: ReturnType<typeof setInterval> | null = null;
 const pendingRpcs = new Map<string, PendingRpc>();
 const ptyListeners = new Map<string, Set<PtyChunkListener>>();
 
+function isValidThemeMode(value: unknown): value is AppThemeMode {
+  return value === 'system' || value === 'light' || value === 'dark';
+}
+
+function isValidTerminalTheme(value: unknown): value is TerminalPreference {
+  return (
+    value === 'auto' ||
+    value === 'ghostty_dark' ||
+    value === 'tokyo_night' ||
+    value === 'catppuccin' ||
+    value === 'clean_light' ||
+    value === 'solarized_light'
+  );
+}
+
 export const useAgentMobileStore = create<MobileAppState>((set, get) => {
+  let claiming = false;
   let channel: { channelId: string; seq: number } | undefined;
+
+  function resetHostView() {
+    return {
+      snapshot: null, openedSessionId: null, lastConnectionError: null,
+      historyByAgent: {}, sessionOffsets: {}, queuedPrompts: {}, pendingEchoText: null,
+      simPaneOpen: false, selectedSimDeviceId: null, latestSimFrame: null, recentSimActions: [],
+      usageAnalytics: null, activeTab: { kind: 'agent', agentId: '' } as const,
+    };
+  }
 
   function clearConnectionTimers() {
     if (reconnectTimer) {
@@ -132,46 +165,71 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
     }
   }
 
-  function connectActiveHostSocket() {
+  function rejectAllPendingRpcs(reason: string) {
+    for (const [, waiter] of pendingRpcs) {
+      clearTimeout(waiter.timer);
+      waiter.reject(new Error(reason));
+    }
+    pendingRpcs.clear();
+  }
+
+  function connectActiveHostSocket(prepared?: WebSocket) {
     clearConnectionTimers();
+    rejectAllPendingRpcs('连接已切换');
     channel = undefined;
-    set({ hostOnline: false, relayConnected: false });
+    set({ hostOnline: false, relayConnected: false, rttMs: null });
+
     if (activeSocket) {
-      try {
-        activeSocket.close(1000, 'switch_host');
-      } catch {
-        // ignore
-      }
+      const oldSocket = activeSocket;
       activeSocket = null;
+      try {
+        oldSocket.close(1000, 'switch_host');
+      } catch {
+        // ignore close error
+      }
     }
 
     const { pairedHosts, activeHostId } = get();
     const profile = pairedHosts.find((h) => h.hostId === activeHostId);
     if (!profile) {
+      activeSessionKey = null;
       set({ relayConnected: false, hostOnline: false, snapshot: null });
       return;
     }
 
-    activeSessionKey = deriveSessionKey(
-      profile.mobilePrivKey,
-      profile.hostPubKey,
-      profile.hostId,
-      profile.mobileId,
-    );
+    let ep: ReturnType<typeof normalizeRelayEndpoints>;
+    try {
+      activeSessionKey = deriveSessionKey(
+        profile.mobilePrivKey,
+        profile.hostPubKey,
+        profile.hostId,
+        profile.mobileId,
+      );
+      ep = normalizeRelayEndpoints(profile.relayEndpoint);
+    } catch (err) {
+      set({
+        lastConnectionError: err instanceof Error ? err.message : '连接配置异常',
+        relayConnected: false,
+        hostOnline: false,
+      });
+      return;
+    }
 
-    const ep = normalizeRelayEndpoints(profile.relayEndpoint);
-    const ws = new WebSocket(`${ep.wsBase}/ws/mobile/${profile.hostId}`);
+    let ws: WebSocket;
+    try {
+      ws = openMobileSocket(`${ep.wsBase}/ws/mobile/${profile.hostId}`, prepared);
+    } catch (err) {
+      set({
+        lastConnectionError: err instanceof Error ? err.message : '无法建立连接',
+      });
+      reconnectTimer = setTimeout(() => connectActiveHostSocket(), 2500);
+      return;
+    }
     activeSocket = ws;
 
-    ws.onopen = () => {
+    ws.onerror = () => {
       if (activeSocket !== ws) return;
-      ws.send(
-        JSON.stringify({
-          type: 'mobile.auth',
-          mobileId: profile.mobileId,
-          accessToken: profile.relayAccessToken,
-        }),
-      );
+      set({ lastConnectionError: `无法连接 ${ep.displayHost}` });
     };
 
     ws.onmessage = (ev) => {
@@ -220,7 +278,8 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
       if (!ctrlParsed.success) return;
       const ctrl = ctrlParsed.data;
       if (ctrl.type === 'relay.authenticated') {
-        set({ relayConnected: true });
+        clearConnectionTimers();
+        set({ relayConnected: true, lastConnectionError: null });
         pingTimer = setInterval(() => {
           const t0 = Date.now();
           get()
@@ -234,13 +293,13 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
           set({ hostOnline: false });
         }
       } else if (ctrl.type === 'device.revoked') {
+        clearConnectionTimers();
         const remaining = get().pairedHosts.filter((h) => h.hostId !== profile.hostId);
         SecureStore.setItemAsync(SECURE_HOSTS_KEY, JSON.stringify(remaining)).catch(() => {});
         set({
           pairedHosts: remaining,
           activeHostId: remaining[0]?.hostId ?? null,
-          snapshot: null,
-          openedSessionId: null,
+          ...resetHostView(),
         });
         connectActiveHostSocket();
       }
@@ -248,14 +307,14 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
 
     ws.onclose = () => {
       if (activeSocket !== ws) return;
+      activeSocket = null;
+      channel = undefined;
+      clearConnectionTimers();
       set({ relayConnected: false, hostOnline: false });
-      for (const [, waiter] of pendingRpcs) {
-        clearTimeout(waiter.timer);
-        waiter.reject(new Error('连接已断开'));
-      }
-      pendingRpcs.clear();
+      rejectAllPendingRpcs('连接已断开');
       reconnectTimer = setTimeout(() => connectActiveHostSocket(), 2200);
     };
+    authenticateMobileSocket(ws, profile, () => activeSocket === ws);
   }
 
   function applySnapshot(snap: HostSystemSnapshot) {
@@ -266,7 +325,7 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
       curTab.kind === 'agent' &&
       !enabledAgents.some((a: AgentProfileConfig) => a.id === curTab.agentId)
     ) {
-      nextTab = enabledAgents[0] ? { kind: 'agent', agentId: enabledAgents[0].id } : { kind: 'shell' };
+      nextTab = { kind: 'agent', agentId: enabledAgents[0]?.id ?? '' };
     }
     const firstBootedSim =
       snap.simulators.find((s) => s.state === 'booted')?.deviceId ??
@@ -294,13 +353,17 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
   function handleHostPushEvent(frame: Extract<ReturnType<typeof peerPayloadSchema.parse>, { kind: 'rpc.evt' }>) {
     if (frame.event === 'host.ready') {
       channel = { channelId: frame.data.channelId, seq: 0 };
-      set({ hostOnline: true });
+      set({ hostOnline: true, lastConnectionError: null });
       if (get().simPaneOpen) get().setSimPaneOpen(true);
       const sessionId = get().openedSessionId;
       if (sessionId) {
-        get().callRpc<{ replayChunk: PtyStreamChunk }>('pty.attach', {
-          sessionId, lastKnownOffset: get().sessionOffsets[sessionId],
-        }).then(({ replayChunk }) => dispatchPtyChunk(replayChunk)).catch(() => {});
+        get()
+          .callRpc<{ replayChunk: PtyStreamChunk }>('pty.attach', {
+            sessionId,
+            lastKnownOffset: get().sessionOffsets[sessionId],
+          })
+          .then(({ replayChunk }) => dispatchPtyChunk(replayChunk))
+          .catch(() => {});
       }
       return;
     }
@@ -329,9 +392,8 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
         );
         set({ snapshot: { ...snap, sessions: nextSessions } });
       }
-      // 当会话从 working 回到 idle 时，自动从待发队列取出下一条排队指令发出！
       if (status === 'idle') {
-        const q = get().queuedPrompts[sessionId] ?? [];
+        const q = get().queuedPrompts[sessionId] ?? EMPTY_PROMPT_QUEUE;
         if (q.length > 0) {
           const [head, ...rest] = q;
           set((st) => ({ queuedPrompts: { ...st.queuedPrompts, [sessionId]: rest } }));
@@ -350,16 +412,22 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
       return;
     }
     if (frame.event === 'sim.frame') {
-      if (get().simPaneOpen && get().selectedSimDeviceId === frame.data.deviceId) set({ latestSimFrame: frame.data });
+      if (get().simPaneOpen && get().selectedSimDeviceId === frame.data.deviceId) {
+        set({ latestSimFrame: frame.data });
+      }
       return;
     }
     if (frame.event === 'sim.aiAction') {
       set((s) => ({
         recentSimActions: [frame.data, ...s.recentSimActions].slice(0, 6),
       }));
-      setTimeout(() => set((s) => ({
-        recentSimActions: s.recentSimActions.filter((a) => a.actionId !== frame.data.actionId),
-      })), 2200);
+      setTimeout(
+        () =>
+          set((s) => ({
+            recentSimActions: s.recentSimActions.filter((a) => a.actionId !== frame.data.actionId),
+          })),
+        2200,
+      );
       return;
     }
     if (frame.event === 'pipeline.updated') {
@@ -378,11 +446,12 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
     relayConnected: false,
     hostOnline: false,
     rttMs: null,
+    lastConnectionError: null,
     snapshot: null,
     historyByAgent: {},
     usageAnalytics: null,
 
-    activeTab: { kind: 'agent', agentId: 'claude' },
+    activeTab: { kind: 'agent', agentId: '' },
     openedSessionId: null,
     sessionOffsets: {},
     queuedPrompts: {},
@@ -395,7 +464,8 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
     latestSimFrame: null,
     recentSimActions: [],
 
-    terminalTheme: 'ghostty_dark',
+    themeMode: 'system',
+    terminalTheme: 'auto',
     defaultFontSize: 12.5,
     predictiveEchoEnabled: true,
     appLockEnabled: false,
@@ -403,17 +473,26 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
     bootstrapFromStorage: async () => {
       try {
         const rawHosts = await SecureStore.getItemAsync(SECURE_HOSTS_KEY);
-        const hosts = rawHosts ? (JSON.parse(rawHosts) as PairedHostProfile[]) : [];
+        const saved = rawHosts ? JSON.parse(rawHosts) : [];
+        const hosts: PairedHostProfile[] = Array.isArray(saved)
+          ? saved.filter(h => typeof h?.relayEndpoint === 'string' && typeof h?.hostId === 'string')
+            .map(h => ({ ...h, relayEndpoint: migrateRelayEndpoint(h.relayEndpoint) }))
+          : [];
+        if (hosts.some((h, i) => h.relayEndpoint !== saved[i]?.relayEndpoint) && hosts.length === saved.length) {
+          await SecureStore.setItemAsync(SECURE_HOSTS_KEY, JSON.stringify(hosts)).catch(() => {});
+        }
         const rawPrefs = await SecureStore.getItemAsync(SECURE_PREFS_KEY);
-        const prefs = rawPrefs ? JSON.parse(rawPrefs) : {};
+        const prefs = rawPrefs ? (JSON.parse(rawPrefs) as Record<string, unknown>) : {};
         set({
           initialized: true,
           pairedHosts: hosts,
           activeHostId: hosts[0]?.hostId ?? null,
-          terminalTheme: prefs.terminalTheme ?? 'ghostty_dark',
-          defaultFontSize: prefs.defaultFontSize ?? 12.5,
-          predictiveEchoEnabled: prefs.predictiveEchoEnabled ?? true,
-          appLockEnabled: prefs.appLockEnabled ?? false,
+          themeMode: isValidThemeMode(prefs.themeMode) ? prefs.themeMode : 'system',
+          terminalTheme: isValidTerminalTheme(prefs.terminalTheme) ? prefs.terminalTheme : 'auto',
+          defaultFontSize: typeof prefs.defaultFontSize === 'number' ? prefs.defaultFontSize : 12.5,
+          predictiveEchoEnabled:
+            typeof prefs.predictiveEchoEnabled === 'boolean' ? prefs.predictiveEchoEnabled : true,
+          appLockEnabled: typeof prefs.appLockEnabled === 'boolean' ? prefs.appLockEnabled : false,
         });
         if (hosts[0]) connectActiveHostSocket();
       } catch {
@@ -422,75 +501,42 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
     },
 
     pairWithUri: async (rawUri: string) => {
-      const parsed = parsePairingUri(rawUri);
-      const kem = generateX25519KeyPair(getRandomBytes);
-      const mobileId = `mob_${randomId(getRandomBytes).slice(0, 14)}`;
-      const deviceName = Device.deviceName || Device.modelName || 'Agent Mobile Phone';
-      const claimToken = relayClaimTokenFromSecret(parsed.secret);
-      const proof = createPairProof(parsed.secret, parsed.hostId, {
-        mobileId,
-        mobilePubKey: kem.publicKey,
-        deviceName,
-      });
-
-      const ep = normalizeRelayEndpoints(parsed.relay);
-      const res = await fetch(`${ep.httpBase}/pair/claim`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          hostId: parsed.hostId,
-          otp: claimToken,
-          mobileId,
-          deviceName,
-          mobilePubKey: kem.publicKey,
-          proof,
-        }),
-      });
-      const data = (await res.json()) as {
-        ok?: boolean;
-        error?: string;
-        encryptedWelcome?: unknown;
-      };
-      if (!res.ok || !data.encryptedWelcome) {
-        throw new Error(data.error ?? `配对失败 (HTTP ${res.status})`);
+      if (claiming) throw new Error('正在配对');
+      claiming = true;
+      let prepared: WebSocket | undefined;
+      try {
+        // Check keychain access before consuming a single-use code on the host.
+        try {
+          await SecureStore.getItemAsync(SECURE_HOSTS_KEY);
+        } catch {
+          throw new Error('无法访问设备密钥，请解锁手机后重试');
+        }
+        const name = Device.deviceName || Device.modelName || 'Agent Mobile';
+        prepared = preparePairingSocket(rawUri);
+        const profile = await claimHost(rawUri, name, getRandomBytes);
+        const hosts = [profile, ...get().pairedHosts.filter(h => h.hostId !== profile.hostId)];
+        try {
+          await SecureStore.setItemAsync(SECURE_HOSTS_KEY, JSON.stringify(hosts));
+        } catch {
+          throw new Error('未能保存设备，请解锁手机后重新配对');
+        }
+        set({ pairedHosts: hosts, activeHostId: profile.hostId, ...resetHostView() });
+        connectActiveHostSocket(prepared);
+      } finally {
+        if (prepared && prepared !== activeSocket) {
+          try { prepared.close(); } catch { /* already disconnected */ }
+        }
+        claiming = false;
       }
-
-      const env = envelopeSchema.parse(data.encryptedWelcome);
-      const sessKey = deriveSessionKey(kem.privateKey, parsed.pub, parsed.hostId, mobileId);
-      const welcome = welcomePayloadSchema.parse(
-        decryptEnvelope(sessKey, env, parsed.hostId, mobileId),
-      );
-
-      const newProfile: PairedHostProfile = {
-        hostId: parsed.hostId,
-        hostName: welcome.hostName || parsed.name,
-        relayEndpoint: parsed.relay,
-        hostPubKey: parsed.pub,
-        mobileId,
-        mobilePrivKey: kem.privateKey,
-        mobilePubKey: kem.publicKey,
-        relayAccessToken: welcome.relayAccessToken,
-        pairedAt: welcome.pairedAt,
-      };
-
-      const nextHosts = [
-        newProfile,
-        ...get().pairedHosts.filter((h) => h.hostId !== newProfile.hostId),
-      ];
-      await SecureStore.setItemAsync(SECURE_HOSTS_KEY, JSON.stringify(nextHosts));
-      set({ pairedHosts: nextHosts, activeHostId: newProfile.hostId });
-      connectActiveHostSocket();
     },
 
     switchActiveHost: (hostId: string) => {
-      if (get().activeHostId === hostId) return;
-      set({
-        activeHostId: hostId,
-        snapshot: null,
-        openedSessionId: null,
-        simPaneOpen: false,
-        latestSimFrame: null,
-      });
+      if (get().activeHostId === hostId || !get().pairedHosts.some(h => h.hostId === hostId)) return;
+      set({ activeHostId: hostId, ...resetHostView() });
+      connectActiveHostSocket();
+    },
+
+    retryConnection: () => {
       connectActiveHostSocket();
     },
 
@@ -508,8 +554,7 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
       set({
         pairedHosts: next,
         activeHostId: next[0]?.hostId ?? null,
-        snapshot: null,
-        openedSessionId: null,
+        ...resetHostView(),
       });
       connectActiveHostSocket();
     },
@@ -536,10 +581,13 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
           return;
         }
         const id = `req_${randomId(getRandomBytes).slice(0, 12)}`;
-        const timer = setTimeout(() => {
-          pendingRpcs.delete(id);
-          reject(new Error(`请求超时: ${method}`));
-        }, method === 'usage.getAnalytics' || method === 'quota.refresh' ? 90_000 : 12_000);
+        const timer = setTimeout(
+          () => {
+            pendingRpcs.delete(id);
+            reject(new Error(`请求超时: ${method}`));
+          },
+          method === 'usage.getAnalytics' || method === 'quota.refresh' ? 90_000 : 12_000,
+        );
         pendingRpcs.set(id, {
           resolve: (v) => resolve(v as T),
           reject,
@@ -564,7 +612,7 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
         } catch {
           clearTimeout(timer);
           pendingRpcs.delete(id);
-          reject(new Error('加密发送失败，请检查消息大小和网络'));
+          reject(new Error('发送失败，请检查网络或内容大小'));
         }
       });
     },
@@ -575,6 +623,7 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
       ptyListeners.set(sessionId, setForSession);
       return () => {
         setForSession.delete(listener);
+        if (!setForSession.size) ptyListeners.delete(sessionId);
       };
     },
 
@@ -584,7 +633,7 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
       set((s) => ({
         queuedPrompts: {
           ...s.queuedPrompts,
-          [sessionId]: [...(s.queuedPrompts[sessionId] ?? []), trimmed],
+          [sessionId]: [...(s.queuedPrompts[sessionId] ?? EMPTY_PROMPT_QUEUE), trimmed],
         },
       }));
     },
@@ -593,7 +642,7 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
       set((s) => ({
         queuedPrompts: {
           ...s.queuedPrompts,
-          [sessionId]: (s.queuedPrompts[sessionId] ?? []).filter((_, i) => i !== index),
+          [sessionId]: (s.queuedPrompts[sessionId] ?? EMPTY_PROMPT_QUEUE).filter((_, i) => i !== index),
         },
       }));
     },
@@ -643,7 +692,7 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
           includeHistory: true,
         });
         set((s) => ({
-          historyByAgent: { ...s.historyByAgent, [agentId]: res.history },
+          historyByAgent: { ...s.historyByAgent, [agentId]: res.history ?? EMPTY_HISTORY_LIST },
         }));
       } catch {
         // ignore offline
@@ -664,16 +713,21 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
 
     updateUiPrefs: async (patch) => {
       const st = { ...get(), ...patch };
-      await SecureStore.setItemAsync(
-        SECURE_PREFS_KEY,
-        JSON.stringify({
-          terminalTheme: st.terminalTheme,
-          defaultFontSize: st.defaultFontSize,
-          predictiveEchoEnabled: st.predictiveEchoEnabled,
-          appLockEnabled: st.appLockEnabled,
-        }),
-      );
       set(patch);
+      try {
+        await SecureStore.setItemAsync(
+          SECURE_PREFS_KEY,
+          JSON.stringify({
+            themeMode: st.themeMode,
+            terminalTheme: st.terminalTheme,
+            defaultFontSize: st.defaultFontSize,
+            predictiveEchoEnabled: st.predictiveEchoEnabled,
+            appLockEnabled: st.appLockEnabled,
+          }),
+        );
+      } catch {
+        // keep in-memory state if keychain temporarily unavailable
+      }
     },
   };
 });

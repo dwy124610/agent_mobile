@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Modal,
@@ -17,8 +17,9 @@ import type {
   HandoffFileMode,
   TerminalSessionSummary,
 } from '@agent-mobile/protocol';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAgentMobileStore } from '../store';
-import { DARK_UI } from '../theme';
+import { useAppTheme, type UiColors, MONO_FONT, TYPOGRAPHY } from '../theme';
 
 const NEXT_MODE: Record<HandoffFileMode, HandoffFileMode> = {
   path_only: 'include_content',
@@ -29,7 +30,7 @@ const NEXT_MODE: Record<HandoffFileMode, HandoffFileMode> = {
 const MODE_LABEL: Record<HandoffFileMode, string> = {
   path_only: '仅传 @path',
   include_content: '附带全文',
-  omit: '✕ 剔除',
+  omit: '忽略',
 };
 
 export function HandoffModal({
@@ -39,6 +40,9 @@ export function HandoffModal({
   sourceSession: TerminalSessionSummary | null;
   onClose: () => void;
 }) {
+  const { ui } = useAppTheme();
+  const styles = useMemo(() => createStyles(ui), [ui]);
+  const insets = useSafeAreaInsets();
   const snapshot = useAgentMobileStore((s) => s.snapshot);
   const callRpc = useAgentMobileStore((s) => s.callRpc);
   const openSessionWorkspace = useAgentMobileStore((s) => s.openSessionWorkspace);
@@ -104,12 +108,12 @@ export function HandoffModal({
   };
 
   return (
-    <Modal visible={Boolean(sourceSession)} transparent animationType="slide">
+    <Modal visible={Boolean(sourceSession)} transparent animationType="slide" onRequestClose={onClose}>
       <View style={styles.backdrop}>
-        <View style={styles.sheet}>
-          <Text style={styles.title}>⇄ 一键跨 Agent 会话转移（对标 OC Handoff）</Text>
+        <View style={[styles.sheet, { paddingBottom: Math.max(16, insets.bottom) }]}>
+          <Text style={styles.title}>转移会话</Text>
           <ScrollView style={{ maxHeight: 490 }}>
-            <Text style={styles.label}>1. 选择接收接力的目标 Agent</Text>
+            <Text style={styles.label}>目标 Agent</Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false}>
               <View style={styles.rowCenter}>
                 {enabledAgents.map((ag) => (
@@ -138,7 +142,7 @@ export function HandoffModal({
 
             {targetAccounts.length > 0 && (
               <>
-                <Text style={styles.label}>指定目标会话使用的账号（可选）</Text>
+                <Text style={styles.label}>目标账号</Text>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false}>
                   <View style={styles.rowCenter}>
                     {targetAccounts.map((acc) => (
@@ -146,7 +150,7 @@ export function HandoffModal({
                         key={acc.slotId}
                         style={[
                           styles.chip,
-                          targetAccountSlotId === acc.slotId && { borderColor: DARK_UI.primary },
+                          targetAccountSlotId === acc.slotId && { borderColor: ui.primary },
                         ]}
                         onPress={() => setTargetAccountSlotId(acc.slotId)}
                       >
@@ -162,7 +166,7 @@ export function HandoffModal({
 
             {draft && (
               <>
-                <Text style={styles.label}>2. 下一棒明确目标（Next Goal）</Text>
+                <Text style={styles.label}>下一步目标</Text>
                 <TextInput
                   style={styles.input}
                   value={draft.nextGoal}
@@ -171,7 +175,7 @@ export function HandoffModal({
                 />
 
                 <Text style={styles.label}>
-                  3. 自动提炼进展摘要（总预估 ~{draft.totalEstimatedTokens} tokens）
+                  进展摘要 · 约 {draft.totalEstimatedTokens} tokens
                 </Text>
                 <TextInput
                   style={[styles.input, { minHeight: 84 }]}
@@ -183,7 +187,7 @@ export function HandoffModal({
                 />
 
                 <Text style={styles.label}>
-                  4. 涉及文件与 Token 裁剪表（点击右侧胶囊切换传递粒度）
+                  关联文件
                 </Text>
                 {draft.files.map((f, idx) => (
                   <View key={f.filePath} style={styles.fileRow}>
@@ -208,18 +212,18 @@ export function HandoffModal({
                   </View>
                 ))}
 
-                <Text style={styles.label}>可选：在新 Git Worktree 分支中接力</Text>
+                <Text style={styles.label}>新分支（可选）</Text>
                 <TextInput
                   style={styles.input}
                   value={worktreeBranch}
                   onChangeText={setWorktreeBranch}
                   placeholder="留空则在原目录接力，输入分支名则新建 Worktree"
-                  placeholderTextColor={DARK_UI.textMuted}
+                  placeholderTextColor={ui.textMuted}
                   autoCapitalize="none"
                 />
 
                 <View style={[styles.rowBetween, { marginTop: 8 }]}>
-                  <Text style={styles.label}>转移后自动休眠原会话释放内存</Text>
+                  <Text style={styles.label}>休眠原会话</Text>
                   <Switch value={hibernateSource} onValueChange={setHibernateSource} />
                 </View>
               </>
@@ -228,14 +232,14 @@ export function HandoffModal({
 
           <View style={[styles.rowBetween, { marginTop: 14 }]}>
             <TouchableOpacity onPress={onClose} style={{ padding: 10 }}>
-              <Text style={{ color: DARK_UI.textMuted, fontWeight: '600' }}>取消</Text>
+              <Text style={{ color: ui.textMuted, fontWeight: '600' }}>取消</Text>
             </TouchableOpacity>
             <TouchableOpacity
               style={[styles.primaryBtn, (!draft || busy) && { opacity: 0.5 }]}
               disabled={!draft || busy}
               onPress={executeTransfer}
             >
-              <Text style={{ color: '#fff', fontWeight: '800' }}>立即转移并跳转 →</Text>
+              <Text style={{ color: ui.onPrimary, fontWeight: '800' }}>转移</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -251,6 +255,9 @@ export function SkillExtractModal({
   session: TerminalSessionSummary | null;
   onClose: () => void;
 }) {
+  const { ui } = useAppTheme();
+  const styles = useMemo(() => createStyles(ui), [ui]);
+  const insets = useSafeAreaInsets();
   const callRpc = useAgentMobileStore((s) => s.callRpc);
   const [draft, setDraft] = useState<ExtractedSkillDraft | null>(null);
 
@@ -287,13 +294,13 @@ export function SkillExtractModal({
   };
 
   return (
-    <Modal visible={Boolean(session)} transparent animationType="slide">
+    <Modal visible={Boolean(session)} transparent animationType="slide" onRequestClose={onClose}>
       <View style={styles.backdrop}>
-        <View style={styles.sheet}>
-          <Text style={styles.title}>✦ 提取为跨端通用 SKILL.md（对标 OC / OpenClaw）</Text>
+        <View style={[styles.sheet, { paddingBottom: Math.max(16, insets.bottom) }]}>
+          <Text style={styles.title}>提取技能</Text>
           {draft && (
             <ScrollView style={{ maxHeight: 460 }}>
-              <Text style={styles.label}>技能标识名（Slug）</Text>
+              <Text style={styles.label}>技能标识</Text>
               <TextInput
                 style={styles.input}
                 value={draft.skillSlug}
@@ -301,14 +308,14 @@ export function SkillExtractModal({
                 autoCapitalize="none"
               />
 
-              <Text style={styles.label}>一键同步安装至本机哪些 Agent 技能库</Text>
+              <Text style={styles.label}>安装位置</Text>
               <View style={styles.rowCenter}>
                 {['claude', 'codex', 'opencode', 'agy'].map((id) => {
                   const active = draft.targetAgents.includes(id);
                   return (
                     <TouchableOpacity
                       key={id}
-                      style={[styles.chip, active && { borderColor: DARK_UI.success }]}
+                      style={[styles.chip, active && { borderColor: ui.success }]}
                       onPress={() => toggleTargetAgent(id)}
                     >
                       <Text style={styles.chipText}>
@@ -320,9 +327,9 @@ export function SkillExtractModal({
                 })}
               </View>
 
-              <Text style={styles.label}>SKILL.md 内容预览与编辑</Text>
+              <Text style={styles.label}>SKILL.md</Text>
               <TextInput
-                style={[styles.input, { minHeight: 210, fontFamily: 'Menlo', fontSize: 12 }]}
+                style={[styles.input, { minHeight: 210, fontFamily: MONO_FONT, fontSize: 13 }]}
                 value={draft.markdownContent}
                 onChangeText={(markdownContent) => setDraft({ ...draft, markdownContent })}
                 multiline
@@ -331,10 +338,10 @@ export function SkillExtractModal({
           )}
           <View style={[styles.rowBetween, { marginTop: 14 }]}>
             <TouchableOpacity onPress={onClose} style={{ padding: 10 }}>
-              <Text style={{ color: DARK_UI.textMuted }}>取消</Text>
+              <Text style={{ color: ui.textMuted }}>取消</Text>
             </TouchableOpacity>
             <TouchableOpacity style={styles.primaryBtn} onPress={handleInstall}>
-              <Text style={{ color: '#fff', fontWeight: '800' }}>安装到宿主机技能库</Text>
+              <Text style={{ color: ui.onPrimary, fontWeight: '800' }}>安装</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -350,6 +357,9 @@ export function GitDiffReviewModal({
   session: TerminalSessionSummary | null;
   onClose: () => void;
 }) {
+  const { ui } = useAppTheme();
+  const styles = useMemo(() => createStyles(ui), [ui]);
+  const insets = useSafeAreaInsets();
   const callRpc = useAgentMobileStore((s) => s.callRpc);
   const [files, setFiles] = useState<GitDiffFileItem[]>([]);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
@@ -383,16 +393,16 @@ export function GitDiffReviewModal({
   };
 
   return (
-    <Modal visible={Boolean(session)} transparent animationType="slide">
+    <Modal visible={Boolean(session)} transparent animationType="slide" onRequestClose={onClose}>
       <View style={styles.backdrop}>
-        <View style={styles.sheet}>
-          <Text style={styles.title}>📝 工作区 Git Diff 单列审查 ({files.length} 个变更文件)</Text>
+        <View style={[styles.sheet, { paddingBottom: Math.max(16, insets.bottom) }]}>
+          <Text style={styles.title}>代码变更 · {files.length}</Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ maxHeight: 38 }}>
             <View style={styles.rowCenter}>
               {files.map((f) => (
                 <TouchableOpacity
                   key={f.filePath}
-                  style={[styles.chip, selectedFile === f.filePath && { borderColor: DARK_UI.primary }]}
+                  style={[styles.chip, selectedFile === f.filePath && { borderColor: ui.primary }]}
                   onPress={() => setSelectedFile(f.filePath)}
                 >
                   <Text style={styles.chipText}>
@@ -413,8 +423,8 @@ export function GitDiffReviewModal({
                     <Text
                       style={[
                         styles.diffLine,
-                        isAdd && { backgroundColor: 'rgba(16,185,129,0.18)', color: '#6EE7B7' },
-                        isDel && { backgroundColor: 'rgba(239,68,68,0.18)', color: '#FCA5A5' },
+                        isAdd && { backgroundColor: ui.diffAddBg, color: ui.diffAddText },
+                        isDel && { backgroundColor: ui.diffDelBg, color: ui.diffDelText },
                       ]}
                     >
                       {line}
@@ -423,12 +433,12 @@ export function GitDiffReviewModal({
                 );
               })
             ) : (
-              <Text style={{ color: DARK_UI.textMuted, padding: 12 }}>当前工作区干净，暂无未提交改动。</Text>
+              <Text style={{ color: ui.textMuted, padding: 12 }}>暂无变更</Text>
             )}
           </ScrollView>
 
           {selectedLineSnippet ? (
-            <Text style={{ color: '#93C5FD', fontSize: 11 }} numberOfLines={1}>
+            <Text style={{ color: ui.accentText, fontSize: 13 }} numberOfLines={1}>
               已选行: {selectedLineSnippet}
             </Text>
           ) : null}
@@ -438,16 +448,16 @@ export function GitDiffReviewModal({
               style={[styles.input, { flex: 1 }]}
               value={reviewComment}
               onChangeText={setReviewComment}
-              placeholder="点击上方某行代码，输入审查修改意见发回当前会话..."
-              placeholderTextColor={DARK_UI.textMuted}
+              placeholder="输入修改意见"
+              placeholderTextColor={ui.textMuted}
             />
             <TouchableOpacity style={styles.primaryBtn} onPress={sendReviewToSession}>
-              <Text style={{ color: '#fff', fontWeight: '700' }}>发回</Text>
+              <Text style={{ color: ui.onPrimary, fontWeight: '700' }}>发回</Text>
             </TouchableOpacity>
           </View>
 
           <TouchableOpacity onPress={onClose} style={{ alignSelf: 'center', paddingTop: 8 }}>
-            <Text style={{ color: DARK_UI.textMuted }}>关闭审查视图</Text>
+            <Text style={{ color: ui.textMuted }}>关闭</Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -455,73 +465,78 @@ export function GitDiffReviewModal({
   );
 }
 
-const styles = StyleSheet.create({
-  backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.68)', justifyContent: 'flex-end' },
+const createStyles = (ui: UiColors) => StyleSheet.create({
+  backdrop: { flex: 1, backgroundColor: ui.scrim, justifyContent: 'flex-end' },
   sheet: {
-    backgroundColor: DARK_UI.surface,
+    maxHeight: '90%',
+    backgroundColor: ui.surface,
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
     padding: 16,
     gap: 8,
     borderTopWidth: 1,
-    borderColor: DARK_UI.border,
+    borderColor: ui.border,
   },
-  title: { color: DARK_UI.text, fontSize: 16, fontWeight: '800', marginBottom: 4 },
-  label: { color: DARK_UI.textMuted, fontSize: 12, fontWeight: '700', marginTop: 6, marginBottom: 4 },
+  title: { ...TYPOGRAPHY.sectionTitle, color: ui.text, marginBottom: 4 },
+  label: { ...TYPOGRAPHY.bodyMedium, color: ui.textSecondary, marginTop: 6, marginBottom: 4 },
   rowCenter: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   chip: {
-    backgroundColor: DARK_UI.bg,
-    borderColor: DARK_UI.border,
+    minHeight: 44, justifyContent: 'center',
+    backgroundColor: ui.bg,
+    borderColor: ui.border,
     borderWidth: 1,
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 8,
   },
-  chipText: { color: DARK_UI.text, fontSize: 12, fontWeight: '600' },
+  chipText: { color: ui.text, fontSize: 13, fontWeight: '600' },
   input: {
-    backgroundColor: DARK_UI.bg,
-    borderColor: DARK_UI.border,
+    minHeight: 44, justifyContent: 'center',
+    backgroundColor: ui.bg,
+    borderColor: ui.border,
     borderWidth: 1,
     borderRadius: 10,
     paddingHorizontal: 10,
     paddingVertical: 8,
-    color: DARK_UI.text,
+    color: ui.text,
     fontSize: 13,
   },
   fileRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: DARK_UI.bg,
+    backgroundColor: ui.bg,
     paddingHorizontal: 10,
     paddingVertical: 7,
     borderRadius: 8,
     marginBottom: 5,
   },
-  fileName: { color: DARK_UI.text, fontSize: 12, fontFamily: 'Menlo' },
-  fileMeta: { color: DARK_UI.textMuted, fontSize: 10, marginTop: 2 },
+  fileName: { color: ui.text, fontSize: 13, fontFamily: MONO_FONT },
+  fileMeta: { color: ui.textMuted, fontSize: 13, marginTop: 2 },
   modeBtn: {
-    backgroundColor: DARK_UI.surfaceElevated,
-    borderColor: DARK_UI.border,
+    minHeight: 44, justifyContent: 'center',
+    backgroundColor: ui.surfaceElevated,
+    borderColor: ui.border,
     borderWidth: 1,
     paddingHorizontal: 9,
     paddingVertical: 5,
     borderRadius: 7,
   },
-  modeBtnText: { color: '#93C5FD', fontSize: 11, fontWeight: '700' },
+  modeBtnText: { color: ui.accentText, fontSize: 13, fontWeight: '700' },
   primaryBtn: {
-    backgroundColor: DARK_UI.primary,
+    minHeight: 44, justifyContent: 'center',
+    backgroundColor: ui.primary,
     paddingHorizontal: 18,
     paddingVertical: 10,
     borderRadius: 10,
   },
   diffBox: {
     maxHeight: 270,
-    backgroundColor: '#070B12',
+    backgroundColor: ui.codeBg,
     borderRadius: 10,
     padding: 6,
     borderWidth: 1,
-    borderColor: DARK_UI.border,
+    borderColor: ui.border,
   },
-  diffLine: { color: '#CBD5E1', fontSize: 11, fontFamily: 'Menlo', paddingVertical: 1, paddingHorizontal: 4 },
+  diffLine: { color: ui.codeText, fontSize: 13, fontFamily: MONO_FONT, paddingVertical: 1, paddingHorizontal: 4 },
 });

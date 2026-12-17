@@ -1,6 +1,6 @@
 {
   "name": "agent-mobile-host",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Local terminal host and browser console for Agent Mobile on macOS and Linux",
   "license": "UNLICENSED",
   "repository": {

@@ -41,7 +41,7 @@ describe('@agent-mobile/protocol crypto & wire', () => {
     expect(() => decryptEnvelope(hostSessionKey, env, 'attacker_id_12345', hostId)).toThrow();
   });
 
-  test('validates Ed25519 relay challenge and pairing URI with am.dwy520ryj.xin', () => {
+  test('validates Ed25519 relay challenge and pairing URI with am.dyyrjj.xyz', () => {
     const hostSign = generateEd25519KeyPair();
     const hostKem = generateX25519KeyPair();
     const hostId = hostIdFromSigningPubKey(hostSign.publicKey);
@@ -60,7 +60,7 @@ describe('@agent-mobile/protocol crypto & wire', () => {
       name: 'Example-Mac',
     });
     const parsed = parsePairingUri(uri);
-    expect(parsed.relay).toBe('am.dwy520ryj.xin');
+    expect(parsed.relay).toBe('am.dyyrjj.xyz');
     expect(parsed.hostId).toBe(hostId);
 
     const claimToken = relayClaimTokenFromSecret(qrSecret);
@@ -77,7 +77,7 @@ describe('@agent-mobile/protocol crypto & wire', () => {
     expect(createPairProof(qrSecret, randomId(), device)).not.toBe(proof);
 
     const ep = normalizeRelayEndpoints(DEFAULT_RELAY_DOMAIN);
-    expect(ep.displayHost).toBe('am.dwy520ryj.xin');
+    expect(ep.displayHost).toBe('am.dyyrjj.xyz');
     expect(ep.isSecure).toBe(true);
   });
 });

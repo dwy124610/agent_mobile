@@ -1,6 +1,8 @@
+import { sha256 } from '@noble/hashes/sha2.js';
+import { hex } from '@scure/base';
 import { z } from 'zod';
 
-export const DEFAULT_RELAY_DOMAIN = 'am.dwy520ryj.xin';
+export const DEFAULT_RELAY_DOMAIN = 'am.dyyrjj.xyz';
 export const PAIR_DEEP_LINK_SCHEME = 'agent-mobile';
 export const MAX_ENVELOPE_BYTES = 1_572_864;
 
@@ -11,6 +13,13 @@ export interface NormalizedRelayEndpoints {
   httpBase: string;
   displayHost: string;
   isSecure: boolean;
+}
+
+// Match only the retired 1.0.1 default. Never migrate private servers or nonstandard ports.
+export function migrateRelayEndpoint(endpoint: string): string {
+  const name = endpoint.trim().toLowerCase().replace(/^(?:https|wss):\/\//, '').replace(/\/+$/, '').replace(/:443$/, '');
+  const retiredDefault = 'b3db80e20b4b29aef91f1d55b0ad161621f68b997f33cbe4f24bcd32fbe430e1';
+  return hex.encode(sha256(new TextEncoder().encode(name))) === retiredDefault ? DEFAULT_RELAY_DOMAIN : endpoint;
 }
 
 export function normalizeRelayEndpoints(rawRelayInput?: string): NormalizedRelayEndpoints {
@@ -95,7 +104,7 @@ export function parsePairingUri(uri: string): PairingUriPayload {
   const params = new URLSearchParams(trimmed.slice(prefix.length));
   return pairingUriPayloadSchema.parse({
     v: Number(params.get('v')),
-    relay: params.get('relay') ?? DEFAULT_RELAY_DOMAIN,
+    relay: migrateRelayEndpoint(params.get('relay') ?? DEFAULT_RELAY_DOMAIN),
     hostId: params.get('hostId') ?? '',
     secret: params.get('secret') ?? '',
     pub: params.get('pub') ?? '',

@@ -9,6 +9,7 @@ import {
   encryptEnvelope,
   envelopeSchema,
   normalizeRelayEndpoints,
+  migrateRelayEndpoint,
   otpHashFromClaimToken,
   peerPayloadSchema,
   randomId,
@@ -94,7 +95,7 @@ export class AgentMobileHostDaemon {
       buildDefaultShellSnippets,
       buildDefaultPipelines,
     );
-    if (opts.relayOverride) this.state.relayEndpoint = opts.relayOverride;
+    this.state.relayEndpoint = migrateRelayEndpoint(opts.relayOverride || this.state.relayEndpoint);
     if (opts.dashboardPortOverride !== undefined) {
       this.state.dashboardPort = opts.dashboardPortOverride;
     }
@@ -222,7 +223,7 @@ export class AgentMobileHostDaemon {
 
   async updateRelayEndpoint(nextEndpoint: string): Promise<void> {
     normalizeRelayEndpoints(nextEndpoint);
-    this.state.relayEndpoint = nextEndpoint;
+    this.state.relayEndpoint = migrateRelayEndpoint(nextEndpoint);
     this.persistState();
     try {
       this.ws?.close(1000, 'switch_relay');

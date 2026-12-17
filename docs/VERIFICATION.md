@@ -1,10 +1,32 @@
 # Agent Mobile 验收报告
 
-验收日期为 2026-12-17，范围涵盖 [需求](PRD.md)、[设计](DESIGN.md)、[验收用例](ACCEPTANCE.md) 和浏览器管理及分发增量。宿主安装包版本为 1.0.1。
+## 1.0.2 验收记录
 
-**结论为有条件通过。** 可交付的范围包括宿主 CLI、浏览器脚本管理、设备授权、公网中继和 HTTPS 安装包。手机端已完成双平台 Expo 导出及部分交互与协议验证，尚不具备真机全量通过或应用商店发布的验收证据。
+2026-12-17 在 macOS arm64 上验证。应用标识为 `xyz.dyyrjj.agentmobile`，iOS 构建号为 2。需要安装新版并重新配对。
 
-## 初始检查与修复
+| 检查项 | 本轮结果 |
+| --- | --- |
+| 依赖和构建 | `bun install --frozen-lockfile --ignore-scripts` 无变更。`bun run check` 类型检查通过，15 项测试共 155 个断言，宿主和中继构建成功 |
+| 域名迁移 | 旧默认域名及其 HTTPS、WSS、默认端口写法会迁移到 `am.dyyrjj.xyz`。自建地址、局域网以及自定义端口保持原值 |
+| 配对与异常恢复 | 从本机控制台的 PNG 读取配对码，使用移动端实现验证单次绑定、重复使用拒绝、无效链接、离线、限流、网络失败和错误响应。覆盖握手先后顺序和切换主机时跳过旧连接 |
+| 控制台与终端 | `bun run test:browser` 通过。Chrome 测试覆盖脚本生命周期、二维码、375 px 控制台、320 至 1366 px 安装页和版本链接、中文分片、ANSI 颜色、换色保留输出、备用缓冲和同步刷新。25 行输出经过四次高度变化后完整保留，233 px 高度也能看到最后一行。查看[控制台截图](images/dashboard.png) |
+| 安装包 | `bun run release:stage` 通过。临时目录实装 5 文件 npm 包，启动、状态、授权链接、配对码和本机页面通过。macOS arm64 与 Linux x64 均已从新域名下载安装并完成中继认证和配对码生成 |
+| 移动构建 | Expo 成功导出 iOS 和 Android Hermes 包。iOS Release 已归档、导出开发签名 IPA，经 codesign 验证，主程序与 dSYM 的 UUID 一致。未生成 Android APK |
+| iOS 模拟器 | 通过 XCUITest 在 iOS 26.5 和 27.2 运行 Release 版。验证无相机提示、配对链接、四个标签连续切换、终端创建、更多操作、白色与暗黑主题、重启后恢复。26.5 还覆盖空历史、新建会话弹窗、切换 Agent、用量趋势、跟随系统切换明暗、从输入栏执行 Shell 命令。并行握手版本在两套系统上均使用 Apple Core Image 从临时宿主的二维码读取链接，核对输入后通过正式公网中继完成绑定、四个标签切换、主题切换和重启重连。27.2 的键盘自动输入曾漏掉一个字符，客户端拒绝了无效链接。等待键盘就绪并逐字比对后复测通过。模拟器需要保留 Xcode 签名以访问钥匙串 |
+| iOS 实机 | 未连接真机，没有原始闪退日志。相机识别、权限弹窗及原设备故障仍待真机验证 |
+| 新域名源站 | 使用新域名校验证书并直连源站，安装页、健康检查、安装包校验通过，公网管理路径返回 404。通过本机到源站的 TLS 转发运行端到端测试，32 个断言通过，从认领到收到加密 `host.ready` 为 2578 ms |
+| Cloudflare 公网 | 仅为 `am.dyyrjj.xyz` 启用 Full (strict)。正式中继已启用开机启动，临时中继已停用。HTTP 跳转 HTTPS，健康检查 200，公网管理路径 404。安装页、样式、脚本、压缩包和校验文件逐字节一致 |
+| 公网扫码链路 | `bun run test:public` 通过 34 个断言，覆盖二维码、认领、加密会话、OTP 重放拦截、重连补帧和解绑。并行建立连接前，公网认领到就绪耗时 3091 至 4186 ms。优化后，从读取 PNG 到收到加密 `host.ready` 在切换前为 2358 ms，正式部署后为 2117 ms，撤下旧路由后为 2504 ms，均低于 3000 ms。另用 Apple Core Image 解码图片，验证加密 ping、重复认领拒绝和解绑。计时不含相机对焦和权限交互 |
+| 宿主升级 | macOS 已从 1.0.1 升级至 1.0.2，自动迁移默认地址，保留原主机身份、密钥和已配对设备，正式中继切换后自动重连 |
+| 旧域名解析 | 公网配对验收通过后，备份并删除旧域名唯一的 `am` 专用 A 记录。阿里云精确查询为 0 条，两台权威服务器均返回 `NXDOMAIN`，Google 公共 DNS 的 A 和 AAAA 查询结果相同。原有 600 秒 TTL 结束后已移除旧站路由和专用证书续期任务。共享 SNI 表中其他站点的配置逐字节不变 |
+
+本轮宿主压缩包 `agent-mobile-host-1.0.2.tgz` 的 SHA-256 为 `363c119df792adbc16c83b5219073c8873e41ac0ada987f6615d463c839db3c4`。公网复测、部署与回滚命令见[发布说明](RELEASE.md)。
+
+## 1.0.1 历史验收
+
+以下记录保留上一版环境的测试证据和局限，涉及当时的生产站点。新版覆盖范围以上表为准。用例详见[需求](PRD.md)、[设计](DESIGN.md)和[验收用例](ACCEPTANCE.md)。
+
+### 初始检查与修复
 
 | 原始问题 | 处理与复测 |
 | --- | --- |
@@ -18,7 +40,7 @@
 | 宿主启动会直接写全局技能目录，测试生成真实用户交接文件 | 内置技能改为显式安装，已有文件拒绝覆盖。自动化使用临时目录和真实临时 Git 仓库 |
 | 固定命令前缀不能独立 npm 安装，公网 TLS 原先握手失败 | 独立发布清单、跨平台运行时和构建流程，部署 TLS、Nginx 分流及 systemd 中继。两种操作系统均用 HTTPS 地址实装 |
 
-## 验收矩阵
+### 验收矩阵
 
 “部分”表示已经检查其中的实现或运行了子场景，仍有缺项。原验收标题写到 TC-16，实际只列到 TC-14。TC-15、TC-16 为本次补充项。
 
@@ -44,18 +66,3 @@
 Android 原生构建在独立临时目录完成 Expo prebuild。在线 Gradle 构建因 Kotlin 插件下载缓慢，在约 20 分钟后停止。离线重试缺少 Kotlin Gradle Plugin 2.2.21 等缓存，未生成 APK。未执行签名 iOS 构建。模拟器桥接测试使用系统页面，不代表安装并运行了手机 App。
 
 应用锁已接入系统认证，真实冷启动、切后台、锁屏与拒绝授权路径仍需设备测试。当前加密文件投递使用单帧，上限为 800 KiB。局域网方案使用可达的中继地址，尚未验证无中继的点对点直连。
-
-## 可复现的检查
-
-| 命令 | 结果 |
-| --- | --- |
-| `bun install --frozen-lockfile` 与 `bun run check` | TypeScript 零错误，本地 10 项测试通过，118 个断言，宿主及中继构建通过 |
-| `bun run test:browser` | 通过，使用真实 Chrome 和临时本地中继。可选 `AM_DOCS_SCREENSHOT` 指向绝对文件路径，保存[控制台截图](images/dashboard.png) |
-| `bun run test:public` | 通过，32 个断言，全链路接入 [生产中继](https://am.dwy520ryj.xin/health) |
-| `AM_TEST_SIM_ID=<已启动且静止的设备 ID> bun run test:simulator` | iOS Simulator 与 Android Emulator 通过，测试结束后已删除两台临时设备 |
-| 在 `apps/mobile` 运行 `bunx expo export --platform all` | Android 和 iOS 均生成 Hermes 包，这一步不产出签名 APK / IPA |
-| `bun run release:stage` | 打包 5 个文件，隔离 npm 全局前缀实装并启动，未依赖全局 Bun |
-| `sh scripts/smoke-install.sh https://am.dwy520ryj.xin/releases/agent-mobile-host-1.0.1.tgz` | 两端通过。macOS 使用 npm 12，Linux 使用 npm 11 |
-| `npm publish` 加 `--dry-run --access public` | 通过，未推送公共 registry |
-
-[公网压缩包](https://am.dwy520ryj.xin/releases/agent-mobile-host-1.0.1.tgz) 的 SHA-256 为 `2c0a743632ad401f2e3cde57039fa0db5b105aff15850d0d5da3a74664723068`。运行与回滚细节见 [发布说明](RELEASE.md)。

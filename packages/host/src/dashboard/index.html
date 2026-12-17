@@ -61,7 +61,7 @@
         </article>
       </div>
       <article class="history">
-        <div class="bar"><h2 data-icon="history">运行记录</h2><span class="muted small">本次启动 · 最近 25 条</span></div>
+        <div class="bar"><h2 data-icon="history">运行记录</h2><span class="muted small">最近 25 条</span></div>
         <div id="records"></div>
       </article>
     </section>
@@ -69,7 +69,7 @@
       <div class="columns">
         <article class="pad pairing">
           <h2 data-icon="scan">绑定新设备</h2>
-          <p>在手机上打开 Agent Mobile，扫描一次性二维码或粘贴配对链接。绑定将允许设备操作本机终端。</p>
+          <p>用 Agent Mobile 扫码连接这台电脑。</p>
           <div id="qrArea">
             <div data-icon="scan" id="placeholder"></div>
             <img hidden id="qr" alt="一次性手机配对二维码" width="260" height="260">
@@ -88,16 +88,15 @@
     </section>
     <section id="agents" hidden>
       <article>
-        <div class="bar"><h2 data-icon="layers">手机底部菜单</h2><span class="small muted">保存后同步到已连接设备</span></div>
+        <div class="bar"><h2 data-icon="layers">会话页 Agent</h2></div>
         <div id="agentList"></div>
       </article>
     </section>
-    <footer><span data-icon="lock">仅限本机访问</span><button id="endpoint" data-icon="link"></button></footer>
+    <footer><span>Agent Mobile</span><button id="endpoint" data-icon="link"></button></footer>
   </main>
   <article class="pad locked" id="locked" hidden>
     <h1 data-icon="lock">打开本机控制台</h1>
-    <p>在这台电脑的终端运行以下命令，浏览器会自动打开已授权的页面。</p><pre>am open</pre>
-    <p>如从源码启动，请在项目目录运行 <code>bun run open</code>。</p>
+    <p>在电脑终端运行</p><pre>am open</pre>
     <button class="outline" id="retry">重新连接</button>
   </article>
   <dialog id="editor">
@@ -107,7 +106,6 @@
       <label>脚本名称<input required maxlength="64" name="name" placeholder="例如，运行单元测试"></label>
       <label>工作目录<input required maxlength="2048" name="cwd" spellcheck="false" placeholder="~/projects/app"></label>
       <label>Shell 命令<textarea required rows="5" maxlength="8192" name="command" placeholder="npm test" spellcheck="false"></textarea></label>
-      <p>命令由本机 /bin/sh 执行。请勿在脚本中保存密钥。</p>
       <div class="row"><button type="button" class="danger" id="remove">删除脚本</button><button class="primary push">保存脚本</button></div>
     </form>
   </dialog>
@@ -115,7 +113,6 @@
     <form>
       <div class="row between"><h2>中继设置</h2><button type="button" class="icon" data-close data-icon="x" aria-label="关闭"></button></div>
       <label>中继域名或局域网地址<input required name="relayEndpoint" maxlength="256" spellcheck="false"></label>
-      <p>公网默认使用 WSS。切换中继将断开现有连接，手机需要使用相同地址重新绑定。</p>
       <div class="row between"><button type="button" id="reset">恢复默认</button><button class="primary">保存并重连</button></div>
     </form>
   </dialog>

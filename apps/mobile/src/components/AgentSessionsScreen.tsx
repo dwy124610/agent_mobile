@@ -1,7 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   ScrollView,
   StyleSheet,
   Switch,
@@ -18,8 +20,9 @@ import type {
   PipelineRunState,
   TerminalSessionSummary,
 } from '@agent-mobile/protocol';
-import { useAgentMobileStore } from '../store';
-import { DARK_UI } from '../theme';
+import { EMPTY_HISTORY_LIST, useAgentMobileStore } from '../store';
+import { RADIUS, SPACING, TYPOGRAPHY, useAppTheme, type UiColors } from '../theme';
+import { AppIcon } from './AppIcons';
 
 export function AgentSessionsScreen({
   agent,
@@ -28,14 +31,19 @@ export function AgentSessionsScreen({
   agent: AgentProfileConfig;
   onRequestHandoff: (session: TerminalSessionSummary) => void;
 }) {
+  const { ui } = useAppTheme();
+  const styles = useMemo(() => createStyles(ui), [ui]);
+
   const snapshot = useAgentMobileStore((s) => s.snapshot);
-  const history = useAgentMobileStore((s) => s.historyByAgent[agent.id] ?? []);
+  const rawHistory = useAgentMobileStore((s) => s.historyByAgent[agent.id]);
+  const history = rawHistory ?? EMPTY_HISTORY_LIST;
   const loadHistory = useAgentMobileStore((s) => s.loadHistoryForAgent);
   const openSessionWorkspace = useAgentMobileStore((s) => s.openSessionWorkspace);
   const setActiveTab = useAgentMobileStore((s) => s.setActiveTab);
   const callRpc = useAgentMobileStore((s) => s.callRpc);
 
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const launching = React.useRef(false);
   const [showPipelineModal, setShowPipelineModal] = useState(false);
   const [cwdInput, setCwdInput] = useState(snapshot?.recentDirs[0] ?? '~');
   const [dirListing, setDirListing] = useState<DirectoryListing | null>(null);
@@ -50,9 +58,12 @@ export function AgentSessionsScreen({
 
   useEffect(() => {
     loadHistory(agent.id);
-  }, [agent.id, snapshot?.revision]);
+  }, [agent.id, snapshot?.revision, loadHistory]);
 
-  const activeSessions = (snapshot?.sessions ?? []).filter((s) => s.agentId === agent.id);
+  const enabled = (snapshot?.agents ?? []).filter(a => a.enabledInTabBar).sort((a, b) => a.sortOrder - b.sortOrder);
+  const activeSessions = (snapshot?.sessions ?? [])
+    .filter(s => s.agentId === agent.id && s.status !== 'exited')
+    .sort((a, b) => Number(b.status === 'waiting_input') - Number(a.status === 'waiting_input'));
   const agentAccounts = (snapshot?.accounts ?? []).filter((a) => a.agentId === agent.id);
   const defaultAccount = agentAccounts.find((a) => a.isDefaultActive) ?? agentAccounts[0];
   const fiveHourWindow = defaultAccount?.quotaWindows[0];
@@ -67,7 +78,7 @@ export function AgentSessionsScreen({
       setDirListing(listing);
       setCwdInput(listing.currentPath);
     } catch {
-      // ignore
+      // ignore offline
     }
   };
 
@@ -83,6 +94,8 @@ export function AgentSessionsScreen({
   };
 
   const handleCreateSession = async () => {
+    if (launching.current) return;
+    launching.current = true;
     try {
       const res = await callRpc<{ session: TerminalSessionSummary }>('session.create', {
         agentId: agent.id,
@@ -98,11 +111,15 @@ export function AgentSessionsScreen({
       setWorktreeBranch('');
       openSessionWorkspace(res.session.sessionId);
     } catch (err) {
-      Alert.alert('启动失败', err instanceof Error ? err.message : '请检查宿主机 CLI 安装状态');
+      Alert.alert('启动失败', err instanceof Error ? err.message : '无法启动会话');
+    } finally {
+      launching.current = false;
     }
   };
 
   const handleResumeHistory = async (item: HistoricalSessionEntry) => {
+    if (launching.current) return;
+    launching.current = true;
     try {
       const res = await callRpc<{ session: TerminalSessionSummary }>('session.resume', {
         agentId: agent.id,
@@ -115,7 +132,9 @@ export function AgentSessionsScreen({
       });
       openSessionWorkspace(res.session.sessionId);
     } catch (err) {
-      Alert.alert('恢复会话失败', err instanceof Error ? err.message : '无法恢复该历史会话');
+      Alert.alert('恢复失败', err instanceof Error ? err.message : '无法恢复历史会话');
+    } finally {
+      launching.current = false;
     }
   };
 
@@ -129,8 +148,27 @@ export function AgentSessionsScreen({
     }
   };
 
+  const handleKillSession = (sessionId: string) => {
+    callRpc('session.kill', { sessionId, hibernateForResume: false }).catch((err) => {
+      Alert.alert('关闭失败', err instanceof Error ? err.message : '');
+    });
+  };
+
+  const handleAdvancePipeline = (runId: string) => {
+    callRpc<{ pipelineRun: PipelineRunState }>('pipeline.advance', { runId })
+      .then((r) => {
+        if (r.pipelineRun.activeSessionId) {
+          openSessionWorkspace(r.pipelineRun.activeSessionId);
+        }
+      })
+      .catch((err) => {
+        Alert.alert('交接失败', err instanceof Error ? err.message : '');
+      });
+  };
+
   const handleStartPipeline = async () => {
-    if (!pipelineGoal.trim()) return;
+    if (launching.current || !pipelineGoal.trim()) return;
+    launching.current = true;
     try {
       const res = await callRpc<{ pipelineRun: PipelineRunState }>('pipeline.start', {
         pipelineId: selectedPipelineId,
@@ -143,75 +181,130 @@ export function AgentSessionsScreen({
         openSessionWorkspace(res.pipelineRun.activeSessionId);
       }
     } catch (err) {
-      Alert.alert('编排启动失败', err instanceof Error ? err.message : '');
+      Alert.alert('启动失败', err instanceof Error ? err.message : '');
+    } finally {
+      launching.current = false;
     }
   };
 
+  const tabsRef = React.useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const activePipelines = (snapshot?.activePipelines ?? []).filter((p) => p.status !== 'completed');
+
   return (
     <View style={styles.root}>
-      {/* 顶部 Orca 式当前 Agent 活跃账号与 5h 配额速览横幅 */}
-      <View style={styles.accountBanner}>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.bannerTitle}>
-            {agent.displayName}{' '}
-            <Text style={{ color: agent.installedOnHost ? DARK_UI.success : DARK_UI.warning, fontSize: 12 }}>
-              {agent.installedOnHost ? '● 本机已就绪' : '○ 未检测到命令'}
-            </Text>
-          </Text>
-          <Text style={styles.bannerSub}>
-            {defaultAccount
-              ? `当前账号: ${defaultAccount.label}${fiveHourWindow ? ` · ${fiveHourWindow.label}已用 ${fiveHourWindow.usedPercent}%` : ''}`
-              : '使用本机默认 CLI 登录凭证'}
-          </Text>
+      <View style={styles.pageHeader}>
+        <View style={styles.headerTopRow}>
+          <View style={styles.titleWrap}>
+            <Text style={styles.pageTitle} numberOfLines={1}>会话</Text>
+          </View>
+          <View style={styles.rowCenter}>
+            <TouchableOpacity
+              style={styles.outlineBtn}
+              activeOpacity={0.78}
+              onPress={() => setShowPipelineModal(true)}
+            >
+              <AppIcon name="workflow" size={15} color={ui.textSecondary} />
+              <Text style={styles.outlineBtnText}>编排</Text>
+            </TouchableOpacity>
+            {activeSessions.length > 0 && <TouchableOpacity
+              style={[styles.newBtn, { backgroundColor: ui.primary }]}
+              activeOpacity={0.85}
+              onPress={openNewSessionSheet}
+            >
+              <AppIcon name="plus" size={15} color="#FFFFFF" />
+              <Text style={styles.newBtnText}>新建</Text>
+            </TouchableOpacity>}
+          </View>
         </View>
-        <TouchableOpacity style={styles.miniOutlineBtn} onPress={() => setActiveTab({ kind: 'quota' })}>
-          <Text style={styles.miniOutlineText}>切号/额度</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={styles.miniOutlineBtn} onPress={() => setShowPipelineModal(true)}>
-          <Text style={styles.miniOutlineText}>⚡ 编排</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={[styles.newBtn, { backgroundColor: agent.accentColor }]} onPress={openNewSessionSheet}>
-          <Text style={styles.newBtnText}>+ 新建</Text>
-        </TouchableOpacity>
+
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} ref={tabsRef}
+          contentContainerStyle={styles.agentTabs} style={{ flexGrow: 0 }}>
+          {enabled.map(item => {
+            const selected = item.id === agent.id;
+            const running = snapshot?.sessions.filter(s => s.agentId === item.id && s.status !== 'exited') ?? [];
+            const waiting = running.filter(s => s.status === 'waiting_input').length;
+            return (
+              <TouchableOpacity key={item.id} accessibilityRole="tab" accessibilityState={{ selected }}
+                accessibilityLabel={item.displayName} onLayout={e => {
+                  if (selected) tabsRef.current?.scrollTo({ x: Math.max(0, e.nativeEvent.layout.x - 100), animated: false });
+                }}
+                onPress={() => setActiveTab({ kind: 'agent', agentId: item.id })}
+                style={[styles.agentTab, selected && { borderBottomColor: ui.accentText }]}>
+                <Text numberOfLines={1} style={[TYPOGRAPHY.bodyMedium, { color: selected ? ui.accentText : ui.textMuted }]}>
+                  {item.shortLabel}
+                </Text>
+                {waiting > 0 ? <Text style={styles.pending}>{waiting}</Text> :
+                  running.length > 0 ? <View style={styles.readyDot} /> : null}
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
       </View>
 
-      <ScrollView style={styles.scroll} contentContainerStyle={{ paddingBottom: 28 }}>
-        {/* 正在运行的跨 Agent 链路编排流水线卡片 */}
-        {(snapshot?.activePipelines ?? [])
-          .filter((p) => p.status !== 'completed')
-          .map((pipe) => (
-            <View key={pipe.runId} style={styles.pipelineCard}>
-              <View style={styles.rowBetween}>
-                <Text style={styles.pipeTitle}>
-                  ⚡ 编排中 ({pipe.currentStepIndex + 1}/{pipe.totalSteps}) · {pipe.pipelineName}
-                </Text>
-                <TouchableOpacity
-                  style={styles.approveChip}
-                  onPress={() =>
-                    callRpc<{ pipelineRun: PipelineRunState }>('pipeline.advance', { runId: pipe.runId }).then(
-                      (r) => r.pipelineRun.activeSessionId && openSessionWorkspace(r.pipelineRun.activeSessionId),
-                    )
-                  }
-                >
-                  <Text style={styles.approveChipText}>交接下一棒 →</Text>
-                </TouchableOpacity>
-              </View>
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+      >
+        {defaultAccount && <TouchableOpacity style={styles.accountStrip} onPress={() => setActiveTab({ kind: 'quota' })}>
+          <Text numberOfLines={1} style={styles.accountStripText}>{defaultAccount.label}</Text>
+          {!!fiveHourWindow && <Text style={styles.accountLink}>{fiveHourWindow.label} 剩余 {Math.max(0, 100 - fiveHourWindow.usedPercent).toFixed(0)}%</Text>}
+          <AppIcon name="chevronRight" size={16} color={ui.textMuted} />
+        </TouchableOpacity>}
+        {activePipelines.map((pipe) => (
+          <View key={pipe.runId} style={styles.pipelineCard}>
+            <View style={styles.rowBetween}>
+              <Text style={styles.pipeTitle} numberOfLines={1}>
+                {pipe.pipelineName} ({pipe.currentStepIndex + 1}/{pipe.totalSteps})
+              </Text>
+              <TouchableOpacity
+                style={styles.approveChip}
+                activeOpacity={0.82}
+                onPress={() => handleAdvancePipeline(pipe.runId)}
+              >
+                <Text style={styles.approveChipText}>下一棒</Text>
+              </TouchableOpacity>
             </View>
-          ))}
+          </View>
+        ))}
 
-        {/* 分区 1：该 Agent 活跃中的会话列表 */}
-        <Text style={styles.sectionHeader}>活跃中的会话 ({activeSessions.length})</Text>
+        <View style={styles.sectionHeaderRow}>
+          <Text style={styles.sectionHeader}>活跃会话</Text>
+          <Text style={styles.sectionCount}>{activeSessions.length}</Text>
+        </View>
+
         {activeSessions.length === 0 ? (
           <View style={styles.emptyCard}>
-            <Text style={styles.emptyTitle}>当前暂无活跃的 {agent.shortLabel} 会话</Text>
-            <Text style={styles.emptySub}>
-              点击右上角「+ 新建」在 Mac 上拉起 {agent.command} TUI，或从下方历史记录一键恢复。
-            </Text>
+            <AppIcon name="sessions" size={32} color={ui.textMuted} />
+            <TouchableOpacity
+              style={[styles.emptyActionBtn, { backgroundColor: ui.primary }]}
+              activeOpacity={0.85}
+              onPress={openNewSessionSheet}
+            >
+              <AppIcon name="plus" size={15} color="#FFFFFF" />
+              <Text style={styles.newBtnText}>新建 {agent.shortLabel} 会话</Text>
+            </TouchableOpacity>
           </View>
         ) : (
           activeSessions.map((sess) => {
             const isWaiting = sess.status === 'waiting_input';
             const isWorking = sess.status === 'working';
+            const dotColor = isWaiting
+              ? ui.warning
+              : isWorking
+                ? ui.success
+                : sess.status === 'idle'
+                  ? ui.primary
+                  : ui.textMuted;
+            const statusLabel = isWaiting
+              ? '待确认'
+              : isWorking
+                ? '运行中'
+                : sess.status === 'idle'
+                  ? '就绪'
+                  : '已退出';
+            const shortCwd = (sess.cwd || '~').split('/').filter(Boolean).slice(-2).join('/') || '~';
+
             return (
               <TouchableOpacity
                 key={sess.sessionId}
@@ -220,67 +313,71 @@ export function AgentSessionsScreen({
                 onPress={() => openSessionWorkspace(sess.sessionId)}
               >
                 <View style={styles.rowBetween}>
-                  <View style={styles.rowCenter}>
-                    <View
-                      style={[
-                        styles.statusDot,
-                        {
-                          backgroundColor: isWaiting
-                            ? DARK_UI.warning
-                            : isWorking
-                              ? DARK_UI.success
-                              : sess.status === 'idle'
-                                ? DARK_UI.primary
-                                : DARK_UI.textMuted,
-                        },
-                      ]}
-                    />
+                  <View style={[styles.rowCenter, { flex: 1 }]}>
+                    <View style={[styles.statusDot, { backgroundColor: dotColor }]} />
                     <Text style={styles.sessionTitle} numberOfLines={1}>
                       {sess.title}
                     </Text>
                   </View>
                   <Text style={styles.metaBadge}>
-                    {isWaiting ? '待你审批' : isWorking ? '运行中' : sess.status === 'idle' ? '空闲就绪' : '已退出'} ·{' '}
-                    {sess.memoryRssMb}MB
+                    {statusLabel}
                   </Text>
                 </View>
 
                 <View style={styles.tagsRow}>
-                  <Text style={styles.tagChip}>📁 {sess.cwd.split('/').slice(-2).join('/')}</Text>
+                  <View style={styles.tagChip}>
+                    <AppIcon name="folder" size={12} color={ui.textMuted} />
+                    <Text numberOfLines={1} style={styles.tagChipText}>{shortCwd}</Text>
+                  </View>
                   {sess.gitBranch ? (
-                    <Text style={styles.tagChip}>
-                      🌿 {sess.gitBranch}
-                      {sess.isWorktree ? ' (Worktree)' : ''}
-                    </Text>
+                    <View style={styles.tagChip}>
+                      <AppIcon name="branch" size={12} color={ui.textMuted} />
+                      <Text numberOfLines={1} style={styles.tagChipText}>
+                        {sess.gitBranch}
+                        {sess.isWorktree ? ' · WT' : ''}
+                      </Text>
+                    </View>
                   ) : null}
                   {sess.pinnedAccountLabel ? (
-                    <Text style={[styles.tagChip, { color: '#93C5FD' }]}>🪪 {sess.pinnedAccountLabel}</Text>
+                    <View style={[styles.tagChip, { backgroundColor: ui.primarySoft }]}>
+                      <Text style={[styles.tagChipText, { color: ui.accentText }]}>
+                        {sess.pinnedAccountLabel}
+                      </Text>
+                    </View>
                   ) : null}
                 </View>
 
                 <Text style={styles.previewMono} numberOfLines={2}>
-                  {sess.pendingApproval ? `⚠️ ${sess.pendingApproval.summary}` : sess.lastLinePreview}
+                  {sess.pendingApproval ? sess.pendingApproval.summary : sess.lastLinePreview || '…'}
                 </Text>
 
                 <View style={styles.cardFooter}>
                   {isWaiting && sess.pendingApproval ? (
-                    <TouchableOpacity style={styles.approveChip} onPress={() => handleQuickApprove(sess)}>
-                      <Text style={styles.approveChipText}>✓ 一键允许执行</Text>
+                    <TouchableOpacity
+                      style={styles.approveChip}
+                      activeOpacity={0.82}
+                      onPress={() => handleQuickApprove(sess)}
+                    >
+                      <Text style={styles.approveChipText}>允许执行</Text>
                     </TouchableOpacity>
                   ) : (
                     <View />
                   )}
                   <View style={styles.rowCenter}>
-                    <TouchableOpacity style={styles.cardActionBtn} onPress={() => onRequestHandoff(sess)}>
-                      <Text style={styles.cardActionText}>⇄ 转移</Text>
+                    <TouchableOpacity
+                      style={styles.cardActionBtn}
+                      activeOpacity={0.78}
+                      onPress={() => onRequestHandoff(sess)}
+                    >
+                      <AppIcon name="transfer" size={13} color={ui.textSecondary} />
+                      <Text style={styles.cardActionText}>转移</Text>
                     </TouchableOpacity>
                     <TouchableOpacity
                       style={styles.cardActionBtn}
-                      onPress={() =>
-                        callRpc('session.kill', { sessionId: sess.sessionId, hibernateForResume: false })
-                      }
+                      activeOpacity={0.78}
+                      onPress={() => handleKillSession(sess.sessionId)}
                     >
-                      <Text style={[styles.cardActionText, { color: DARK_UI.danger }]}>关闭</Text>
+                      <Text style={[styles.cardActionText, { color: ui.danger }]}>关闭</Text>
                     </TouchableOpacity>
                   </View>
                 </View>
@@ -289,21 +386,21 @@ export function AgentSessionsScreen({
           })
         )}
 
-        {/* 分区 2：本机可一键 --resume 的近期历史会话 */}
-        {agent.supportsResumeHistory && (
+        {agent.supportsResumeHistory && history.length > 0 && (
           <>
-            <Text style={[styles.sectionHeader, { marginTop: 18 }]}>
-              本机近期历史会话 · 点击一键 Resume ({history.length})
-            </Text>
-            {history.length === 0 ? (
-              <Text style={{ color: DARK_UI.textMuted, fontSize: 13, paddingHorizontal: 4 }}>
-                未扫描到本机历史记录
-              </Text>
-            ) : (
-              history.map((h) => (
+            <View style={[styles.sectionHeaderRow, { marginTop: SPACING.xl }]}>
+              <Text style={styles.sectionHeader}>历史会话</Text>
+              <Text style={styles.sectionCount}>{history.length}</Text>
+            </View>
+            <View style={styles.groupedCard}>
+              {history.map((h, idx) => (
                 <TouchableOpacity
                   key={h.resumeId}
-                  style={styles.historyRow}
+                  style={[
+                    styles.historyRow,
+                    idx < history.length - 1 && styles.historyRowDivider,
+                  ]}
+                  activeOpacity={0.75}
                   onPress={() => handleResumeHistory(h)}
                 >
                   <View style={{ flex: 1 }}>
@@ -311,340 +408,523 @@ export function AgentSessionsScreen({
                       {h.title}
                     </Text>
                     <Text style={styles.historySub} numberOfLines={1}>
-                      {h.cwd} · {h.updatedAt.slice(0, 16).replace('T', ' ')}
+                      {h.cwd} · {(h.updatedAt || '').slice(0, 16).replace('T', ' ')}
                     </Text>
                   </View>
-                  <Text style={styles.resumeLink}>恢复 →</Text>
+                  <Text style={styles.resumeLink}>恢复</Text>
                 </TouchableOpacity>
-              ))
-            )}
+              ))}
+            </View>
           </>
         )}
       </ScrollView>
 
-      {/* 新建当前 Agent 会话抽屉（支持选目录、绑账号、自动创建 Git Worktree） */}
-      <Modal visible={showCreateModal} transparent animationType="slide">
-        <View style={styles.modalBackdrop}>
+      {/* 新建会话抽屉 */}
+      <Modal
+        visible={showCreateModal}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setShowCreateModal(false)}
+      >
+        <KeyboardAvoidingView
+          style={styles.modalBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
           <View style={styles.modalSheet}>
-            <Text style={styles.modalTitle}>新建 {agent.displayName} 会话</Text>
-
-            <Text style={styles.fieldLabel}>工作目录（Mac 路径）</Text>
-            <View style={styles.rowCenter}>
-              <TextInput
-                style={[styles.modalInput, { flex: 1 }]}
-                value={cwdInput}
-                onChangeText={setCwdInput}
-                onBlur={() => browseToDir(cwdInput)}
-                autoCapitalize="none"
-              />
-              {dirListing?.parentPath && (
-                <TouchableOpacity
-                  style={styles.miniOutlineBtn}
-                  onPress={() => browseToDir(dirListing.parentPath!)}
-                >
-                  <Text style={styles.miniOutlineText}>↑ 上级</Text>
-                </TouchableOpacity>
-              )}
+            <View style={styles.grabber} />
+            <View style={styles.rowBetween}>
+              <Text style={styles.modalTitle}>新建 {agent.displayName} 会话</Text>
+              <TouchableOpacity style={styles.modalCloseBtn} onPress={() => setShowCreateModal(false)}>
+                <AppIcon name="close" size={18} color={ui.textMuted} />
+              </TouchableOpacity>
             </View>
 
-            {dirListing && dirListing.subdirs.length > 0 && (
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ maxHeight: 38 }}>
-                <View style={styles.rowCenter}>
-                  {dirListing.subdirs.slice(0, 16).map((d) => (
-                    <TouchableOpacity
-                      key={d.path}
-                      style={styles.dirChip}
-                      onPress={() => browseToDir(d.path)}
-                    >
-                      <Text style={styles.dirChipText}>
-                        {d.isGitRepo ? '🌿 ' : '📁 '}
-                        {d.name}
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-              </ScrollView>
-            )}
+            <ScrollView style={{ maxHeight: 460 }} showsVerticalScrollIndicator={false}>
+              <Text style={styles.fieldLabel}>工作目录</Text>
+              <View style={styles.rowCenter}>
+                <TextInput
+                  style={[styles.modalInput, { flex: 1 }]}
+                  value={cwdInput}
+                  onChangeText={setCwdInput}
+                  onBlur={() => browseToDir(cwdInput)}
+                  autoCapitalize="none"
+                />
+                {dirListing?.parentPath && (
+                  <TouchableOpacity
+                    style={styles.outlineBtn}
+                    onPress={() => browseToDir(dirListing.parentPath!)}
+                  >
+                    <Text style={styles.outlineBtnText}>上级</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
 
-            {agentAccounts.length > 0 && (
-              <>
-                <Text style={styles.fieldLabel}>绑定运行账号槽位（Orca 式隔离绑号）</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              {dirListing && dirListing.subdirs.length > 0 && (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  style={{ marginTop: SPACING.sm }}
+                >
                   <View style={styles.rowCenter}>
-                    {agentAccounts.map((acc: AgentAccountSlot) => (
+                    {dirListing.subdirs.slice(0, 16).map((d) => (
                       <TouchableOpacity
-                        key={acc.slotId}
-                        style={[
-                          styles.dirChip,
-                          selectedSlotId === acc.slotId && {
-                            borderColor: DARK_UI.primary,
-                            backgroundColor: 'rgba(59,130,246,0.2)',
-                          },
-                        ]}
-                        onPress={() => setSelectedSlotId(acc.slotId)}
+                        key={d.path}
+                        style={styles.dirChip}
+                        onPress={() => browseToDir(d.path)}
                       >
-                        <Text style={styles.dirChipText}>
-                          {acc.label} ({acc.quotaWindows[0] ? acc.quotaWindows[0].usedPercent + '%' : '暂无数据'})
-                        </Text>
+                        <AppIcon
+                          name={d.isGitRepo ? 'branch' : 'folder'}
+                          size={12}
+                          color={ui.textMuted}
+                        />
+                        <Text style={styles.dirChipText}>{d.name}</Text>
                       </TouchableOpacity>
                     ))}
                   </View>
                 </ScrollView>
-              </>
-            )}
+              )}
 
-            <View style={[styles.rowBetween, { marginTop: 6 }]}>
-              <Text style={styles.fieldLabel}>在独立 Git Worktree 分支中隔离运行</Text>
-              <Switch value={useWorktree} onValueChange={setUseWorktree} />
-            </View>
-            {useWorktree && (
+              {agentAccounts.length > 0 && (
+                <>
+                  <Text style={styles.fieldLabel}>绑定账号</Text>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                    <View style={styles.rowCenter}>
+                      {agentAccounts.map((acc: AgentAccountSlot) => {
+                        const active = selectedSlotId === acc.slotId;
+                        return (
+                          <TouchableOpacity
+                            key={acc.slotId}
+                            style={[
+                              styles.dirChip,
+                              active && { borderColor: ui.primary, backgroundColor: ui.primarySoft },
+                            ]}
+                            onPress={() => setSelectedSlotId(acc.slotId)}
+                          >
+                            <Text
+                              style={[
+                                styles.dirChipText,
+                                active && { color: ui.accentText, fontWeight: '700' },
+                              ]}
+                            >
+                              {acc.label}
+                              {acc.quotaWindows[0] ? ` · ${acc.quotaWindows[0].usedPercent}%` : ''}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </ScrollView>
+                </>
+              )}
+
+              <View style={[styles.rowBetween, { marginTop: SPACING.md }]}>
+                <Text style={styles.switchLabel}>使用独立 Git Worktree</Text>
+                <Switch value={useWorktree} onValueChange={setUseWorktree} />
+              </View>
+              {useWorktree && (
+                <TextInput
+                  style={[styles.modalInput, { marginTop: SPACING.sm }]}
+                  value={worktreeBranch}
+                  onChangeText={setWorktreeBranch}
+                  placeholder="新分支名，如 feat/mobile-fix"
+                  placeholderTextColor={ui.textMuted}
+                  autoCapitalize="none"
+                />
+              )}
+
+              <Text style={styles.fieldLabel}>初始指令（可选）</Text>
               <TextInput
-                style={styles.modalInput}
-                value={worktreeBranch}
-                onChangeText={setWorktreeBranch}
-                placeholder="输入新分支名，如 feat/mobile-fix"
-                placeholderTextColor={DARK_UI.textMuted}
-                autoCapitalize="none"
+                style={[styles.modalInput, { minHeight: 72, textAlignVertical: 'top' }]}
+                value={initialPrompt}
+                onChangeText={setInitialPrompt}
+                placeholder="启动后自动发送的任务内容"
+                placeholderTextColor={ui.textMuted}
+                multiline
               />
-            )}
+            </ScrollView>
 
-            <Text style={styles.fieldLabel}>首条启动指令（可选）</Text>
-            <TextInput
-              style={[styles.modalInput, { minHeight: 56 }]}
-              value={initialPrompt}
-              onChangeText={setInitialPrompt}
-              placeholder="会话拉起后自动发送的开场任务..."
-              placeholderTextColor={DARK_UI.textMuted}
-              multiline
-            />
-
-            <View style={[styles.rowBetween, { marginTop: 14 }]}>
-              <TouchableOpacity style={styles.cancelBtn} onPress={() => setShowCreateModal(false)}>
-                <Text style={{ color: DARK_UI.textMuted, fontWeight: '600' }}>取消</Text>
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                style={styles.cancelBtn}
+                onPress={() => setShowCreateModal(false)}
+              >
+                <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.textSecondary }]}>取消</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                style={[styles.confirmBtn, { backgroundColor: agent.accentColor }]}
+                style={[styles.confirmBtn, { backgroundColor: ui.primary }]}
                 onPress={handleCreateSession}
               >
-                <Text style={{ color: '#fff', fontWeight: '700' }}>立即启动 TUI</Text>
+                <Text style={[TYPOGRAPHY.bodyMedium, { color: '#FFFFFF' }]}>启动会话</Text>
               </TouchableOpacity>
             </View>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
-      {/* 多 Agent 链路编排启动抽屉（参考 OpenCode / OpenClaw） */}
-      <Modal visible={showPipelineModal} transparent animationType="slide">
-        <View style={styles.modalBackdrop}>
+      {/* 多 Agent 编排抽屉 */}
+      <Modal
+        visible={showPipelineModal}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setShowPipelineModal(false)}
+      >
+        <KeyboardAvoidingView
+          style={styles.modalBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
           <View style={styles.modalSheet}>
-            <Text style={styles.modalTitle}>⚡ 启动多 Agent 接力编排</Text>
-            {(snapshot?.pipelines ?? []).map((tpl) => (
+            <View style={styles.grabber} />
+            <View style={styles.rowBetween}>
+              <Text style={styles.modalTitle}>多 Agent 编排</Text>
               <TouchableOpacity
-                key={tpl.pipelineId}
-                style={[
-                  styles.sessionCard,
-                  selectedPipelineId === tpl.pipelineId && { borderColor: DARK_UI.primary },
-                ]}
-                onPress={() => setSelectedPipelineId(tpl.pipelineId)}
+                style={styles.modalCloseBtn}
+                onPress={() => setShowPipelineModal(false)}
               >
-                <Text style={styles.sessionTitle}>{tpl.name}</Text>
-                <Text style={{ color: DARK_UI.textMuted, fontSize: 12, marginTop: 4 }}>
-                  {tpl.description}
-                </Text>
+                <AppIcon name="close" size={18} color={ui.textMuted} />
               </TouchableOpacity>
-            ))}
-            <Text style={styles.fieldLabel}>目标项目目录</Text>
-            <TextInput
-              style={styles.modalInput}
-              value={cwdInput}
-              onChangeText={setCwdInput}
-              autoCapitalize="none"
-            />
-            <Text style={styles.fieldLabel}>总任务目标</Text>
-            <TextInput
-              style={[styles.modalInput, { minHeight: 68 }]}
-              value={pipelineGoal}
-              onChangeText={setPipelineGoal}
-              placeholder="输入需要多 Agent 接力完成的开发与审查需求..."
-              placeholderTextColor={DARK_UI.textMuted}
-              multiline
-            />
-            <View style={[styles.rowBetween, { marginTop: 14 }]}>
-              <TouchableOpacity style={styles.cancelBtn} onPress={() => setShowPipelineModal(false)}>
-                <Text style={{ color: DARK_UI.textMuted, fontWeight: '600' }}>取消</Text>
+            </View>
+
+            <ScrollView style={{ maxHeight: 460 }} showsVerticalScrollIndicator={false}>
+              {(snapshot?.pipelines ?? []).map((tpl) => {
+                const selected = selectedPipelineId === tpl.pipelineId;
+                return (
+                  <TouchableOpacity
+                    key={tpl.pipelineId}
+                    style={[
+                      styles.pipelineOption,
+                      selected && { borderColor: ui.primary, backgroundColor: ui.primarySoft },
+                    ]}
+                    onPress={() => setSelectedPipelineId(tpl.pipelineId)}
+                  >
+                    <Text style={styles.sessionTitle}>{tpl.name}</Text>
+                    <Text style={[TYPOGRAPHY.caption, { color: ui.textMuted, marginTop: 4 }]}>
+                      {tpl.description}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+
+              <Text style={styles.fieldLabel}>工作目录</Text>
+              <TextInput
+                style={styles.modalInput}
+                value={cwdInput}
+                onChangeText={setCwdInput}
+                autoCapitalize="none"
+              />
+              <Text style={styles.fieldLabel}>任务目标</Text>
+              <TextInput
+                style={[styles.modalInput, { minHeight: 76, textAlignVertical: 'top' }]}
+                value={pipelineGoal}
+                onChangeText={setPipelineGoal}
+                placeholder="描述需要接力完成的开发与审查任务"
+                placeholderTextColor={ui.textMuted}
+                multiline
+              />
+            </ScrollView>
+
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                style={styles.cancelBtn}
+                onPress={() => setShowPipelineModal(false)}
+              >
+                <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.textSecondary }]}>取消</Text>
               </TouchableOpacity>
               <TouchableOpacity style={styles.confirmBtn} onPress={handleStartPipeline}>
-                <Text style={{ color: '#fff', fontWeight: '700' }}>启动第 1 棒</Text>
+                <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.onPrimary }]}>启动编排</Text>
               </TouchableOpacity>
             </View>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );
 }
 
-const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: DARK_UI.bg },
-  accountBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    backgroundColor: DARK_UI.surface,
-    borderBottomWidth: 1,
-    borderBottomColor: DARK_UI.border,
-  },
-  bannerTitle: { color: DARK_UI.text, fontSize: 16, fontWeight: '800' },
-  bannerSub: { color: DARK_UI.textMuted, fontSize: 12, marginTop: 2 },
-  miniOutlineBtn: {
-    borderWidth: 1,
-    borderColor: DARK_UI.border,
-    backgroundColor: DARK_UI.surfaceElevated,
-    paddingHorizontal: 9,
-    paddingVertical: 6,
-    borderRadius: 8,
-  },
-  miniOutlineText: { color: DARK_UI.text, fontSize: 12, fontWeight: '600' },
-  newBtn: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 9 },
-  newBtnText: { color: '#fff', fontSize: 13, fontWeight: '700' },
-  scroll: { flex: 1, paddingHorizontal: 14, paddingTop: 12 },
-  sectionHeader: {
-    color: DARK_UI.textMuted,
-    fontSize: 12,
-    fontWeight: '700',
-    marginBottom: 8,
-    letterSpacing: 0.4,
-  },
-  pipelineCard: {
-    backgroundColor: 'rgba(59,130,246,0.14)',
-    borderColor: DARK_UI.primary,
-    borderWidth: 1,
-    borderRadius: 12,
-    padding: 12,
-    marginBottom: 12,
-  },
-  pipeTitle: { color: '#93C5FD', fontSize: 13, fontWeight: '700', flex: 1 },
-  emptyCard: {
-    backgroundColor: DARK_UI.surface,
-    borderColor: DARK_UI.border,
-    borderWidth: 1,
-    borderRadius: 14,
-    padding: 20,
-    alignItems: 'center',
-  },
-  emptyTitle: { color: DARK_UI.text, fontSize: 15, fontWeight: '700' },
-  emptySub: { color: DARK_UI.textMuted, fontSize: 13, textAlign: 'center', marginTop: 6, lineHeight: 19 },
-  sessionCard: {
-    backgroundColor: DARK_UI.surface,
-    borderColor: DARK_UI.border,
-    borderWidth: 1,
-    borderRadius: 14,
-    padding: 13,
-    marginBottom: 10,
-  },
-  sessionCardWaiting: {
-    borderColor: DARK_UI.warning,
-    backgroundColor: 'rgba(245,158,11,0.08)',
-  },
-  rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  rowCenter: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  statusDot: { width: 9, height: 9, borderRadius: 5 },
-  sessionTitle: { color: DARK_UI.text, fontSize: 15, fontWeight: '700', maxWidth: 210 },
-  metaBadge: { color: DARK_UI.textMuted, fontSize: 12 },
-  tagsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 },
-  tagChip: {
-    backgroundColor: DARK_UI.bg,
-    color: DARK_UI.textMuted,
-    fontSize: 11,
-    paddingHorizontal: 7,
-    paddingVertical: 3,
-    borderRadius: 6,
-  },
-  previewMono: {
-    marginTop: 8,
-    color: '#CBD5E1',
-    fontSize: 12,
-    fontFamily: 'Menlo',
-    backgroundColor: DARK_UI.bg,
-    padding: 8,
-    borderRadius: 8,
-  },
-  cardFooter: {
-    marginTop: 10,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  approveChip: {
-    backgroundColor: DARK_UI.warning,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 8,
-  },
-  approveChipText: { color: '#090D16', fontSize: 12, fontWeight: '800' },
-  cardActionBtn: {
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 7,
-    backgroundColor: DARK_UI.surfaceElevated,
-  },
-  cardActionText: { color: DARK_UI.text, fontSize: 12, fontWeight: '600' },
-  historyRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: DARK_UI.surface,
-    borderColor: DARK_UI.border,
-    borderWidth: 1,
-    borderRadius: 11,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    marginBottom: 7,
-  },
-  historyTitle: { color: DARK_UI.text, fontSize: 14, fontWeight: '600' },
-  historySub: { color: DARK_UI.textMuted, fontSize: 11, marginTop: 2 },
-  resumeLink: { color: DARK_UI.primary, fontSize: 13, fontWeight: '700', marginLeft: 10 },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.66)',
-    justifyContent: 'flex-end',
-  },
-  modalSheet: {
-    backgroundColor: DARK_UI.surface,
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    padding: 18,
-    gap: 8,
-    borderTopWidth: 1,
-    borderColor: DARK_UI.border,
-  },
-  modalTitle: { color: DARK_UI.text, fontSize: 18, fontWeight: '800', marginBottom: 4 },
-  fieldLabel: { color: DARK_UI.textMuted, fontSize: 12, fontWeight: '600', marginTop: 4 },
-  modalInput: {
-    backgroundColor: DARK_UI.bg,
-    borderColor: DARK_UI.border,
-    borderWidth: 1,
-    borderRadius: 10,
-    paddingHorizontal: 11,
-    paddingVertical: 9,
-    color: DARK_UI.text,
-    fontSize: 13,
-  },
-  dirChip: {
-    backgroundColor: DARK_UI.bg,
-    borderColor: DARK_UI.border,
-    borderWidth: 1,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
-  },
-  dirChipText: { color: DARK_UI.text, fontSize: 12 },
-  cancelBtn: { paddingVertical: 11, paddingHorizontal: 18 },
-  confirmBtn: {
-    backgroundColor: DARK_UI.primary,
-    paddingVertical: 11,
-    paddingHorizontal: 22,
-    borderRadius: 11,
-  },
-});
+const createStyles = (ui: UiColors) =>
+  StyleSheet.create({
+    root: { flex: 1, backgroundColor: ui.bg },
+    pageHeader: {
+      backgroundColor: ui.bg,
+      borderBottomWidth: 1,
+      borderBottomColor: ui.border,
+      paddingHorizontal: SPACING.lg,
+      paddingTop: SPACING.md,
+      paddingBottom: 0,
+      gap: 6,
+    },
+    headerTopRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: SPACING.sm,
+    },
+    titleWrap: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: SPACING.sm,
+    },
+    pageTitle: { ...TYPOGRAPHY.pageTitle, color: ui.text, flexShrink: 1 },
+    agentTabs: { gap: 22, alignItems: 'center' },
+    agentTab: { flexDirection: 'row', minHeight: 46, alignItems: 'center', gap: 6, borderBottomWidth: 2, borderBottomColor: 'transparent' },
+    pending: { ...TYPOGRAPHY.caption, fontWeight: '700', color: ui.onWarning, backgroundColor: ui.warning, paddingHorizontal: 5, borderRadius: 9, overflow: 'hidden' },
+    readyDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: ui.success },
+    accountStrip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      backgroundColor: ui.bg,
+      borderColor: ui.border,
+      borderWidth: 1,
+      borderRadius: RADIUS.md,
+      paddingHorizontal: SPACING.md,
+      minHeight: 44, marginBottom: 16, gap: 6,
+    },
+    accountStripText: { ...TYPOGRAPHY.caption, color: ui.textSecondary, flex: 1, marginRight: 8 },
+    accountLink: { fontSize: 13, fontWeight: '700', color: ui.accentText },
+    outlineBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
+      borderWidth: 1,
+      borderColor: ui.border,
+      backgroundColor: ui.surfaceElevated,
+      paddingHorizontal: 11,
+      minHeight: 44,
+      borderRadius: RADIUS.sm,
+    },
+    outlineBtnText: { color: ui.text, fontSize: 13, fontWeight: '600' },
+    newBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
+      paddingHorizontal: 13,
+      minHeight: 44,
+      borderRadius: RADIUS.sm,
+    },
+    newBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
+    scroll: { flex: 1 },
+    scrollContent: { padding: SPACING.lg, paddingBottom: 32 },
+    sectionHeaderRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      marginBottom: SPACING.sm,
+    },
+    sectionHeader: { ...TYPOGRAPHY.sectionTitle, color: ui.text },
+    sectionCount: {
+      ...TYPOGRAPHY.caption,
+      color: ui.textMuted,
+      backgroundColor: ui.surfaceElevated,
+      paddingHorizontal: 8,
+      paddingVertical: 2,
+      borderRadius: RADIUS.pill,
+      overflow: 'hidden',
+    },
+    pipelineCard: {
+      backgroundColor: ui.primarySoft,
+      borderColor: ui.primary,
+      borderWidth: 1,
+      borderRadius: RADIUS.md,
+      padding: SPACING.md,
+      marginBottom: SPACING.lg,
+    },
+    pipeTitle: { color: ui.accentText, fontSize: 14, fontWeight: '700', flex: 1 },
+    emptyCard: {
+      backgroundColor: ui.surface,
+      borderColor: ui.border,
+      borderWidth: 1,
+      borderRadius: RADIUS.lg,
+      paddingVertical: SPACING.xxl,
+      paddingHorizontal: SPACING.lg,
+      alignItems: 'center',
+      gap: SPACING.md,
+    },
+    emptyActionBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      paddingHorizontal: 16,
+      minHeight: 46,
+      borderRadius: RADIUS.md,
+    },
+    sessionCard: {
+      backgroundColor: ui.surface,
+      borderColor: ui.border,
+      borderWidth: 1,
+      borderRadius: RADIUS.lg,
+      padding: SPACING.lg,
+      marginBottom: SPACING.md,
+    },
+    sessionCardWaiting: {
+      borderColor: ui.warning,
+      backgroundColor: ui.warningSoft,
+    },
+    rowBetween: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: SPACING.sm,
+    },
+    rowCenter: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+    statusDot: { width: 9, height: 9, borderRadius: 4.5 },
+    sessionTitle: { ...TYPOGRAPHY.cardTitle, color: ui.text, flexShrink: 1 },
+    metaBadge: { ...TYPOGRAPHY.caption, color: ui.textMuted },
+    tagsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: SPACING.sm },
+    tagChip: {
+      maxWidth: '100%',
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      backgroundColor: ui.surfaceElevated,
+      paddingHorizontal: 8,
+      paddingVertical: 4,
+      borderRadius: 6,
+    },
+    tagChipText: { flexShrink: 1, color: ui.textSecondary, fontSize: 13, fontWeight: '500' },
+    previewMono: {
+      ...TYPOGRAPHY.mono,
+      marginTop: SPACING.md,
+      color: ui.codeText,
+      backgroundColor: ui.codeBg,
+      paddingHorizontal: 10,
+      paddingVertical: 8,
+      borderRadius: RADIUS.sm,
+      overflow: 'hidden',
+    },
+    cardFooter: {
+      marginTop: SPACING.md,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+    },
+    approveChip: {
+      backgroundColor: ui.warning,
+      paddingHorizontal: 12,
+      minHeight: 44,
+      borderRadius: RADIUS.sm,
+      justifyContent: 'center',
+    },
+    approveChipText: { color: ui.onWarning, fontSize: 13, fontWeight: '800' },
+    cardActionBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      paddingHorizontal: 10,
+      minHeight: 44,
+      borderRadius: RADIUS.sm,
+      backgroundColor: ui.surfaceElevated,
+    },
+    cardActionText: { color: ui.textSecondary, fontSize: 13, fontWeight: '600' },
+    groupedCard: {
+      backgroundColor: ui.surface,
+      borderColor: ui.border,
+      borderWidth: 1,
+      borderRadius: RADIUS.lg,
+      overflow: 'hidden',
+    },
+    historyRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingHorizontal: SPACING.lg,
+      paddingVertical: 13,
+      gap: SPACING.md,
+    },
+    historyRowDivider: {
+      borderBottomWidth: 1,
+      borderBottomColor: ui.border,
+    },
+    historyTitle: { ...TYPOGRAPHY.bodyMedium, color: ui.text },
+    historySub: { ...TYPOGRAPHY.caption, color: ui.textMuted, marginTop: 3 },
+    resumeLink: { color: ui.accentText, fontSize: 13, fontWeight: '700' },
+    modalBackdrop: {
+      flex: 1,
+      backgroundColor: ui.scrim,
+      justifyContent: 'flex-end',
+    },
+    modalSheet: {
+      backgroundColor: ui.surface,
+      borderTopLeftRadius: RADIUS.xl,
+      borderTopRightRadius: RADIUS.xl,
+      paddingHorizontal: SPACING.xl,
+      paddingTop: SPACING.sm,
+      paddingBottom: SPACING.xl,
+      borderTopWidth: 1,
+      borderColor: ui.border,
+    },
+    grabber: {
+      alignSelf: 'center',
+      width: 36,
+      height: 4,
+      borderRadius: 2,
+      backgroundColor: ui.borderStrong,
+      marginBottom: SPACING.md,
+    },
+    modalTitle: { ...TYPOGRAPHY.cardTitle, fontSize: 18, color: ui.text },
+    modalCloseBtn: {
+      width: 32,
+      minHeight: 44,
+      borderRadius: 16,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    fieldLabel: {
+      ...TYPOGRAPHY.caption,
+      color: ui.textMuted,
+      fontWeight: '700',
+      marginTop: SPACING.md,
+      marginBottom: 6,
+    },
+    switchLabel: { ...TYPOGRAPHY.bodyMedium, color: ui.text },
+    modalInput: {
+      backgroundColor: ui.bg,
+      borderColor: ui.border,
+      borderWidth: 1,
+      borderRadius: RADIUS.md,
+      paddingHorizontal: SPACING.md,
+      paddingVertical: 10,
+      color: ui.text,
+      fontSize: 14,
+    },
+    dirChip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
+      backgroundColor: ui.bg,
+      borderColor: ui.border,
+      borderWidth: 1,
+      paddingHorizontal: 10,
+      height: 34,
+      borderRadius: RADIUS.sm,
+    },
+    dirChipText: { color: ui.text, fontSize: 13, fontWeight: '500' },
+    pipelineOption: {
+      backgroundColor: ui.bg,
+      borderColor: ui.border,
+      borderWidth: 1,
+      borderRadius: RADIUS.md,
+      padding: SPACING.md,
+      marginTop: SPACING.sm,
+    },
+    modalActions: {
+      flexDirection: 'row',
+      gap: SPACING.sm,
+      marginTop: SPACING.lg,
+    },
+    cancelBtn: {
+      flex: 1,
+      height: 46,
+      borderRadius: RADIUS.md,
+      backgroundColor: ui.surfaceElevated,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    confirmBtn: {
+      flex: 1.5,
+      height: 46,
+      borderRadius: RADIUS.md,
+      backgroundColor: ui.primary,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+  });

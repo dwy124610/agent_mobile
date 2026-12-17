@@ -1,5 +1,5 @@
-# Caddy 反向代理配置（自动签发 am.dwy520ryj.xin TLS 证书并支持长连接 WebSocket）
-am.dwy520ryj.xin {
+# Caddy 反向代理配置（自动签发 am.dyyrjj.xyz TLS 证书并支持长连接 WebSocket）
+am.dyyrjj.xyz {
     encode zstd gzip
     reverse_proxy 127.0.0.1:8790
 }
