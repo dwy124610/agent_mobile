@@ -124,7 +124,13 @@ export function QuotaAccountsScreen() {
       </View>
 
       {subTab === 'accounts' ? (
-        <ScrollView keyboardShouldPersistTaps="handled" style={styles.scroll} contentContainerStyle={{ paddingBottom: 30 }}>
+        <ScrollView
+          keyboardShouldPersistTaps="handled"
+          contentInsetAdjustmentBehavior="never"
+          automaticallyAdjustContentInsets={false}
+          style={styles.scroll}
+          contentContainerStyle={{ paddingBottom: 30 }}
+        >
           <View style={styles.rowBetween}>
             <Text style={styles.sectionTitle}>{accounts.length} 个账号</Text>
             <View style={styles.rowCenter}>
@@ -313,7 +319,13 @@ export function QuotaAccountsScreen() {
           })}
         </ScrollView>
       ) : (
-        <ScrollView keyboardShouldPersistTaps="handled" style={styles.scroll} contentContainerStyle={{ paddingBottom: 30 }}>
+        <ScrollView
+          keyboardShouldPersistTaps="handled"
+          contentInsetAdjustmentBehavior="never"
+          automaticallyAdjustContentInsets={false}
+          style={styles.scroll}
+          contentContainerStyle={{ paddingBottom: 30 }}
+        >
           {/* 周期切换胶囊 */}
           <View style={styles.rowBetween}>
             <View style={styles.rowCenter}>

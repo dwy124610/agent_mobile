@@ -86,7 +86,13 @@ export function ConfigScreen({ onAddAnotherHost }: { onAddAnotherHost: () => voi
 
   const label = terminalTheme === 'auto' ? '跟随应用' : TERMINAL_THEMES[terminalTheme].name;
   return (
-    <ScrollView style={styles.root} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+    <ScrollView
+      style={styles.root}
+      contentContainerStyle={styles.content}
+      contentInsetAdjustmentBehavior="never"
+      automaticallyAdjustContentInsets={false}
+      keyboardShouldPersistTaps="handled"
+    >
       <Text style={styles.title}>设置</Text>
       <Text style={styles.heading}>外观</Text>
       <View style={styles.segment}>

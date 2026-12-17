@@ -4,6 +4,7 @@ import {
   KeyboardAvoidingView,
   Modal,
   Platform,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Switch,
@@ -22,6 +23,11 @@ import type {
 } from '@agent-mobile/protocol';
 import { EMPTY_HISTORY_LIST, useAgentMobileStore } from '../store';
 import { RADIUS, SPACING, TYPOGRAPHY, useAppTheme, type UiColors } from '../theme';
+import {
+  formatLocalDateTime,
+  formatProjectLabel,
+  formatReadableSessionTitle,
+} from '../sessionFormat';
 import { AppIcon } from './AppIcons';
 
 export function AgentSessionsScreen({
@@ -35,13 +41,15 @@ export function AgentSessionsScreen({
   const styles = useMemo(() => createStyles(ui), [ui]);
 
   const snapshot = useAgentMobileStore((s) => s.snapshot);
-  const rawHistory = useAgentMobileStore((s) => s.historyByAgent[agent.id]);
+  const historyByAgent = useAgentMobileStore((s) => s.historyByAgent);
+  const rawHistory = historyByAgent[agent.id];
   const history = rawHistory ?? EMPTY_HISTORY_LIST;
   const loadHistory = useAgentMobileStore((s) => s.loadHistoryForAgent);
   const openSessionWorkspace = useAgentMobileStore((s) => s.openSessionWorkspace);
   const setActiveTab = useAgentMobileStore((s) => s.setActiveTab);
   const callRpc = useAgentMobileStore((s) => s.callRpc);
 
+  const [refreshing, setRefreshing] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const launching = React.useRef(false);
   const [showPipelineModal, setShowPipelineModal] = useState(false);
@@ -58,6 +66,12 @@ export function AgentSessionsScreen({
 
   useEffect(() => {
     loadHistory(agent.id);
+    const others = (snapshot?.agents ?? []).filter(
+      (a) => a.enabledInTabBar && a.supportsResumeHistory && a.id !== agent.id && !historyByAgent[a.id],
+    );
+    for (const other of others) {
+      void loadHistory(other.id);
+    }
   }, [agent.id, snapshot?.revision, loadHistory]);
 
   const enabled = (snapshot?.agents ?? []).filter(a => a.enabledInTabBar).sort((a, b) => a.sortOrder - b.sortOrder);
@@ -67,6 +81,36 @@ export function AgentSessionsScreen({
   const agentAccounts = (snapshot?.accounts ?? []).filter((a) => a.agentId === agent.id);
   const defaultAccount = agentAccounts.find((a) => a.isDefaultActive) ?? agentAccounts[0];
   const fiveHourWindow = defaultAccount?.quotaWindows[0];
+
+  const externalActiveSessions = history.filter((h) => h.externallyActive);
+  const pastHistorySessions = history.filter((h) => !h.externallyActive);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await Promise.allSettled([
+        callRpc('host.getSnapshot', {}).then((snap) => {
+          if (snap && typeof snap === 'object') {
+            useAgentMobileStore.setState({ snapshot: snap as NonNullable<typeof snapshot> });
+          }
+        }),
+        loadHistory(agent.id),
+      ]);
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const confirmAndResumeExternal = (item: HistoricalSessionEntry, displayTitle: string) => {
+    Alert.alert(
+      '继续电脑端会话',
+      `「${displayTitle}」正在电脑端运行。在手机端继续会打开同一上下文，请注意避免双端同时输入。`,
+      [
+        { text: '取消', style: 'cancel' },
+        { text: '继续对话', onPress: () => void handleResumeHistory(item, displayTitle) },
+      ],
+    );
+  };
 
   const openNewSessionSheet = async () => {
     const startDir = snapshot?.recentDirs[0] ?? '~';
@@ -117,7 +161,7 @@ export function AgentSessionsScreen({
     }
   };
 
-  const handleResumeHistory = async (item: HistoricalSessionEntry) => {
+  const handleResumeHistory = async (item: HistoricalSessionEntry, displayTitle: string) => {
     if (launching.current) return;
     launching.current = true;
     try {
@@ -125,6 +169,7 @@ export function AgentSessionsScreen({
         agentId: agent.id,
         cwd: item.cwd,
         resumeId: item.resumeId,
+        title: displayTitle,
         resumeArgs: item.resumeArgs,
         accountSlotId: defaultAccount?.slotId,
         cols: 72,
@@ -218,11 +263,13 @@ export function AgentSessionsScreen({
         </View>
 
         <ScrollView horizontal showsHorizontalScrollIndicator={false} ref={tabsRef}
+          contentInsetAdjustmentBehavior="never" automaticallyAdjustContentInsets={false}
           contentContainerStyle={styles.agentTabs} style={{ flexGrow: 0 }}>
           {enabled.map(item => {
             const selected = item.id === agent.id;
             const running = snapshot?.sessions.filter(s => s.agentId === item.id && s.status !== 'exited') ?? [];
             const waiting = running.filter(s => s.status === 'waiting_input').length;
+            const hasExternalActive = (historyByAgent[item.id] ?? EMPTY_HISTORY_LIST).some(h => h.externallyActive);
             return (
               <TouchableOpacity key={item.id} accessibilityRole="tab" accessibilityState={{ selected }}
                 accessibilityLabel={item.displayName} onLayout={e => {
@@ -234,7 +281,7 @@ export function AgentSessionsScreen({
                   {item.shortLabel}
                 </Text>
                 {waiting > 0 ? <Text style={styles.pending}>{waiting}</Text> :
-                  running.length > 0 ? <View style={styles.readyDot} /> : null}
+                  (running.length > 0 || hasExternalActive) ? <View style={styles.readyDot} /> : null}
               </TouchableOpacity>
             );
           })}
@@ -244,7 +291,16 @@ export function AgentSessionsScreen({
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
+        contentInsetAdjustmentBehavior="never"
+        automaticallyAdjustContentInsets={false}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={handleRefresh}
+            tintColor={ui.primary}
+          />
+        }
       >
         {defaultAccount && <TouchableOpacity style={styles.accountStrip} onPress={() => setActiveTab({ kind: 'quota' })}>
           <Text numberOfLines={1} style={styles.accountStripText}>{defaultAccount.label}</Text>
@@ -274,15 +330,20 @@ export function AgentSessionsScreen({
         </View>
 
         {activeSessions.length === 0 ? (
-          <View style={styles.emptyCard}>
-            <AppIcon name="sessions" size={32} color={ui.textMuted} />
+          <View style={styles.compactEmptyCard}>
+            <View style={[styles.rowCenter, { flex: 1 }]}>
+              <AppIcon name="sessions" size={18} color={ui.textMuted} />
+              <Text style={styles.compactEmptyText} numberOfLines={1}>
+                暂无手机端活跃会话
+              </Text>
+            </View>
             <TouchableOpacity
-              style={[styles.emptyActionBtn, { backgroundColor: ui.primary }]}
+              style={[styles.compactNewBtn, { backgroundColor: ui.primary }]}
               activeOpacity={0.85}
               onPress={openNewSessionSheet}
             >
-              <AppIcon name="plus" size={15} color="#FFFFFF" />
-              <Text style={styles.newBtnText}>新建 {agent.shortLabel} 会话</Text>
+              <AppIcon name="plus" size={14} color="#FFFFFF" />
+              <Text style={styles.newBtnText}>新建 {agent.shortLabel}</Text>
             </TouchableOpacity>
           </View>
         ) : (
@@ -303,7 +364,19 @@ export function AgentSessionsScreen({
                 : sess.status === 'idle'
                   ? '就绪'
                   : '已退出';
-            const shortCwd = (sess.cwd || '~').split('/').filter(Boolean).slice(-2).join('/') || '~';
+            const statusBg = isWaiting
+              ? ui.warningSoft
+              : isWorking
+                ? ui.successSoft
+                : ui.surfaceElevated;
+            const statusTextColor = isWaiting
+              ? ui.warning
+              : isWorking
+                ? ui.success
+                : ui.textSecondary;
+            const projectLabel = formatProjectLabel(sess.cwd);
+            const displayTitle = formatReadableSessionTitle(sess.title, sess.cwd, agent.shortLabel);
+            const updatedLabel = formatLocalDateTime(sess.updatedAt);
 
             return (
               <TouchableOpacity
@@ -312,22 +385,22 @@ export function AgentSessionsScreen({
                 activeOpacity={0.82}
                 onPress={() => openSessionWorkspace(sess.sessionId)}
               >
-                <View style={styles.rowBetween}>
-                  <View style={[styles.rowCenter, { flex: 1 }]}>
+                <View style={styles.cardHeaderRow}>
+                  <Text style={styles.sessionTitle} numberOfLines={2}>
+                    {displayTitle}
+                  </Text>
+                  <View style={[styles.statusPill, { backgroundColor: statusBg }]}>
                     <View style={[styles.statusDot, { backgroundColor: dotColor }]} />
-                    <Text style={styles.sessionTitle} numberOfLines={1}>
-                      {sess.title}
+                    <Text style={[styles.statusPillText, { color: statusTextColor }]}>
+                      {statusLabel}
                     </Text>
                   </View>
-                  <Text style={styles.metaBadge}>
-                    {statusLabel}
-                  </Text>
                 </View>
 
                 <View style={styles.tagsRow}>
                   <View style={styles.tagChip}>
                     <AppIcon name="folder" size={12} color={ui.textMuted} />
-                    <Text numberOfLines={1} style={styles.tagChipText}>{shortCwd}</Text>
+                    <Text numberOfLines={1} style={styles.tagChipText}>{projectLabel}</Text>
                   </View>
                   {sess.gitBranch ? (
                     <View style={styles.tagChip}>
@@ -345,11 +418,16 @@ export function AgentSessionsScreen({
                       </Text>
                     </View>
                   ) : null}
+                  {!!updatedLabel && (
+                    <Text style={styles.sessionTimeText}>{updatedLabel}</Text>
+                  )}
                 </View>
 
-                <Text style={styles.previewMono} numberOfLines={2}>
-                  {sess.pendingApproval ? sess.pendingApproval.summary : sess.lastLinePreview || '…'}
-                </Text>
+                {!!(sess.pendingApproval?.summary || sess.lastLinePreview) && (
+                  <Text style={styles.previewMono} numberOfLines={2}>
+                    {sess.pendingApproval ? sess.pendingApproval.summary : sess.lastLinePreview}
+                  </Text>
+                )}
 
                 <View style={styles.cardFooter}>
                   {isWaiting && sess.pendingApproval ? (
@@ -386,35 +464,112 @@ export function AgentSessionsScreen({
           })
         )}
 
-        {agent.supportsResumeHistory && history.length > 0 && (
+        {externalActiveSessions.length > 0 && (
           <>
-            <View style={[styles.sectionHeaderRow, { marginTop: SPACING.xl }]}>
+            <View style={[styles.sectionHeaderRow, { marginTop: SPACING.lg }]}>
+              <View style={styles.rowCenter}>
+                <View style={[styles.statusDot, { backgroundColor: ui.success }]} />
+                <Text style={styles.sectionHeader}>电脑端运行中</Text>
+              </View>
+              <Text style={[styles.sectionCount, { backgroundColor: ui.successSoft, color: ui.success }]}>
+                {externalActiveSessions.length}
+              </Text>
+            </View>
+            <View style={[styles.groupedCard, { borderColor: ui.success }]}>
+              {externalActiveSessions.map((h, idx) => {
+                const displayTitle = formatReadableSessionTitle(h.title, h.cwd, agent.shortLabel);
+                const projectLabel = formatProjectLabel(h.cwd);
+                const updatedLabel = formatLocalDateTime(h.updatedAt);
+                return (
+                  <TouchableOpacity
+                    key={h.resumeId}
+                    style={[
+                      styles.historyRow,
+                      idx < externalActiveSessions.length - 1 && styles.historyRowDivider,
+                    ]}
+                    activeOpacity={0.75}
+                    onPress={() => confirmAndResumeExternal(h, displayTitle)}
+                  >
+                    <View style={styles.historyContent}>
+                      <Text style={styles.historyTitle} numberOfLines={2}>
+                        {displayTitle}
+                      </Text>
+                      <View style={styles.historyMetaRow}>
+                        <View style={styles.historyProjectChip}>
+                          <AppIcon name="folder" size={11} color={ui.textMuted} />
+                          <Text style={styles.historyProjectText} numberOfLines={1}>
+                            {projectLabel}
+                          </Text>
+                        </View>
+                        {!!updatedLabel && (
+                          <Text style={styles.historyTime} numberOfLines={1}>
+                            {updatedLabel}
+                          </Text>
+                        )}
+                      </View>
+                    </View>
+                    <View style={[styles.resumePill, { backgroundColor: ui.successSoft }]}>
+                      <Text style={[styles.resumeLink, { color: ui.success }]}>继续</Text>
+                    </View>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </>
+        )}
+
+        {agent.supportsResumeHistory && (
+          <>
+            <View style={[styles.sectionHeaderRow, { marginTop: SPACING.lg }]}>
               <Text style={styles.sectionHeader}>历史会话</Text>
-              <Text style={styles.sectionCount}>{history.length}</Text>
+              <Text style={styles.sectionCount}>{pastHistorySessions.length}</Text>
             </View>
-            <View style={styles.groupedCard}>
-              {history.map((h, idx) => (
-                <TouchableOpacity
-                  key={h.resumeId}
-                  style={[
-                    styles.historyRow,
-                    idx < history.length - 1 && styles.historyRowDivider,
-                  ]}
-                  activeOpacity={0.75}
-                  onPress={() => handleResumeHistory(h)}
-                >
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.historyTitle} numberOfLines={1}>
-                      {h.title}
-                    </Text>
-                    <Text style={styles.historySub} numberOfLines={1}>
-                      {h.cwd} · {(h.updatedAt || '').slice(0, 16).replace('T', ' ')}
-                    </Text>
-                  </View>
-                  <Text style={styles.resumeLink}>恢复</Text>
-                </TouchableOpacity>
-              ))}
-            </View>
+            {pastHistorySessions.length === 0 ? (
+              <View style={styles.emptyHistoryBox}>
+                <Text style={styles.compactEmptyText}>暂无 {agent.shortLabel} 历史会话</Text>
+              </View>
+            ) : (
+              <View style={styles.groupedCard}>
+                {pastHistorySessions.map((h, idx) => {
+                  const displayTitle = formatReadableSessionTitle(h.title, h.cwd, agent.shortLabel);
+                  const projectLabel = formatProjectLabel(h.cwd);
+                  const updatedLabel = formatLocalDateTime(h.updatedAt);
+                  return (
+                    <TouchableOpacity
+                      key={h.resumeId}
+                      style={[
+                        styles.historyRow,
+                        idx < pastHistorySessions.length - 1 && styles.historyRowDivider,
+                      ]}
+                      activeOpacity={0.75}
+                      onPress={() => handleResumeHistory(h, displayTitle)}
+                    >
+                      <View style={styles.historyContent}>
+                        <Text style={styles.historyTitle} numberOfLines={2}>
+                          {displayTitle}
+                        </Text>
+                        <View style={styles.historyMetaRow}>
+                          <View style={styles.historyProjectChip}>
+                            <AppIcon name="folder" size={11} color={ui.textMuted} />
+                            <Text style={styles.historyProjectText} numberOfLines={1}>
+                              {projectLabel}
+                            </Text>
+                          </View>
+                          {!!updatedLabel && (
+                            <Text style={styles.historyTime} numberOfLines={1}>
+                              {updatedLabel}
+                            </Text>
+                          )}
+                        </View>
+                      </View>
+                      <View style={styles.resumePill}>
+                        <Text style={styles.resumeLink}>恢复</Text>
+                      </View>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            )}
           </>
         )}
       </ScrollView>
@@ -730,23 +885,40 @@ const createStyles = (ui: UiColors) =>
       marginBottom: SPACING.lg,
     },
     pipeTitle: { color: ui.accentText, fontSize: 14, fontWeight: '700', flex: 1 },
-    emptyCard: {
+    compactEmptyCard: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: SPACING.sm,
       backgroundColor: ui.surface,
       borderColor: ui.border,
       borderWidth: 1,
       borderRadius: RADIUS.lg,
-      paddingVertical: SPACING.xxl,
-      paddingHorizontal: SPACING.lg,
-      alignItems: 'center',
-      gap: SPACING.md,
+      paddingHorizontal: SPACING.md,
+      paddingVertical: 10,
     },
-    emptyActionBtn: {
+    compactEmptyText: {
+      ...TYPOGRAPHY.caption,
+      color: ui.textMuted,
+      flexShrink: 1,
+    },
+    compactNewBtn: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 6,
-      paddingHorizontal: 16,
-      minHeight: 46,
+      gap: 5,
+      paddingHorizontal: 12,
+      minHeight: 38,
       borderRadius: RADIUS.md,
+      flexShrink: 0,
+    },
+    emptyHistoryBox: {
+      backgroundColor: ui.surface,
+      borderColor: ui.border,
+      borderWidth: 1,
+      borderRadius: RADIUS.lg,
+      paddingHorizontal: SPACING.lg,
+      paddingVertical: SPACING.lg,
+      alignItems: 'center',
     },
     sessionCard: {
       backgroundColor: ui.surface,
@@ -766,11 +938,27 @@ const createStyles = (ui: UiColors) =>
       justifyContent: 'space-between',
       gap: SPACING.sm,
     },
+    cardHeaderRow: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      justifyContent: 'space-between',
+      gap: SPACING.sm,
+    },
     rowCenter: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-    statusDot: { width: 9, height: 9, borderRadius: 4.5 },
-    sessionTitle: { ...TYPOGRAPHY.cardTitle, color: ui.text, flexShrink: 1 },
+    statusPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
+      paddingHorizontal: 9,
+      paddingVertical: 4,
+      borderRadius: RADIUS.pill,
+      flexShrink: 0,
+    },
+    statusPillText: { fontSize: 12, fontWeight: '600' },
+    statusDot: { width: 7, height: 7, borderRadius: 3.5 },
+    sessionTitle: { ...TYPOGRAPHY.cardTitle, color: ui.text, flex: 1 },
     metaBadge: { ...TYPOGRAPHY.caption, color: ui.textMuted },
-    tagsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: SPACING.sm },
+    tagsRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: SPACING.sm },
     tagChip: {
       maxWidth: '100%',
       flexDirection: 'row',
@@ -781,7 +969,12 @@ const createStyles = (ui: UiColors) =>
       paddingVertical: 4,
       borderRadius: 6,
     },
-    tagChipText: { flexShrink: 1, color: ui.textSecondary, fontSize: 13, fontWeight: '500' },
+    tagChipText: { flexShrink: 1, color: ui.textSecondary, fontSize: 12, fontWeight: '500' },
+    sessionTimeText: {
+      fontSize: 12,
+      color: ui.textMuted,
+      fontVariant: ['tabular-nums'],
+    },
     previewMono: {
       ...TYPOGRAPHY.mono,
       marginTop: SPACING.md,
@@ -827,15 +1020,57 @@ const createStyles = (ui: UiColors) =>
       flexDirection: 'row',
       alignItems: 'center',
       paddingHorizontal: SPACING.lg,
-      paddingVertical: 13,
+      paddingVertical: 14,
       gap: SPACING.md,
     },
     historyRowDivider: {
-      borderBottomWidth: 1,
+      borderBottomWidth: StyleSheet.hairlineWidth,
       borderBottomColor: ui.border,
     },
-    historyTitle: { ...TYPOGRAPHY.bodyMedium, color: ui.text },
-    historySub: { ...TYPOGRAPHY.caption, color: ui.textMuted, marginTop: 3 },
+    historyContent: { flex: 1, minWidth: 0 },
+    historyTitle: {
+      fontSize: 15,
+      fontWeight: '600',
+      lineHeight: 21,
+      color: ui.text,
+    },
+    historyMetaRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      flexWrap: 'wrap',
+      gap: 8,
+      marginTop: 7,
+    },
+    historyProjectChip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      backgroundColor: ui.surfaceElevated,
+      paddingHorizontal: 7,
+      paddingVertical: 2,
+      borderRadius: 6,
+      maxWidth: '60%',
+    },
+    historyProjectText: {
+      fontSize: 12,
+      fontWeight: '500',
+      color: ui.textSecondary,
+      flexShrink: 1,
+    },
+    historyTime: {
+      fontSize: 12,
+      color: ui.textMuted,
+      fontVariant: ['tabular-nums'],
+    },
+    resumePill: {
+      backgroundColor: ui.primarySoft,
+      paddingHorizontal: 12,
+      minHeight: 34,
+      borderRadius: RADIUS.pill,
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+    },
     resumeLink: { color: ui.accentText, fontSize: 13, fontWeight: '700' },
     modalBackdrop: {
       flex: 1,

@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import { authenticateAsync } from 'expo-local-authentication';
 import * as SystemUI from 'expo-system-ui';
-import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaProvider, initialWindowMetrics } from 'react-native-safe-area-context';
 import type { TerminalSessionSummary } from '@agent-mobile/protocol';
 import { AgentSessionsScreen } from './src/components/AgentSessionsScreen';
 import { AppIcon } from './src/components/AppIcons';
@@ -27,6 +27,7 @@ import { PairingScreen } from './src/components/PairingScreen';
 import { QuotaAccountsScreen } from './src/components/QuotaAccountsScreen';
 import { ShellSessionsScreen } from './src/components/ShellSessionsScreen';
 import { TerminalWorkspaceScreen } from './src/components/TerminalWorkspaceScreen';
+import { useStableSafeAreaInsets } from './src/layoutHooks';
 import { useAgentMobileStore } from './src/store';
 import { RADIUS, SPACING, TYPOGRAPHY, ThemeProvider, useAppTheme, type UiColors } from './src/theme';
 
@@ -39,7 +40,20 @@ const tabs = [
 
 function MainShell() {
   const { ui, isDark } = useAppTheme();
+  const insets = useStableSafeAreaInsets();
   const styles = useMemo(() => createStyles(ui), [ui]);
+  const safeRootStyle = useMemo(
+    () => [
+      styles.root,
+      {
+        paddingTop: insets.top,
+        paddingBottom: insets.bottom,
+        paddingLeft: insets.left,
+        paddingRight: insets.right,
+      },
+    ],
+    [styles.root, insets.top, insets.bottom, insets.left, insets.right],
+  );
 
   const initialized = useAgentMobileStore((s) => s.initialized);
   const bootstrap = useAgentMobileStore((s) => s.bootstrapFromStorage);
@@ -47,6 +61,7 @@ function MainShell() {
   const activeHostId = useAgentMobileStore((s) => s.activeHostId);
   const switchActiveHost = useAgentMobileStore((s) => s.switchActiveHost);
   const retryConnection = useAgentMobileStore((s) => s.retryConnection);
+  const handleAppForeground = useAgentMobileStore((s) => s.handleAppForeground);
   const relayConnected = useAgentMobileStore((s) => s.relayConnected);
   const hostOnline = useAgentMobileStore((s) => s.hostOnline);
   const rttMs = useAgentMobileStore((s) => s.rttMs);
@@ -77,12 +92,19 @@ function MainShell() {
   }, [ui.bg]);
 
   useEffect(() => {
-    if (!lockEnabled) return;
-    const subscription = AppState.addEventListener('change', (state) => {
-      if (state === 'background') setUnlocked(false);
+    let prev = AppState.currentState;
+    const subscription = AppState.addEventListener('change', (next) => {
+      if (next === 'background' && lockEnabled) {
+        setUnlocked(false);
+      }
+      if (prev !== 'active' && next === 'active') {
+        SystemUI.setBackgroundColorAsync(ui.bg).catch(() => {});
+        handleAppForeground();
+      }
+      prev = next;
     });
     return () => subscription.remove();
-  }, [lockEnabled]);
+  }, [lockEnabled, ui.bg, handleAppForeground]);
 
   useEffect(() => {
     if (activeTab.kind === 'agent') setLastAgent(activeTab.agentId);
@@ -108,7 +130,7 @@ function MainShell() {
 
   if (lockEnabled && !unlocked) {
     return (
-      <SafeAreaView style={[styles.root, styles.centered, { padding: SPACING.xl }]}>
+      <View style={[safeRootStyle, styles.centered, { paddingHorizontal: SPACING.xl + insets.left }]}>
         <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
         <View style={styles.lockCard}>
           <View style={styles.lockIconCircle}>
@@ -141,18 +163,18 @@ function MainShell() {
             </Text>
           </TouchableOpacity>
         </View>
-      </SafeAreaView>
+      </View>
     );
   }
 
   if (pairedHosts.length === 0 || addingHost) {
     return (
-      <SafeAreaView style={styles.root} edges={['top', 'bottom']}>
+      <View style={safeRootStyle}>
         <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
         <PairingScreen
           onCancel={pairedHosts.length > 0 ? () => setAddingHost(false) : undefined}
         />
-      </SafeAreaView>
+      </View>
     );
   }
 
@@ -239,7 +261,7 @@ function MainShell() {
   };
 
   return (
-    <SafeAreaView style={styles.root} edges={['top', 'bottom']}>
+    <View style={safeRootStyle}>
       <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
       {openedSession ? (
         <ErrorBoundary
@@ -343,7 +365,12 @@ function MainShell() {
                 <AppIcon name="close" size={18} color={ui.textMuted} />
               </TouchableOpacity>
             </View>
-            <ScrollView style={{ maxHeight: 350 }} contentContainerStyle={{ gap: 10 }}>
+            <ScrollView
+              style={{ maxHeight: 350 }}
+              contentContainerStyle={{ gap: 10 }}
+              contentInsetAdjustmentBehavior="never"
+              automaticallyAdjustContentInsets={false}
+            >
             {pairedHosts.map((h) => {
               const selected = h.hostId === currentHost.hostId;
               return (
@@ -381,7 +408,7 @@ function MainShell() {
           </View>
         </TouchableOpacity>
       </Modal>
-    </SafeAreaView>
+    </View>
   );
 }
 
@@ -401,7 +428,7 @@ function AppContent() {
 
 export default function App() {
   return (
-    <SafeAreaProvider>
+    <SafeAreaProvider initialMetrics={initialWindowMetrics}>
       <ErrorBoundary>
         <ThemedRoot />
       </ErrorBoundary>

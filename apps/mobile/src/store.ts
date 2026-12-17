@@ -94,6 +94,9 @@ export interface MobileAppState {
   pairWithUri: (rawUri: string) => Promise<void>;
   switchActiveHost: (hostId: string) => void;
   retryConnection: () => void;
+  handleAppForeground: () => void;
+  setSessionTerminalDims: (sessionId: string, cols: number, rows: number) => void;
+  clearSessionOffset: (sessionId: string) => void;
   unbindCurrentHost: () => Promise<void>;
   setActiveTab: (tab: ActiveBottomTab) => void;
   openSessionWorkspace: (sessionId: string | null) => void;
@@ -125,6 +128,8 @@ let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let pingTimer: ReturnType<typeof setInterval> | null = null;
 const pendingRpcs = new Map<string, PendingRpc>();
 const ptyListeners = new Map<string, Set<PtyChunkListener>>();
+const sessionTerminalDims = new Map<string, { cols: number; rows: number }>();
+let foregroundProbeInFlight = false;
 
 function isValidThemeMode(value: unknown): value is AppThemeMode {
   return value === 'system' || value === 'light' || value === 'dark';
@@ -357,10 +362,13 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
       if (get().simPaneOpen) get().setSimPaneOpen(true);
       const sessionId = get().openedSessionId;
       if (sessionId) {
+        const dims = sessionTerminalDims.get(sessionId);
         get()
           .callRpc<{ replayChunk: PtyStreamChunk }>('pty.attach', {
             sessionId,
             lastKnownOffset: get().sessionOffsets[sessionId],
+            cols: dims?.cols,
+            rows: dims?.rows,
           })
           .then(({ replayChunk }) => dispatchPtyChunk(replayChunk))
           .catch(() => {});
@@ -538,6 +546,54 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
 
     retryConnection: () => {
       connectActiveHostSocket();
+    },
+
+    setSessionTerminalDims: (sessionId, cols, rows) => {
+      sessionTerminalDims.set(sessionId, { cols, rows });
+    },
+
+    clearSessionOffset: (sessionId) => {
+      set((s) => {
+        if (!(sessionId in s.sessionOffsets)) return s;
+        const next = { ...s.sessionOffsets };
+        delete next[sessionId];
+        return { sessionOffsets: next };
+      });
+    },
+
+    handleAppForeground: () => {
+      const { activeHostId, pairedHosts } = get();
+      if (!activeHostId || !pairedHosts.some((h) => h.hostId === activeHostId)) return;
+
+      if (!activeSocket || activeSocket.readyState !== WebSocket.OPEN || !channel) {
+        connectActiveHostSocket();
+        return;
+      }
+
+      if (foregroundProbeInFlight) return;
+      foregroundProbeInFlight = true;
+      const t0 = Date.now();
+      const probeSocket = activeSocket;
+      const timeout = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('foreground_ping_timeout')), 3500),
+      );
+      Promise.race([get().callRpc('host.ping', { clientSentAt: t0 }), timeout])
+        .then(() => {
+          if (activeSocket !== probeSocket) return;
+          set({ rttMs: Date.now() - t0 });
+          const tab = get().activeTab;
+          if (tab.kind === 'agent' && tab.agentId) {
+            void get().loadHistoryForAgent(tab.agentId);
+          }
+        })
+        .catch(() => {
+          if (activeSocket === probeSocket || !activeSocket) {
+            connectActiveHostSocket();
+          }
+        })
+        .finally(() => {
+          foregroundProbeInFlight = false;
+        });
     },
 
     unbindCurrentHost: async () => {

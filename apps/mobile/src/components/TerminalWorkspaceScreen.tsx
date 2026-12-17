@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
+  AppState,
   Image,
-  KeyboardAvoidingView,
   Modal,
   Platform,
   ScrollView,
@@ -28,9 +28,10 @@ import type {
   TerminalSessionSummary,
 } from '@agent-mobile/protocol';
 import { EMPTY_PROMPT_QUEUE, useAgentMobileStore } from '../store';
+import { useIosKeyboardPadding, useStableSafeAreaInsets } from '../layoutHooks';
+import { formatReadableSessionTitle } from '../sessionFormat';
 import { buildOfflineTerminalHtml } from '../terminalHtml';
 import { useAppTheme, type UiColors, resolveTerminalPalette, MONO_FONT, TYPOGRAPHY } from '../theme';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppIcon } from './AppIcons';
 
 const QUICK_VIRTUAL_KEYS: Array<{ label: string; seq: string; highlight?: boolean }> = [
@@ -60,7 +61,8 @@ export function TerminalWorkspaceScreen({
   onOpenGitDiff: (session: TerminalSessionSummary) => void;
 }) {
   const { ui, isDark } = useAppTheme();
-  const insets = useSafeAreaInsets();
+  const insets = useStableSafeAreaInsets();
+  const keyboardPadding = useIosKeyboardPadding(insets.bottom);
   const styles = useMemo(() => createStyles(ui), [ui]);
   const [showTools, setShowTools] = useState(false);
   const nextTool = useRef<(() => void) | null>(null);
@@ -77,6 +79,8 @@ export function TerminalWorkspaceScreen({
   const removeQueuedPrompt = useAgentMobileStore((s) => s.removeQueuedPrompt);
   const pendingEchoText = useAgentMobileStore((s) => s.pendingEchoText);
   const openSessionWorkspace = useAgentMobileStore((s) => s.openSessionWorkspace);
+  const setSessionTerminalDims = useAgentMobileStore((s) => s.setSessionTerminalDims);
+  const clearSessionOffset = useAgentMobileStore((s) => s.clearSessionOffset);
 
   const simPaneOpen = useAgentMobileStore((s) => s.simPaneOpen);
   const setSimPaneOpen = useAgentMobileStore((s) => s.setSimPaneOpen);
@@ -93,6 +97,8 @@ export function TerminalWorkspaceScreen({
   const defaultFontSize = useAgentMobileStore((s) => s.defaultFontSize);
 
   const webViewRef = useRef<TerminalWebViewHandle>(null);
+  const measuredDimsRef = useRef<{ cols: number; rows: number } | null>(null);
+  const loadFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [webViewReady, setWebViewReady] = useState(false);
   const [inputText, setInputText] = useState('');
   const [readerMode, setReaderMode] = useState(false);
@@ -144,7 +150,12 @@ export function TerminalWorkspaceScreen({
     // A reset WebView has no previous screen. Only a live view reconnecting in
     // store.ts can use lastKnownOffset; reopening a tab needs the full ring.
     let disposed = false;
-    callRpc<{ replayChunk: PtyStreamChunk }>('pty.attach', { sessionId: session.sessionId })
+    const dims = measuredDimsRef.current;
+    callRpc<{ replayChunk: PtyStreamChunk }>('pty.attach', {
+      sessionId: session.sessionId,
+      cols: dims?.cols,
+      rows: dims?.rows,
+    })
       .then(({ replayChunk }) => {
         if (disposed || !replayChunk) return;
         useAgentMobileStore.setState((st) => ({
@@ -159,6 +170,28 @@ export function TerminalWorkspaceScreen({
       unsub();
     };
   }, [session.sessionId, webViewReady]);
+
+  useEffect(() => {
+    return () => {
+      if (loadFallbackTimerRef.current) clearTimeout(loadFallbackTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    let prev = AppState.currentState;
+    const timers: Array<ReturnType<typeof setTimeout>> = [];
+    const sub = AppState.addEventListener('change', (next) => {
+      if (prev !== 'active' && next === 'active' && webViewReady) {
+        postToTerminal({ type: 'resyncViewport' });
+        timers.push(setTimeout(() => postToTerminal({ type: 'resyncViewport' }), 200));
+      }
+      prev = next;
+    });
+    return () => {
+      sub.remove();
+      timers.forEach((t) => clearTimeout(t));
+    };
+  }, [webViewReady]);
 
   useEffect(() => {
     if (webViewReady) postToTerminal({ type: 'setPalette', id: palette.id });
@@ -430,11 +463,14 @@ export function TerminalWorkspaceScreen({
     } },
   ];
 
+  const displayTitle = formatReadableSessionTitle(
+    session.title,
+    session.cwd,
+    agentProfile?.shortLabel ?? (session.agentId === 'shell' ? 'Shell' : undefined),
+  );
+
   return (
-    <KeyboardAvoidingView
-      style={styles.root}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-    >
+    <View style={[styles.root, { paddingBottom: keyboardPadding }]}>
       <View style={styles.topBar}>
         <TouchableOpacity accessibilityLabel="返回列表" style={styles.icon} onPress={onClose}>
           <AppIcon name="chevronLeft" color={ui.text} size={22} />
@@ -444,7 +480,7 @@ export function TerminalWorkspaceScreen({
             onPress={() => openSessionWorkspace(allActiveSessions[currentIdx - 1]!.sessionId)}>
             <AppIcon name="chevronLeft" color={ui.textMuted} />
           </TouchableOpacity>}
-          <Text style={styles.topTitle} numberOfLines={1}>{session.title}</Text>
+          <Text style={styles.topTitle} numberOfLines={1}>{displayTitle}</Text>
           {currentIdx >= 0 && currentIdx + 1 < allActiveSessions.length &&
             <TouchableOpacity accessibilityLabel="下一个会话" style={styles.icon}
               onPress={() => openSessionWorkspace(allActiveSessions[currentIdx + 1]!.sessionId)}>
@@ -487,12 +523,26 @@ export function TerminalWorkspaceScreen({
           source={webSource}
           style={{ flex: 1, backgroundColor: palette.bg }}
           scrollEnabled={true}
+          bounces={false}
+          overScrollMode="never"
+          automaticallyAdjustContentInsets={false}
+          contentInsetAdjustmentBehavior="never"
           showsVerticalScrollIndicator={true}
           keyboardDisplayRequiresUserAction={false}
-          onLoadStart={() => setWebViewReady(false)}
-          onLoad={() => setWebViewReady(true)}
-          onContentProcessDidTerminate={() => {
+          onLoadStart={() => {
+            if (loadFallbackTimerRef.current) clearTimeout(loadFallbackTimerRef.current);
+            measuredDimsRef.current = null;
             setWebViewReady(false);
+          }}
+          onLoad={() => {
+            if (loadFallbackTimerRef.current) clearTimeout(loadFallbackTimerRef.current);
+            loadFallbackTimerRef.current = setTimeout(() => setWebViewReady(true), 260);
+          }}
+          onContentProcessDidTerminate={() => {
+            if (loadFallbackTimerRef.current) clearTimeout(loadFallbackTimerRef.current);
+            measuredDimsRef.current = null;
+            setWebViewReady(false);
+            clearSessionOffset(session.sessionId);
             webViewRef.current?.reload();
           }}
           onMessage={(ev: WebViewMessageEvent) => {
@@ -504,7 +554,14 @@ export function TerminalWorkspaceScreen({
                 ackOffset?: number;
                 sequence?: string;
               };
-              if (msg.type === 'resize' && msg.cols && msg.rows) {
+              if (msg.type === 'ready' && msg.cols && msg.rows) {
+                if (loadFallbackTimerRef.current) clearTimeout(loadFallbackTimerRef.current);
+                measuredDimsRef.current = { cols: msg.cols, rows: msg.rows };
+                setSessionTerminalDims(session.sessionId, msg.cols, msg.rows);
+                setWebViewReady(true);
+              } else if (msg.type === 'resize' && msg.cols && msg.rows) {
+                measuredDimsRef.current = { cols: msg.cols, rows: msg.rows };
+                setSessionTerminalDims(session.sessionId, msg.cols, msg.rows);
                 callRpc('pty.resize', {
                   sessionId: session.sessionId,
                   cols: msg.cols,
@@ -683,7 +740,7 @@ export function TerminalWorkspaceScreen({
           </Text>
         </TouchableOpacity>
       </View>
-    </KeyboardAvoidingView>
+    </View>
   );
 }
 

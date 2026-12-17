@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Alert,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -11,6 +12,7 @@ import {
 import type { ShellSnippetItem, TerminalSessionSummary } from '@agent-mobile/protocol';
 import { useAgentMobileStore } from '../store';
 import { RADIUS, SPACING, TYPOGRAPHY, useAppTheme, type UiColors } from '../theme';
+import { formatLocalDateTime, formatShortPath } from '../sessionFormat';
 import { AppIcon } from './AppIcons';
 
 export function ShellSessionsScreen() {
@@ -21,7 +23,8 @@ export function ShellSessionsScreen() {
   const openSessionWorkspace = useAgentMobileStore((s) => s.openSessionWorkspace);
   const callRpc = useAgentMobileStore((s) => s.callRpc);
 
-  const [cwd, setCwd] = useState(snapshot?.recentDirs[0] ?? '~');
+  const [cwd, setCwd] = useState(formatShortPath(snapshot?.recentDirs[0] ?? '~'));
+  const [refreshing, setRefreshing] = useState(false);
   const [tmuxAttachName, setTmuxAttachName] = useState('');
   const [newSnippetLabel, setNewSnippetLabel] = useState('');
   const [newSnippetCmd, setNewSnippetCmd] = useState('');
@@ -94,6 +97,20 @@ export function ShellSessionsScreen() {
     });
   };
 
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      const snap = await callRpc('host.getSnapshot', {});
+      if (snap && typeof snap === 'object') {
+        useAgentMobileStore.setState({ snapshot: snap as NonNullable<typeof snapshot> });
+      }
+    } catch {
+      // ignore offline
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
   return (
     <View style={styles.root}>
       <View style={styles.pageHeader}>
@@ -103,7 +120,16 @@ export function ShellSessionsScreen() {
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
+        contentInsetAdjustmentBehavior="never"
+        automaticallyAdjustContentInsets={false}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={handleRefresh}
+            tintColor={ui.primary}
+          />
+        }
       >
         <View style={styles.card}>
           <View style={styles.inputRow}>
@@ -240,9 +266,12 @@ export function ShellSessionsScreen() {
                   <Text style={styles.closeBtnText}>关闭</Text>
                 </TouchableOpacity>
               </View>
-              <Text style={styles.shellCwd} numberOfLines={1}>
-                {sess.cwd}
-              </Text>
+              <View style={styles.shellMetaRow}>
+                <Text style={styles.shellCwd} numberOfLines={1}>
+                  {formatShortPath(sess.cwd)}
+                </Text>
+                <Text style={styles.shellTime}>{formatLocalDateTime(sess.updatedAt)}</Text>
+              </View>
               <Text style={styles.shellPreview} numberOfLines={2}>
                 {sess.lastLinePreview || '…'}
               </Text>
@@ -366,7 +395,15 @@ const createStyles = (ui: UiColors) =>
       justifyContent: 'center',
     },
     closeBtnText: { color: ui.danger, fontSize: 13, fontWeight: '700' },
-    shellCwd: { ...TYPOGRAPHY.caption, color: ui.textMuted, marginTop: 6 },
+    shellMetaRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: SPACING.sm,
+      marginTop: 6,
+    },
+    shellCwd: { ...TYPOGRAPHY.caption, color: ui.textMuted, flex: 1 },
+    shellTime: { fontSize: 12, color: ui.textMuted, fontVariant: ['tabular-nums'] },
     shellPreview: {
       ...TYPOGRAPHY.mono,
       color: ui.codeText,

@@ -13,7 +13,7 @@ import type {
   TerminalSessionSummary,
 } from '@agent-mobile/protocol';
 import type { AccountAndQuotaManager } from './accounts';
-import { resolveExecutableOnHost } from './agents';
+import { cleanSessionTitle, resolveExecutableOnHost } from './agents';
 import {
   ByteOffsetRingBuffer,
   PtyFrameCoalescer,
@@ -235,8 +235,10 @@ export class PtySessionManager {
     }
 
     const nowIso = new Date().toISOString();
+    const promptTitle = cleanSessionTitle(opts.initialPrompt, 40);
     const displayTitle =
-      opts.title?.trim() ||
+      cleanSessionTitle(opts.title, 60) ||
+      promptTitle ||
       `${opts.agentProfile?.shortLabel ?? (opts.agentId === 'shell' ? 'Shell' : opts.agentId)} · ${basename(targetCwd) || 'Home'}`;
 
     const summary: TerminalSessionSummary = {

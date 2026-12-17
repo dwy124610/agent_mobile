@@ -110,6 +110,7 @@ export const rpcParamsSchemas = {
     agentId: z.string(),
     cwd: z.string().min(1),
     resumeId: z.string().min(1),
+    title: z.string().optional(),
     resumeArgs: z.array(z.string()).optional(),
     accountSlotId: z.string().optional(),
     cols: z.number().int().min(20).max(400).default(72),

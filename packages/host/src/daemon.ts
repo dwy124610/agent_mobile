@@ -710,6 +710,7 @@ export class AgentMobileHostDaemon {
             agentId: string;
             cwd: string;
             resumeId: string;
+            title?: string;
             resumeArgs?: string[];
             accountSlotId?: string;
             cols: number;
@@ -718,11 +719,16 @@ export class AgentMobileHostDaemon {
           const profile = this.state.agents.find((a) => a.id === args.agentId);
           const extraArgs =
             args.resumeArgs ??
-            (args.agentId === 'codex' ? ['resume', args.resumeId] : ['--resume', args.resumeId]);
+            (args.agentId === 'codex'
+              ? ['resume', args.resumeId]
+              : args.agentId === 'opencode'
+                ? ['--session', args.resumeId]
+                : ['--resume', args.resumeId]);
           const resumed = this.ptyMgr.createSession({
             agentProfile: profile,
             agentId: args.agentId,
             cwd: args.cwd,
+            title: args.title,
             extraArgs,
             accountSlotId: args.accountSlotId,
             cols: args.cols,

@@ -17,14 +17,18 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body {
+    position: fixed; inset: 0;
     margin: 0; padding: 0; width: 100%; height: 100%;
     background: ${palette.bg}; color: ${palette.fg};
     overflow: hidden;
+    overscroll-behavior: none;
     font-family: "JetBrains Mono", "SF Mono", Menlo, Monaco, "Noto Sans Mono CJK SC", "PingFang SC", ui-monospace, monospace;
   }
   #viewport {
+    position: absolute; inset: 0;
     width: 100%; height: 100%;
     overflow-y: auto; overflow-x: hidden;
+    overscroll-behavior: contain;
     padding: 6px 8px;
     -webkit-overflow-scrolling: touch;
   }
@@ -479,8 +483,16 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
   }
 
   let resizeTimer = null;
+  let readyReported = false;
   let lastHeight = viewportEl.clientHeight;
-  function measureAndFit() {
+  function measureAndFit(forceSync) {
+    if (document.hidden) return;
+    if (viewportEl.clientWidth < 80 || viewportEl.clientHeight < 60) return;
+    if (forceSync) {
+      window.scrollTo(0, 0);
+      document.documentElement.scrollTop = 0;
+      document.body.scrollTop = 0;
+    }
     const nearBottom = viewportEl.scrollHeight - viewportEl.scrollTop - lastHeight < 42;
     lastHeight = viewportEl.clientHeight;
     measureEl.style.fontSize = fontSize + 'px';
@@ -495,18 +507,29 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
     const availH = Math.max(80, viewportEl.clientHeight - 12);
     const nextCols = Math.max(28, Math.min(220, Math.floor(availW / cw)));
     const nextRows = Math.max(10, Math.min(120, Math.floor(availH / ch)));
-    if (nextCols !== cols || nextRows !== rows) {
+    const changed = nextCols !== cols || nextRows !== rows;
+    if (changed) {
       followResize = followResize || nearBottom;
       resizeBuffers(nextCols, nextRows);
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
         postRN({ type: 'resize', cols: nextCols, rows: nextRows, fontSize });
       }, 150);
+    } else if (forceSync) {
+      followResize = followResize || nearBottom;
+      flushRender();
+    }
+    if (!readyReported) {
+      readyReported = true;
+      postRN({ type: 'ready', cols: nextCols, rows: nextRows, fontSize });
     }
   }
 
-  new ResizeObserver(() => measureAndFit()).observe(viewportEl);
-  setTimeout(measureAndFit, 30);
+  new ResizeObserver(() => measureAndFit(false)).observe(viewportEl);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) setTimeout(() => measureAndFit(true), 60);
+  });
+  setTimeout(() => measureAndFit(false), 30);
 
   // 双指捏合无级缩放终端字号
   let pinchStartDist = 0;
@@ -619,7 +642,9 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
       }
     } else if (cmd.type === 'setFontSize') {
       fontSize = cmd.fontSize;
-      measureAndFit();
+      measureAndFit(false);
+    } else if (cmd.type === 'resyncViewport') {
+      measureAndFit(true);
     } else if (cmd.type === 'reset') {
       resetTerminal();
     }

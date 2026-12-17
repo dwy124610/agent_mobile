@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator, AppState, Image, KeyboardAvoidingView, Linking, Platform,
+  ActivityIndicator, AppState, Image, Linking,
   ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View,
 } from 'react-native';
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'expo-camera';
 import { isDevice } from 'expo-device';
 import * as Clipboard from 'expo-clipboard';
 import { useAgentMobileStore } from '../store';
+import { useIosKeyboardPadding, useStableSafeAreaInsets } from '../layoutHooks';
 import { readPairingCode } from '../pairing';
 import { TYPOGRAPHY, useAppTheme, type UiColors } from '../theme';
 import { AppIcon } from './AppIcons';
@@ -15,6 +16,8 @@ type Step = 'idle' | 'permission' | 'camera' | 'paste' | 'claim';
 
 export function PairingScreen({ onCancel }: { onCancel?: () => void }) {
   const { ui, isDark } = useAppTheme();
+  const insets = useStableSafeAreaInsets();
+  const keyboardPadding = useIosKeyboardPadding(insets.bottom);
   const styles = useMemo(() => createStyles(ui), [ui]);
   const pair = useAgentMobileStore(s => s.pairWithUri);
   const update = useAgentMobileStore(s => s.updateUiPrefs);
@@ -112,7 +115,7 @@ export function PairingScreen({ onCancel }: { onCancel?: () => void }) {
   };
   const busy = step !== 'idle';
   return (
-    <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <View style={[styles.root, { paddingBottom: keyboardPadding }]}>
       <View style={styles.top}>
         {onCancel && !busy ? <TouchableOpacity accessibilityLabel="返回主机" onPress={onCancel} style={styles.icon}>
           <AppIcon name="chevronLeft" size={22} color={ui.text} />
@@ -122,7 +125,12 @@ export function PairingScreen({ onCancel }: { onCancel?: () => void }) {
           <AppIcon name={isDark ? 'sun' : 'moon'} size={21} color={ui.text} />
         </TouchableOpacity>
       </View>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView
+        contentContainerStyle={[styles.content, keyboardPadding > 0 && { justifyContent: 'flex-start', paddingBottom: 24 }]}
+        contentInsetAdjustmentBehavior="never"
+        automaticallyAdjustContentInsets={false}
+        keyboardShouldPersistTaps="handled"
+      >
         {step === 'camera' ? <View style={styles.column}>
           <Text style={styles.heading}>扫描配对码</Text>
           <View style={styles.preview}>
@@ -166,7 +174,7 @@ export function PairingScreen({ onCancel }: { onCancel?: () => void }) {
           </TouchableOpacity>}
         </View>}
       </ScrollView>
-    </KeyboardAvoidingView>
+    </View>
   );
 }
 

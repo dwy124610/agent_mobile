@@ -83,6 +83,7 @@ export const historicalSessionEntrySchema = z.object({
   cwd: z.string(),
   updatedAt: z.string(),
   resumeArgs: z.array(z.string()),
+  externallyActive: z.boolean().optional(),
 });
 export type HistoricalSessionEntry = z.infer<typeof historicalSessionEntrySchema>;
 

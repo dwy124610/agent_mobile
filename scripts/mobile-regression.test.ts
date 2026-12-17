@@ -6,6 +6,12 @@ import { DEFAULT_RELAY_DOMAIN, buildPairingUri, defaultRandomBytes, generateX255
   migrateRelayEndpoint, randomSecret } from '@agent-mobile/protocol';
 import { authenticateMobileSocket, claimHost, readPairingCode } from '../apps/mobile/src/pairing';
 import { resolveTerminalPalette, resolveUiPalette } from '../apps/mobile/src/palettes';
+import {
+  formatLocalDateTime,
+  formatProjectLabel,
+  formatReadableSessionTitle,
+  formatShortPath,
+} from '../apps/mobile/src/sessionFormat';
 import { AgentMobileHostDaemon } from '../packages/host/src/daemon';
 import { startAgentMobileRelay } from '../packages/relay/src/server';
 
@@ -98,4 +104,21 @@ test('the terminal follows the effective app appearance unless pinned', () => {
   }
   expect(resolveUiPalette('light', 'dark').bg).toBe('#FFFFFF');
   expect(resolveUiPalette('dark', 'light').isDark).toBe(true);
+});
+
+test('formats readable session titles, project labels, and local timestamps cleanly', () => {
+  expect(formatReadableSessionTitle('一键快筛与明细诊断的列表查询', '/Users/alice/orca/yt-erp', 'Claude')).toBe(
+    '一键快筛与明细诊断的列表查询',
+  );
+  expect(formatReadableSessionTitle('Codex 会话 · 01a283b4-1', '/Users/alice/orca/agent_mobile', 'Codex')).toBe(
+    'agent_mobile 历史会话',
+  );
+  expect(formatReadableSessionTitle('erp · e160f84f', '/Users/alice/orca/yt-erp', 'Claude')).toBe(
+    'yt-erp 历史会话',
+  );
+  expect(formatProjectLabel('/Users/alice')).toBe('主目录');
+  expect(formatProjectLabel('/Users/alice/orca/agent_mobile')).toBe('agent_mobile');
+  expect(formatShortPath('/Users/alice/orca/agent_mobile')).toBe('~/orca/agent_mobile');
+  expect(formatLocalDateTime('2026-12-17T15:15:34.072Z')).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+  expect(formatLocalDateTime('invalid')).toBe('');
 });
