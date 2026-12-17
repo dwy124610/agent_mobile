@@ -1,13 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
-  Modal,
   ScrollView,
   StyleSheet,
   Switch,
   Text,
   TextInput,
-  TouchableOpacity,
   View,
 } from 'react-native';
 import type {
@@ -19,7 +17,8 @@ import type {
 } from '@agent-mobile/protocol';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAgentMobileStore } from '../store';
-import { useAppTheme, type UiColors, MONO_FONT, TYPOGRAPHY } from '../theme';
+import { RADIUS, useAppTheme, type UiColors, MONO_FONT, TYPOGRAPHY } from '../theme';
+import { PressableScale, Sheet } from './motion';
 
 const NEXT_MODE: Record<HandoffFileMode, HandoffFileMode> = {
   path_only: 'include_content',
@@ -53,14 +52,17 @@ export function HandoffModal({
   const [hibernateSource, setHibernateSource] = useState(false);
   const [worktreeBranch, setWorktreeBranch] = useState('');
   const [busy, setBusy] = useState(false);
+  const lastSessionRef = useRef<TerminalSessionSummary | null>(null);
+  if (sourceSession) lastSessionRef.current = sourceSession;
+  const activeSession = sourceSession ?? lastSessionRef.current;
 
   const enabledAgents = (snapshot?.agents ?? []).filter((a) => a.installedOnHost || a.enabledInTabBar);
 
   useEffect(() => {
     if (!sourceSession) {
-      setDraft(null);
       return;
     }
+    setDraft(null);
     const otherAgent =
       enabledAgents.find((a) => a.id !== sourceSession.agentId)?.id ?? sourceSession.agentId;
     setTargetAgentId(otherAgent);
@@ -71,8 +73,6 @@ export function HandoffModal({
       .then((res) => setDraft(res.draft))
       .catch((err) => Alert.alert('提取会话上下文失败', err instanceof Error ? err.message : ''));
   }, [sourceSession?.sessionId]);
-
-  if (!sourceSession) return null;
 
   const targetAccounts = (snapshot?.accounts ?? []).filter((a) => a.agentId === targetAgentId);
 
@@ -108,143 +108,144 @@ export function HandoffModal({
   };
 
   return (
-    <Modal visible={Boolean(sourceSession)} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={styles.backdrop}>
-        <View style={[styles.sheet, { paddingBottom: Math.max(16, insets.bottom) }]}>
-          <Text style={styles.title}>转移会话</Text>
-          <ScrollView style={{ maxHeight: 490 }}>
-            <Text style={styles.label}>目标 Agent</Text>
+    <Sheet
+      variant="bottom"
+      visible={Boolean(sourceSession)}
+      onClose={onClose}
+      contentStyle={[styles.sheet, { paddingBottom: Math.max(16, insets.bottom) }]}
+    >
+      <Text style={styles.title}>转移会话</Text>
+      <ScrollView style={{ maxHeight: 490 }}>
+        <Text style={styles.label}>目标 Agent</Text>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+          <View style={styles.rowCenter}>
+            {enabledAgents.map((ag) => (
+              <PressableScale
+                key={ag.id}
+                style={[
+                  styles.chip,
+                  targetAgentId === ag.id && {
+                    borderColor: ag.accentColor,
+                    backgroundColor: 'rgba(59,130,246,0.2)',
+                  },
+                ]}
+                onPress={() => {
+                  setTargetAgentId(ag.id);
+                  setTargetAccountSlotId(undefined);
+                }}
+              >
+                <Text style={styles.chipText}>
+                  {ag.shortLabel}
+                  {activeSession && ag.id === activeSession.agentId ? ' (新净窗)' : ''}
+                </Text>
+              </PressableScale>
+            ))}
+          </View>
+        </ScrollView>
+
+        {targetAccounts.length > 0 && (
+          <>
+            <Text style={styles.label}>目标账号</Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false}>
               <View style={styles.rowCenter}>
-                {enabledAgents.map((ag) => (
-                  <TouchableOpacity
-                    key={ag.id}
+                {targetAccounts.map((acc) => (
+                  <PressableScale
+                    key={acc.slotId}
                     style={[
                       styles.chip,
-                      targetAgentId === ag.id && {
-                        borderColor: ag.accentColor,
-                        backgroundColor: 'rgba(59,130,246,0.2)',
-                      },
+                      targetAccountSlotId === acc.slotId && { borderColor: ui.primary },
                     ]}
-                    onPress={() => {
-                      setTargetAgentId(ag.id);
-                      setTargetAccountSlotId(undefined);
-                    }}
+                    onPress={() => setTargetAccountSlotId(acc.slotId)}
                   >
                     <Text style={styles.chipText}>
-                      {ag.shortLabel}
-                      {ag.id === sourceSession.agentId ? ' (新净窗)' : ''}
+                      {acc.label} ({acc.quotaWindows[0] ? acc.quotaWindows[0].usedPercent + '%' : '暂无数据'})
                     </Text>
-                  </TouchableOpacity>
+                  </PressableScale>
                 ))}
               </View>
             </ScrollView>
+          </>
+        )}
 
-            {targetAccounts.length > 0 && (
-              <>
-                <Text style={styles.label}>目标账号</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                  <View style={styles.rowCenter}>
-                    {targetAccounts.map((acc) => (
-                      <TouchableOpacity
-                        key={acc.slotId}
-                        style={[
-                          styles.chip,
-                          targetAccountSlotId === acc.slotId && { borderColor: ui.primary },
-                        ]}
-                        onPress={() => setTargetAccountSlotId(acc.slotId)}
-                      >
-                        <Text style={styles.chipText}>
-                          {acc.label} ({acc.quotaWindows[0] ? acc.quotaWindows[0].usedPercent + '%' : '暂无数据'})
-                        </Text>
-                      </TouchableOpacity>
-                    ))}
-                  </View>
-                </ScrollView>
-              </>
-            )}
+        {draft && (
+          <>
+            <Text style={styles.label}>下一步目标</Text>
+            <TextInput
+              style={styles.input}
+              value={draft.nextGoal}
+              onChangeText={(nextGoal) => setDraft(recalcTokens({ ...draft, nextGoal }))}
+              multiline
+            />
 
-            {draft && (
-              <>
-                <Text style={styles.label}>下一步目标</Text>
-                <TextInput
-                  style={styles.input}
-                  value={draft.nextGoal}
-                  onChangeText={(nextGoal) => setDraft(recalcTokens({ ...draft, nextGoal }))}
-                  multiline
-                />
+            <Text style={styles.label}>
+              进展摘要 · 约 {draft.totalEstimatedTokens} tokens
+            </Text>
+            <TextInput
+              style={[styles.input, { minHeight: 84 }]}
+              value={draft.completedSummary}
+              onChangeText={(completedSummary) =>
+                setDraft(recalcTokens({ ...draft, completedSummary }))
+              }
+              multiline
+            />
 
-                <Text style={styles.label}>
-                  进展摘要 · 约 {draft.totalEstimatedTokens} tokens
-                </Text>
-                <TextInput
-                  style={[styles.input, { minHeight: 84 }]}
-                  value={draft.completedSummary}
-                  onChangeText={(completedSummary) =>
-                    setDraft(recalcTokens({ ...draft, completedSummary }))
-                  }
-                  multiline
-                />
-
-                <Text style={styles.label}>
-                  关联文件
-                </Text>
-                {draft.files.map((f, idx) => (
-                  <View key={f.filePath} style={styles.fileRow}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.fileName} numberOfLines={1}>
-                        {f.gitStatus ? `[${f.gitStatus}] ` : ''}
-                        {f.filePath}
-                      </Text>
-                      <Text style={styles.fileMeta}>~{f.estimatedTokens} tokens</Text>
-                    </View>
-                    <TouchableOpacity
-                      style={styles.modeBtn}
-                      onPress={() => {
-                        const files = draft.files.map((item, i) =>
-                          i === idx ? { ...item, mode: NEXT_MODE[item.mode] } : item,
-                        );
-                        setDraft(recalcTokens({ ...draft, files }));
-                      }}
-                    >
-                      <Text style={styles.modeBtnText}>{MODE_LABEL[f.mode]}</Text>
-                    </TouchableOpacity>
-                  </View>
-                ))}
-
-                <Text style={styles.label}>新分支（可选）</Text>
-                <TextInput
-                  style={styles.input}
-                  value={worktreeBranch}
-                  onChangeText={setWorktreeBranch}
-                  placeholder="留空则在原目录接力，输入分支名则新建 Worktree"
-                  placeholderTextColor={ui.textMuted}
-                  autoCapitalize="none"
-                />
-
-                <View style={[styles.rowBetween, { marginTop: 8 }]}>
-                  <Text style={styles.label}>休眠原会话</Text>
-                  <Switch value={hibernateSource} onValueChange={setHibernateSource} />
+            <Text style={styles.label}>
+              关联文件
+            </Text>
+            {draft.files.map((f, idx) => (
+              <View key={f.filePath} style={styles.fileRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.fileName} numberOfLines={1}>
+                    {f.gitStatus ? `[${f.gitStatus}] ` : ''}
+                    {f.filePath}
+                  </Text>
+                  <Text style={styles.fileMeta}>~{f.estimatedTokens} tokens</Text>
                 </View>
-              </>
-            )}
-          </ScrollView>
+                <PressableScale
+                  style={styles.modeBtn}
+                  onPress={() => {
+                    const files = draft.files.map((item, i) =>
+                      i === idx ? { ...item, mode: NEXT_MODE[item.mode] } : item,
+                    );
+                    setDraft(recalcTokens({ ...draft, files }));
+                  }}
+                >
+                  <Text style={styles.modeBtnText}>{MODE_LABEL[f.mode]}</Text>
+                </PressableScale>
+              </View>
+            ))}
 
-          <View style={[styles.rowBetween, { marginTop: 14 }]}>
-            <TouchableOpacity onPress={onClose} style={{ padding: 10 }}>
-              <Text style={{ color: ui.textMuted, fontWeight: '600' }}>取消</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.primaryBtn, (!draft || busy) && { opacity: 0.5 }]}
-              disabled={!draft || busy}
-              onPress={executeTransfer}
-            >
-              <Text style={{ color: ui.onPrimary, fontWeight: '800' }}>转移</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
+            <Text style={styles.label}>新分支（可选）</Text>
+            <TextInput
+              style={styles.input}
+              value={worktreeBranch}
+              onChangeText={setWorktreeBranch}
+              placeholder="留空则在原目录接力，输入分支名则新建 Worktree"
+              placeholderTextColor={ui.textMuted}
+              autoCapitalize="none"
+            />
+
+            <View style={[styles.rowBetween, { marginTop: 8 }]}>
+              <Text style={styles.label}>休眠原会话</Text>
+              <Switch value={hibernateSource} onValueChange={setHibernateSource} />
+            </View>
+          </>
+        )}
+      </ScrollView>
+
+      <View style={[styles.rowBetween, { marginTop: 14 }]}>
+        <PressableScale onPress={onClose} style={{ padding: 10 }}>
+          <Text style={{ color: ui.textMuted, fontWeight: '600' }}>取消</Text>
+        </PressableScale>
+        <PressableScale
+          style={[styles.primaryBtn, (!draft || busy) && { opacity: 0.5 }]}
+          disabled={!draft || busy}
+          onPress={executeTransfer}
+        >
+          <Text style={{ color: ui.onPrimary, fontWeight: '800' }}>转移</Text>
+        </PressableScale>
       </View>
-    </Modal>
+    </Sheet>
   );
 }
 
@@ -263,15 +264,13 @@ export function SkillExtractModal({
 
   useEffect(() => {
     if (!session) {
-      setDraft(null);
       return;
     }
+    setDraft(null);
     callRpc<{ draft: ExtractedSkillDraft }>('skill.extract', { sessionId: session.sessionId })
       .then((res) => setDraft(res.draft))
       .catch((err) => Alert.alert('提炼技能失败', err instanceof Error ? err.message : ''));
   }, [session?.sessionId]);
-
-  if (!session) return null;
 
   const toggleTargetAgent = (id: string) => {
     if (!draft) return;
@@ -294,59 +293,60 @@ export function SkillExtractModal({
   };
 
   return (
-    <Modal visible={Boolean(session)} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={styles.backdrop}>
-        <View style={[styles.sheet, { paddingBottom: Math.max(16, insets.bottom) }]}>
-          <Text style={styles.title}>提取技能</Text>
-          {draft && (
-            <ScrollView style={{ maxHeight: 460 }}>
-              <Text style={styles.label}>技能标识</Text>
-              <TextInput
-                style={styles.input}
-                value={draft.skillSlug}
-                onChangeText={(skillSlug) => setDraft({ ...draft, skillSlug })}
-                autoCapitalize="none"
-              />
+    <Sheet
+      variant="bottom"
+      visible={Boolean(session)}
+      onClose={onClose}
+      contentStyle={[styles.sheet, { paddingBottom: Math.max(16, insets.bottom) }]}
+    >
+      <Text style={styles.title}>提取技能</Text>
+      {draft && (
+        <ScrollView style={{ maxHeight: 460 }}>
+          <Text style={styles.label}>技能标识</Text>
+          <TextInput
+            style={styles.input}
+            value={draft.skillSlug}
+            onChangeText={(skillSlug) => setDraft({ ...draft, skillSlug })}
+            autoCapitalize="none"
+          />
 
-              <Text style={styles.label}>安装位置</Text>
-              <View style={styles.rowCenter}>
-                {['claude', 'codex', 'opencode', 'agy'].map((id) => {
-                  const active = draft.targetAgents.includes(id);
-                  return (
-                    <TouchableOpacity
-                      key={id}
-                      style={[styles.chip, active && { borderColor: ui.success }]}
-                      onPress={() => toggleTargetAgent(id)}
-                    >
-                      <Text style={styles.chipText}>
-                        {active ? '☑ ' : '☐ '}
-                        {id}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-
-              <Text style={styles.label}>SKILL.md</Text>
-              <TextInput
-                style={[styles.input, { minHeight: 210, fontFamily: MONO_FONT, fontSize: 13 }]}
-                value={draft.markdownContent}
-                onChangeText={(markdownContent) => setDraft({ ...draft, markdownContent })}
-                multiline
-              />
-            </ScrollView>
-          )}
-          <View style={[styles.rowBetween, { marginTop: 14 }]}>
-            <TouchableOpacity onPress={onClose} style={{ padding: 10 }}>
-              <Text style={{ color: ui.textMuted }}>取消</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.primaryBtn} onPress={handleInstall}>
-              <Text style={{ color: ui.onPrimary, fontWeight: '800' }}>安装</Text>
-            </TouchableOpacity>
+          <Text style={styles.label}>安装位置</Text>
+          <View style={styles.rowCenter}>
+            {['claude', 'codex', 'opencode', 'agy'].map((id) => {
+              const active = draft.targetAgents.includes(id);
+              return (
+                <PressableScale
+                  key={id}
+                  style={[styles.chip, active && { borderColor: ui.success }]}
+                  onPress={() => toggleTargetAgent(id)}
+                >
+                  <Text style={styles.chipText}>
+                    {active ? '☑ ' : '☐ '}
+                    {id}
+                  </Text>
+                </PressableScale>
+              );
+            })}
           </View>
-        </View>
+
+          <Text style={styles.label}>SKILL.md</Text>
+          <TextInput
+            style={[styles.input, { minHeight: 210, fontFamily: MONO_FONT, fontSize: 13 }]}
+            value={draft.markdownContent}
+            onChangeText={(markdownContent) => setDraft({ ...draft, markdownContent })}
+            multiline
+          />
+        </ScrollView>
+      )}
+      <View style={[styles.rowBetween, { marginTop: 14 }]}>
+        <PressableScale onPress={onClose} style={{ padding: 10 }}>
+          <Text style={{ color: ui.textMuted }}>取消</Text>
+        </PressableScale>
+        <PressableScale style={styles.primaryBtn} onPress={handleInstall}>
+          <Text style={{ color: ui.onPrimary, fontWeight: '800' }}>安装</Text>
+        </PressableScale>
       </View>
-    </Modal>
+    </Sheet>
   );
 }
 
@@ -376,11 +376,10 @@ export function GitDiffReviewModal({
       .catch(() => setFiles([]));
   }, [session?.sessionId]);
 
-  if (!session) return null;
   const activeDiff = files.find((f) => f.filePath === selectedFile);
 
   const sendReviewToSession = async () => {
-    if (!reviewComment.trim()) return;
+    if (!session || !reviewComment.trim()) return;
     const msg = `请针对文件 \`${selectedFile}\`${selectedLineSnippet ? ` 中代码行 \`${selectedLineSnippet.trim()}\`` : ''} 进行以下修改：${reviewComment.trim()}`;
     await callRpc('pty.input', {
       sessionId: session.sessionId,
@@ -393,88 +392,90 @@ export function GitDiffReviewModal({
   };
 
   return (
-    <Modal visible={Boolean(session)} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={styles.backdrop}>
-        <View style={[styles.sheet, { paddingBottom: Math.max(16, insets.bottom) }]}>
-          <Text style={styles.title}>代码变更 · {files.length}</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ maxHeight: 38 }}>
-            <View style={styles.rowCenter}>
-              {files.map((f) => (
-                <TouchableOpacity
-                  key={f.filePath}
-                  style={[styles.chip, selectedFile === f.filePath && { borderColor: ui.primary }]}
-                  onPress={() => setSelectedFile(f.filePath)}
-                >
-                  <Text style={styles.chipText}>
-                    {f.filePath.split('/').pop()} (+{f.additions}/-{f.deletions})
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-          </ScrollView>
-
-          <ScrollView style={styles.diffBox}>
-            {activeDiff ? (
-              activeDiff.patch.split('\n').map((line, i) => {
-                const isAdd = line.startsWith('+') && !line.startsWith('+++');
-                const isDel = line.startsWith('-') && !line.startsWith('---');
-                return (
-                  <TouchableOpacity key={i} onPress={() => setSelectedLineSnippet(line)}>
-                    <Text
-                      style={[
-                        styles.diffLine,
-                        isAdd && { backgroundColor: ui.diffAddBg, color: ui.diffAddText },
-                        isDel && { backgroundColor: ui.diffDelBg, color: ui.diffDelText },
-                      ]}
-                    >
-                      {line}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })
-            ) : (
-              <Text style={{ color: ui.textMuted, padding: 12 }}>暂无变更</Text>
-            )}
-          </ScrollView>
-
-          {selectedLineSnippet ? (
-            <Text style={{ color: ui.accentText, fontSize: 13 }} numberOfLines={1}>
-              已选行: {selectedLineSnippet}
-            </Text>
-          ) : null}
-
-          <View style={styles.rowCenter}>
-            <TextInput
-              style={[styles.input, { flex: 1 }]}
-              value={reviewComment}
-              onChangeText={setReviewComment}
-              placeholder="输入修改意见"
-              placeholderTextColor={ui.textMuted}
-            />
-            <TouchableOpacity style={styles.primaryBtn} onPress={sendReviewToSession}>
-              <Text style={{ color: ui.onPrimary, fontWeight: '700' }}>发回</Text>
-            </TouchableOpacity>
-          </View>
-
-          <TouchableOpacity onPress={onClose} style={{ alignSelf: 'center', paddingTop: 8 }}>
-            <Text style={{ color: ui.textMuted }}>关闭</Text>
-          </TouchableOpacity>
+    <Sheet
+      variant="bottom"
+      visible={Boolean(session)}
+      onClose={onClose}
+      contentStyle={[styles.sheet, { paddingBottom: Math.max(16, insets.bottom) }]}
+    >
+      <Text style={styles.title}>代码变更 · {files.length}</Text>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ maxHeight: 38 }}>
+        <View style={styles.rowCenter}>
+          {files.map((f) => (
+            <PressableScale
+              key={f.filePath}
+              style={[styles.chip, selectedFile === f.filePath && { borderColor: ui.primary }]}
+              onPress={() => setSelectedFile(f.filePath)}
+            >
+              <Text style={styles.chipText}>
+                {f.filePath.split('/').pop()} (+{f.additions}/-{f.deletions})
+              </Text>
+            </PressableScale>
+          ))}
         </View>
+      </ScrollView>
+
+      <ScrollView style={styles.diffBox}>
+        {activeDiff ? (
+          activeDiff.patch.split('\n').map((line, i) => {
+            const isAdd = line.startsWith('+') && !line.startsWith('+++');
+            const isDel = line.startsWith('-') && !line.startsWith('---');
+            return (
+              <PressableScale key={i} scaleTo={0.99} onPress={() => setSelectedLineSnippet(line)}>
+                <Text
+                  style={[
+                    styles.diffLine,
+                    isAdd && { backgroundColor: ui.diffAddBg, color: ui.diffAddText },
+                    isDel && { backgroundColor: ui.diffDelBg, color: ui.diffDelText },
+                  ]}
+                >
+                  {line}
+                </Text>
+              </PressableScale>
+            );
+          })
+        ) : (
+          <Text style={{ color: ui.textMuted, padding: 12 }}>暂无变更</Text>
+        )}
+      </ScrollView>
+
+      {selectedLineSnippet ? (
+        <Text style={{ color: ui.accentText, fontSize: 13 }} numberOfLines={1}>
+          已选行: {selectedLineSnippet}
+        </Text>
+      ) : null}
+
+      <View style={styles.rowCenter}>
+        <TextInput
+          style={[styles.input, { flex: 1 }]}
+          value={reviewComment}
+          onChangeText={setReviewComment}
+          placeholder="输入修改意见"
+          placeholderTextColor={ui.textMuted}
+        />
+        <PressableScale style={styles.primaryBtn} onPress={sendReviewToSession}>
+          <Text style={{ color: ui.onPrimary, fontWeight: '700' }}>发回</Text>
+        </PressableScale>
       </View>
-    </Modal>
+
+      <PressableScale onPress={onClose} style={{ alignSelf: 'center', paddingTop: 8 }}>
+        <Text style={{ color: ui.textMuted }}>关闭</Text>
+      </PressableScale>
+    </Sheet>
   );
 }
 
 const createStyles = (ui: UiColors) => StyleSheet.create({
-  backdrop: { flex: 1, backgroundColor: ui.scrim, justifyContent: 'flex-end' },
   sheet: {
     maxHeight: '90%',
     backgroundColor: ui.surface,
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    padding: 16,
+    borderTopLeftRadius: RADIUS.xl,
+    borderTopRightRadius: RADIUS.xl,
+    paddingHorizontal: 16,
+    paddingTop: 4,
+    paddingBottom: 16,
     gap: 8,
-    borderTopWidth: 1,
+    borderTopWidth: StyleSheet.hairlineWidth,
     borderColor: ui.border,
   },
   title: { ...TYPOGRAPHY.sectionTitle, color: ui.text, marginBottom: 4 },

@@ -1,18 +1,22 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
   RefreshControl,
   ScrollView,
   StyleSheet,
   Switch,
   Text,
   TextInput,
-  TouchableOpacity,
   View,
 } from 'react-native';
+import Animated, {
+  FadeOut,
+  LinearTransition,
+  interpolate,
+  useAnimatedScrollHandler,
+  useAnimatedStyle,
+  useSharedValue,
+} from 'react-native-reanimated';
 import type {
   AgentAccountSlot,
   AgentProfileConfig,
@@ -21,14 +25,24 @@ import type {
   PipelineRunState,
   TerminalSessionSummary,
 } from '@agent-mobile/protocol';
+import { useStableSafeAreaInsets } from '../layoutHooks';
+import { enterUp, haptic } from '../motion';
 import { EMPTY_HISTORY_LIST, useAgentMobileStore } from '../store';
-import { RADIUS, SPACING, TYPOGRAPHY, useAppTheme, type UiColors } from '../theme';
+import {
+  RADIUS,
+  SPACING,
+  TYPOGRAPHY,
+  cardElevation,
+  useAppTheme,
+  type UiColors,
+} from '../theme';
 import {
   formatLocalDateTime,
   formatProjectLabel,
   formatReadableSessionTitle,
 } from '../sessionFormat';
 import { AppIcon } from './AppIcons';
+import { PressableScale, PulseDot, Sheet } from './motion';
 
 export function AgentSessionsScreen({
   agent,
@@ -38,7 +52,22 @@ export function AgentSessionsScreen({
   onRequestHandoff: (session: TerminalSessionSummary) => void;
 }) {
   const { ui } = useAppTheme();
+  const insets = useStableSafeAreaInsets();
   const styles = useMemo(() => createStyles(ui), [ui]);
+
+  const scrollY = useSharedValue(0);
+  const scrollHandler = useAnimatedScrollHandler({
+    onScroll: (e) => {
+      'worklet';
+      scrollY.value = e.contentOffset.y;
+    },
+  });
+  const headerHairlineStyle = useAnimatedStyle(() => {
+    'worklet';
+    return {
+      opacity: interpolate(scrollY.value, [0, 12], [0, 1], 'clamp'),
+    };
+  });
 
   const snapshot = useAgentMobileStore((s) => s.snapshot);
   const historyByAgent = useAgentMobileStore((s) => s.historyByAgent);
@@ -153,6 +182,7 @@ export function AgentSessionsScreen({
       setShowCreateModal(false);
       setInitialPrompt('');
       setWorktreeBranch('');
+      haptic.success();
       openSessionWorkspace(res.session.sessionId);
     } catch (err) {
       Alert.alert('启动失败', err instanceof Error ? err.message : '无法启动会话');
@@ -188,6 +218,7 @@ export function AgentSessionsScreen({
     if (!firstAct) return;
     try {
       await callRpc('pty.key', { sessionId: s.sessionId, sequence: firstAct.keysToSend });
+      haptic.success();
     } catch (err) {
       Alert.alert('操作失败', err instanceof Error ? err.message : '');
     }
@@ -243,22 +274,22 @@ export function AgentSessionsScreen({
             <Text style={styles.pageTitle} numberOfLines={1}>会话</Text>
           </View>
           <View style={styles.rowCenter}>
-            <TouchableOpacity
+            <PressableScale
               style={styles.outlineBtn}
               activeOpacity={0.78}
               onPress={() => setShowPipelineModal(true)}
             >
               <AppIcon name="workflow" size={15} color={ui.textSecondary} />
               <Text style={styles.outlineBtnText}>编排</Text>
-            </TouchableOpacity>
-            {activeSessions.length > 0 && <TouchableOpacity
+            </PressableScale>
+            {activeSessions.length > 0 && <PressableScale
               style={[styles.newBtn, { backgroundColor: ui.primary }]}
               activeOpacity={0.85}
               onPress={openNewSessionSheet}
             >
               <AppIcon name="plus" size={15} color="#FFFFFF" />
               <Text style={styles.newBtnText}>新建</Text>
-            </TouchableOpacity>}
+            </PressableScale>}
           </View>
         </View>
 
@@ -271,7 +302,7 @@ export function AgentSessionsScreen({
             const waiting = running.filter(s => s.status === 'waiting_input').length;
             const hasExternalActive = (historyByAgent[item.id] ?? EMPTY_HISTORY_LIST).some(h => h.externallyActive);
             return (
-              <TouchableOpacity key={item.id} accessibilityRole="tab" accessibilityState={{ selected }}
+              <PressableScale key={item.id} accessibilityRole="tab" accessibilityState={{ selected }}
                 accessibilityLabel={item.displayName} onLayout={e => {
                   if (selected) tabsRef.current?.scrollTo({ x: Math.max(0, e.nativeEvent.layout.x - 100), animated: false });
                 }}
@@ -282,18 +313,21 @@ export function AgentSessionsScreen({
                 </Text>
                 {waiting > 0 ? <Text style={styles.pending}>{waiting}</Text> :
                   (running.length > 0 || hasExternalActive) ? <View style={styles.readyDot} /> : null}
-              </TouchableOpacity>
+              </PressableScale>
             );
           })}
         </ScrollView>
+        <Animated.View style={[styles.headerHairline, headerHairlineStyle]} />
       </View>
 
-      <ScrollView
+      <Animated.ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
         contentInsetAdjustmentBehavior="never"
         automaticallyAdjustContentInsets={false}
         showsVerticalScrollIndicator={false}
+        scrollEventThrottle={16}
+        onScroll={scrollHandler}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -302,24 +336,25 @@ export function AgentSessionsScreen({
           />
         }
       >
-        {defaultAccount && <TouchableOpacity style={styles.accountStrip} onPress={() => setActiveTab({ kind: 'quota' })}>
+        {defaultAccount && <PressableScale style={styles.accountStrip} scaleTo={0.98} onPress={() => setActiveTab({ kind: 'quota' })}>
           <Text numberOfLines={1} style={styles.accountStripText}>{defaultAccount.label}</Text>
           {!!fiveHourWindow && <Text style={styles.accountLink}>{fiveHourWindow.label} 剩余 {Math.max(0, 100 - fiveHourWindow.usedPercent).toFixed(0)}%</Text>}
           <AppIcon name="chevronRight" size={16} color={ui.textMuted} />
-        </TouchableOpacity>}
+        </PressableScale>}
         {activePipelines.map((pipe) => (
           <View key={pipe.runId} style={styles.pipelineCard}>
             <View style={styles.rowBetween}>
               <Text style={styles.pipeTitle} numberOfLines={1}>
                 {pipe.pipelineName} ({pipe.currentStepIndex + 1}/{pipe.totalSteps})
               </Text>
-              <TouchableOpacity
+              <PressableScale
                 style={styles.approveChip}
                 activeOpacity={0.82}
+                haptic="medium"
                 onPress={() => handleAdvancePipeline(pipe.runId)}
               >
                 <Text style={styles.approveChipText}>下一棒</Text>
-              </TouchableOpacity>
+              </PressableScale>
             </View>
           </View>
         ))}
@@ -337,17 +372,17 @@ export function AgentSessionsScreen({
                 暂无手机端活跃会话
               </Text>
             </View>
-            <TouchableOpacity
+            <PressableScale
               style={[styles.compactNewBtn, { backgroundColor: ui.primary }]}
               activeOpacity={0.85}
               onPress={openNewSessionSheet}
             >
               <AppIcon name="plus" size={14} color="#FFFFFF" />
               <Text style={styles.newBtnText}>新建 {agent.shortLabel}</Text>
-            </TouchableOpacity>
+            </PressableScale>
           </View>
         ) : (
-          activeSessions.map((sess) => {
+          activeSessions.map((sess, idx) => {
             const isWaiting = sess.status === 'waiting_input';
             const isWorking = sess.status === 'working';
             const dotColor = isWaiting
@@ -379,87 +414,96 @@ export function AgentSessionsScreen({
             const updatedLabel = formatLocalDateTime(sess.updatedAt);
 
             return (
-              <TouchableOpacity
+              <Animated.View
                 key={sess.sessionId}
-                style={[styles.sessionCard, isWaiting && styles.sessionCardWaiting]}
-                activeOpacity={0.82}
-                onPress={() => openSessionWorkspace(sess.sessionId)}
+                entering={enterUp(idx)}
+                exiting={FadeOut.duration(180)}
+                layout={LinearTransition.springify().damping(24).stiffness(220)}
               >
-                <View style={styles.cardHeaderRow}>
-                  <Text style={styles.sessionTitle} numberOfLines={2}>
-                    {displayTitle}
-                  </Text>
-                  <View style={[styles.statusPill, { backgroundColor: statusBg }]}>
-                    <View style={[styles.statusDot, { backgroundColor: dotColor }]} />
-                    <Text style={[styles.statusPillText, { color: statusTextColor }]}>
-                      {statusLabel}
+                <PressableScale
+                  style={[styles.sessionCard, isWaiting && styles.sessionCardWaiting]}
+                  scaleTo={0.98}
+                  activeOpacity={0.82}
+                  onPress={() => openSessionWorkspace(sess.sessionId)}
+                >
+                  <View style={styles.cardHeaderRow}>
+                    <Text style={styles.sessionTitle} numberOfLines={2}>
+                      {displayTitle}
                     </Text>
+                    <View style={[styles.statusPill, { backgroundColor: statusBg }]}>
+                      <PulseDot color={dotColor} size={7} active={isWorking} ringScale={2} />
+                      <Text style={[styles.statusPillText, { color: statusTextColor }]}>
+                        {statusLabel}
+                      </Text>
+                    </View>
                   </View>
-                </View>
 
-                <View style={styles.tagsRow}>
-                  <View style={styles.tagChip}>
-                    <AppIcon name="folder" size={12} color={ui.textMuted} />
-                    <Text numberOfLines={1} style={styles.tagChipText}>{projectLabel}</Text>
-                  </View>
-                  {sess.gitBranch ? (
+                  <View style={styles.tagsRow}>
                     <View style={styles.tagChip}>
-                      <AppIcon name="branch" size={12} color={ui.textMuted} />
-                      <Text numberOfLines={1} style={styles.tagChipText}>
-                        {sess.gitBranch}
-                        {sess.isWorktree ? ' · WT' : ''}
-                      </Text>
+                      <AppIcon name="folder" size={12} color={ui.textMuted} />
+                      <Text numberOfLines={1} style={styles.tagChipText}>{projectLabel}</Text>
                     </View>
-                  ) : null}
-                  {sess.pinnedAccountLabel ? (
-                    <View style={[styles.tagChip, { backgroundColor: ui.primarySoft }]}>
-                      <Text style={[styles.tagChipText, { color: ui.accentText }]}>
-                        {sess.pinnedAccountLabel}
-                      </Text>
-                    </View>
-                  ) : null}
-                  {!!updatedLabel && (
-                    <Text style={styles.sessionTimeText}>{updatedLabel}</Text>
-                  )}
-                </View>
-
-                {!!(sess.pendingApproval?.summary || sess.lastLinePreview) && (
-                  <Text style={styles.previewMono} numberOfLines={2}>
-                    {sess.pendingApproval ? sess.pendingApproval.summary : sess.lastLinePreview}
-                  </Text>
-                )}
-
-                <View style={styles.cardFooter}>
-                  {isWaiting && sess.pendingApproval ? (
-                    <TouchableOpacity
-                      style={styles.approveChip}
-                      activeOpacity={0.82}
-                      onPress={() => handleQuickApprove(sess)}
-                    >
-                      <Text style={styles.approveChipText}>允许执行</Text>
-                    </TouchableOpacity>
-                  ) : (
-                    <View />
-                  )}
-                  <View style={styles.rowCenter}>
-                    <TouchableOpacity
-                      style={styles.cardActionBtn}
-                      activeOpacity={0.78}
-                      onPress={() => onRequestHandoff(sess)}
-                    >
-                      <AppIcon name="transfer" size={13} color={ui.textSecondary} />
-                      <Text style={styles.cardActionText}>转移</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.cardActionBtn}
-                      activeOpacity={0.78}
-                      onPress={() => handleKillSession(sess.sessionId)}
-                    >
-                      <Text style={[styles.cardActionText, { color: ui.danger }]}>关闭</Text>
-                    </TouchableOpacity>
+                    {sess.gitBranch ? (
+                      <View style={styles.tagChip}>
+                        <AppIcon name="branch" size={12} color={ui.textMuted} />
+                        <Text numberOfLines={1} style={styles.tagChipText}>
+                          {sess.gitBranch}
+                          {sess.isWorktree ? ' · WT' : ''}
+                        </Text>
+                      </View>
+                    ) : null}
+                    {sess.pinnedAccountLabel ? (
+                      <View style={[styles.tagChip, { backgroundColor: ui.primarySoft }]}>
+                        <Text style={[styles.tagChipText, { color: ui.accentText }]}>
+                          {sess.pinnedAccountLabel}
+                        </Text>
+                      </View>
+                    ) : null}
+                    {!!updatedLabel && (
+                      <Text style={styles.sessionTimeText}>{updatedLabel}</Text>
+                    )}
                   </View>
-                </View>
-              </TouchableOpacity>
+
+                  {!!(sess.pendingApproval?.summary || sess.lastLinePreview) && (
+                    <Text style={styles.previewMono} numberOfLines={2}>
+                      {sess.pendingApproval ? sess.pendingApproval.summary : sess.lastLinePreview}
+                    </Text>
+                  )}
+
+                  <View style={styles.cardFooter}>
+                    {isWaiting && sess.pendingApproval ? (
+                      <PressableScale
+                        style={styles.approveChip}
+                        activeOpacity={0.82}
+                        haptic="medium"
+                        onPress={() => handleQuickApprove(sess)}
+                      >
+                        <Text style={styles.approveChipText}>允许执行</Text>
+                      </PressableScale>
+                    ) : (
+                      <View />
+                    )}
+                    <View style={styles.rowCenter}>
+                      <PressableScale
+                        style={styles.cardActionBtn}
+                        activeOpacity={0.78}
+                        onPress={() => onRequestHandoff(sess)}
+                      >
+                        <AppIcon name="transfer" size={13} color={ui.textSecondary} />
+                        <Text style={styles.cardActionText}>转移</Text>
+                      </PressableScale>
+                      <PressableScale
+                        style={styles.cardActionBtn}
+                        activeOpacity={0.78}
+                        haptic="warning"
+                        onPress={() => handleKillSession(sess.sessionId)}
+                      >
+                        <Text style={[styles.cardActionText, { color: ui.danger }]}>关闭</Text>
+                      </PressableScale>
+                    </View>
+                  </View>
+                </PressableScale>
+              </Animated.View>
             );
           })
         )}
@@ -468,50 +512,52 @@ export function AgentSessionsScreen({
           <>
             <View style={[styles.sectionHeaderRow, { marginTop: SPACING.lg }]}>
               <View style={styles.rowCenter}>
-                <View style={[styles.statusDot, { backgroundColor: ui.success }]} />
+                <PulseDot color={ui.success} size={7} active />
                 <Text style={styles.sectionHeader}>电脑端运行中</Text>
               </View>
               <Text style={[styles.sectionCount, { backgroundColor: ui.successSoft, color: ui.success }]}>
                 {externalActiveSessions.length}
               </Text>
             </View>
-            <View style={[styles.groupedCard, { borderColor: ui.success }]}>
+            <View style={[styles.groupedCard, { borderWidth: 1, borderColor: ui.success }]}>
               {externalActiveSessions.map((h, idx) => {
                 const displayTitle = formatReadableSessionTitle(h.title, h.cwd, agent.shortLabel);
                 const projectLabel = formatProjectLabel(h.cwd);
                 const updatedLabel = formatLocalDateTime(h.updatedAt);
                 return (
-                  <TouchableOpacity
-                    key={h.resumeId}
-                    style={[
-                      styles.historyRow,
-                      idx < externalActiveSessions.length - 1 && styles.historyRowDivider,
-                    ]}
-                    activeOpacity={0.75}
-                    onPress={() => confirmAndResumeExternal(h, displayTitle)}
-                  >
-                    <View style={styles.historyContent}>
-                      <Text style={styles.historyTitle} numberOfLines={2}>
-                        {displayTitle}
-                      </Text>
-                      <View style={styles.historyMetaRow}>
-                        <View style={styles.historyProjectChip}>
-                          <AppIcon name="folder" size={11} color={ui.textMuted} />
-                          <Text style={styles.historyProjectText} numberOfLines={1}>
-                            {projectLabel}
-                          </Text>
+                  <Animated.View key={h.resumeId} entering={enterUp(idx)}>
+                    <PressableScale
+                      scaleTo={0.98}
+                      style={[
+                        styles.historyRow,
+                        idx < externalActiveSessions.length - 1 && styles.historyRowDivider,
+                      ]}
+                      activeOpacity={0.75}
+                      onPress={() => confirmAndResumeExternal(h, displayTitle)}
+                    >
+                      <View style={styles.historyContent}>
+                        <Text style={styles.historyTitle} numberOfLines={2}>
+                          {displayTitle}
+                        </Text>
+                        <View style={styles.historyMetaRow}>
+                          <View style={styles.historyProjectChip}>
+                            <AppIcon name="folder" size={11} color={ui.textMuted} />
+                            <Text style={styles.historyProjectText} numberOfLines={1}>
+                              {projectLabel}
+                            </Text>
+                          </View>
+                          {!!updatedLabel && (
+                            <Text style={styles.historyTime} numberOfLines={1}>
+                              {updatedLabel}
+                            </Text>
+                          )}
                         </View>
-                        {!!updatedLabel && (
-                          <Text style={styles.historyTime} numberOfLines={1}>
-                            {updatedLabel}
-                          </Text>
-                        )}
                       </View>
-                    </View>
-                    <View style={[styles.resumePill, { backgroundColor: ui.successSoft }]}>
-                      <Text style={[styles.resumeLink, { color: ui.success }]}>继续</Text>
-                    </View>
-                  </TouchableOpacity>
+                      <View style={[styles.resumePill, { backgroundColor: ui.successSoft }]}>
+                        <Text style={[styles.resumeLink, { color: ui.success }]}>继续</Text>
+                      </View>
+                    </PressableScale>
+                  </Animated.View>
                 );
               })}
             </View>
@@ -535,262 +581,249 @@ export function AgentSessionsScreen({
                   const projectLabel = formatProjectLabel(h.cwd);
                   const updatedLabel = formatLocalDateTime(h.updatedAt);
                   return (
-                    <TouchableOpacity
-                      key={h.resumeId}
-                      style={[
-                        styles.historyRow,
-                        idx < pastHistorySessions.length - 1 && styles.historyRowDivider,
-                      ]}
-                      activeOpacity={0.75}
-                      onPress={() => handleResumeHistory(h, displayTitle)}
-                    >
-                      <View style={styles.historyContent}>
-                        <Text style={styles.historyTitle} numberOfLines={2}>
-                          {displayTitle}
-                        </Text>
-                        <View style={styles.historyMetaRow}>
-                          <View style={styles.historyProjectChip}>
-                            <AppIcon name="folder" size={11} color={ui.textMuted} />
-                            <Text style={styles.historyProjectText} numberOfLines={1}>
-                              {projectLabel}
-                            </Text>
+                    <Animated.View key={h.resumeId} entering={enterUp(idx)}>
+                      <PressableScale
+                        scaleTo={0.98}
+                        style={[
+                          styles.historyRow,
+                          idx < pastHistorySessions.length - 1 && styles.historyRowDivider,
+                        ]}
+                        activeOpacity={0.75}
+                        onPress={() => handleResumeHistory(h, displayTitle)}
+                      >
+                        <View style={styles.historyContent}>
+                          <Text style={styles.historyTitle} numberOfLines={2}>
+                            {displayTitle}
+                          </Text>
+                          <View style={styles.historyMetaRow}>
+                            <View style={styles.historyProjectChip}>
+                              <AppIcon name="folder" size={11} color={ui.textMuted} />
+                              <Text style={styles.historyProjectText} numberOfLines={1}>
+                                {projectLabel}
+                              </Text>
+                            </View>
+                            {!!updatedLabel && (
+                              <Text style={styles.historyTime} numberOfLines={1}>
+                                {updatedLabel}
+                              </Text>
+                            )}
                           </View>
-                          {!!updatedLabel && (
-                            <Text style={styles.historyTime} numberOfLines={1}>
-                              {updatedLabel}
-                            </Text>
-                          )}
                         </View>
-                      </View>
-                      <View style={styles.resumePill}>
-                        <Text style={styles.resumeLink}>恢复</Text>
-                      </View>
-                    </TouchableOpacity>
+                        <View style={styles.resumePill}>
+                          <Text style={styles.resumeLink}>恢复</Text>
+                        </View>
+                      </PressableScale>
+                    </Animated.View>
                   );
                 })}
               </View>
             )}
           </>
         )}
-      </ScrollView>
+      </Animated.ScrollView>
 
       {/* 新建会话抽屉 */}
-      <Modal
+      <Sheet
+        variant="bottom"
         visible={showCreateModal}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setShowCreateModal(false)}
+        onClose={() => setShowCreateModal(false)}
+        contentStyle={[styles.modalSheet, { paddingBottom: Math.max(SPACING.xl, insets.bottom) }]}
       >
-        <KeyboardAvoidingView
-          style={styles.modalBackdrop}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        >
-          <View style={styles.modalSheet}>
-            <View style={styles.grabber} />
-            <View style={styles.rowBetween}>
-              <Text style={styles.modalTitle}>新建 {agent.displayName} 会话</Text>
-              <TouchableOpacity style={styles.modalCloseBtn} onPress={() => setShowCreateModal(false)}>
-                <AppIcon name="close" size={18} color={ui.textMuted} />
-              </TouchableOpacity>
-            </View>
+        <View style={styles.rowBetween}>
+          <Text style={styles.modalTitle}>新建 {agent.displayName} 会话</Text>
+          <PressableScale style={styles.modalCloseBtn} onPress={() => setShowCreateModal(false)}>
+            <AppIcon name="close" size={18} color={ui.textMuted} />
+          </PressableScale>
+        </View>
 
-            <ScrollView style={{ maxHeight: 460 }} showsVerticalScrollIndicator={false}>
-              <Text style={styles.fieldLabel}>工作目录</Text>
-              <View style={styles.rowCenter}>
-                <TextInput
-                  style={[styles.modalInput, { flex: 1 }]}
-                  value={cwdInput}
-                  onChangeText={setCwdInput}
-                  onBlur={() => browseToDir(cwdInput)}
-                  autoCapitalize="none"
-                />
-                {dirListing?.parentPath && (
-                  <TouchableOpacity
-                    style={styles.outlineBtn}
-                    onPress={() => browseToDir(dirListing.parentPath!)}
-                  >
-                    <Text style={styles.outlineBtnText}>上级</Text>
-                  </TouchableOpacity>
-                )}
-              </View>
-
-              {dirListing && dirListing.subdirs.length > 0 && (
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  style={{ marginTop: SPACING.sm }}
-                >
-                  <View style={styles.rowCenter}>
-                    {dirListing.subdirs.slice(0, 16).map((d) => (
-                      <TouchableOpacity
-                        key={d.path}
-                        style={styles.dirChip}
-                        onPress={() => browseToDir(d.path)}
-                      >
-                        <AppIcon
-                          name={d.isGitRepo ? 'branch' : 'folder'}
-                          size={12}
-                          color={ui.textMuted}
-                        />
-                        <Text style={styles.dirChipText}>{d.name}</Text>
-                      </TouchableOpacity>
-                    ))}
-                  </View>
-                </ScrollView>
-              )}
-
-              {agentAccounts.length > 0 && (
-                <>
-                  <Text style={styles.fieldLabel}>绑定账号</Text>
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                    <View style={styles.rowCenter}>
-                      {agentAccounts.map((acc: AgentAccountSlot) => {
-                        const active = selectedSlotId === acc.slotId;
-                        return (
-                          <TouchableOpacity
-                            key={acc.slotId}
-                            style={[
-                              styles.dirChip,
-                              active && { borderColor: ui.primary, backgroundColor: ui.primarySoft },
-                            ]}
-                            onPress={() => setSelectedSlotId(acc.slotId)}
-                          >
-                            <Text
-                              style={[
-                                styles.dirChipText,
-                                active && { color: ui.accentText, fontWeight: '700' },
-                              ]}
-                            >
-                              {acc.label}
-                              {acc.quotaWindows[0] ? ` · ${acc.quotaWindows[0].usedPercent}%` : ''}
-                            </Text>
-                          </TouchableOpacity>
-                        );
-                      })}
-                    </View>
-                  </ScrollView>
-                </>
-              )}
-
-              <View style={[styles.rowBetween, { marginTop: SPACING.md }]}>
-                <Text style={styles.switchLabel}>使用独立 Git Worktree</Text>
-                <Switch value={useWorktree} onValueChange={setUseWorktree} />
-              </View>
-              {useWorktree && (
-                <TextInput
-                  style={[styles.modalInput, { marginTop: SPACING.sm }]}
-                  value={worktreeBranch}
-                  onChangeText={setWorktreeBranch}
-                  placeholder="新分支名，如 feat/mobile-fix"
-                  placeholderTextColor={ui.textMuted}
-                  autoCapitalize="none"
-                />
-              )}
-
-              <Text style={styles.fieldLabel}>初始指令（可选）</Text>
-              <TextInput
-                style={[styles.modalInput, { minHeight: 72, textAlignVertical: 'top' }]}
-                value={initialPrompt}
-                onChangeText={setInitialPrompt}
-                placeholder="启动后自动发送的任务内容"
-                placeholderTextColor={ui.textMuted}
-                multiline
-              />
-            </ScrollView>
-
-            <View style={styles.modalActions}>
-              <TouchableOpacity
-                style={styles.cancelBtn}
-                onPress={() => setShowCreateModal(false)}
+        <ScrollView style={{ maxHeight: 460 }} showsVerticalScrollIndicator={false}>
+          <Text style={styles.fieldLabel}>工作目录</Text>
+          <View style={styles.rowCenter}>
+            <TextInput
+              style={[styles.modalInput, { flex: 1 }]}
+              value={cwdInput}
+              onChangeText={setCwdInput}
+              onBlur={() => browseToDir(cwdInput)}
+              autoCapitalize="none"
+            />
+            {dirListing?.parentPath && (
+              <PressableScale
+                style={styles.outlineBtn}
+                onPress={() => browseToDir(dirListing.parentPath!)}
               >
-                <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.textSecondary }]}>取消</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.confirmBtn, { backgroundColor: ui.primary }]}
-                onPress={handleCreateSession}
-              >
-                <Text style={[TYPOGRAPHY.bodyMedium, { color: '#FFFFFF' }]}>启动会话</Text>
-              </TouchableOpacity>
-            </View>
+                <Text style={styles.outlineBtnText}>上级</Text>
+              </PressableScale>
+            )}
           </View>
-        </KeyboardAvoidingView>
-      </Modal>
+
+          {dirListing && dirListing.subdirs.length > 0 && (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={{ marginTop: SPACING.sm }}
+            >
+              <View style={styles.rowCenter}>
+                {dirListing.subdirs.slice(0, 16).map((d) => (
+                  <PressableScale
+                    key={d.path}
+                    style={styles.dirChip}
+                    onPress={() => browseToDir(d.path)}
+                  >
+                    <AppIcon
+                      name={d.isGitRepo ? 'branch' : 'folder'}
+                      size={12}
+                      color={ui.textMuted}
+                    />
+                    <Text style={styles.dirChipText}>{d.name}</Text>
+                  </PressableScale>
+                ))}
+              </View>
+            </ScrollView>
+          )}
+
+          {agentAccounts.length > 0 && (
+            <>
+              <Text style={styles.fieldLabel}>绑定账号</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                <View style={styles.rowCenter}>
+                  {agentAccounts.map((acc: AgentAccountSlot) => {
+                    const active = selectedSlotId === acc.slotId;
+                    return (
+                      <PressableScale
+                        key={acc.slotId}
+                        style={[
+                          styles.dirChip,
+                          active && { borderColor: ui.primary, backgroundColor: ui.primarySoft },
+                        ]}
+                        onPress={() => setSelectedSlotId(acc.slotId)}
+                      >
+                        <Text
+                          style={[
+                            styles.dirChipText,
+                            active && { color: ui.accentText, fontWeight: '700' },
+                          ]}
+                        >
+                          {acc.label}
+                          {acc.quotaWindows[0] ? ` · ${acc.quotaWindows[0].usedPercent}%` : ''}
+                        </Text>
+                      </PressableScale>
+                    );
+                  })}
+                </View>
+              </ScrollView>
+            </>
+          )}
+
+          <View style={[styles.rowBetween, { marginTop: SPACING.md }]}>
+            <Text style={styles.switchLabel}>使用独立 Git Worktree</Text>
+            <Switch value={useWorktree} onValueChange={setUseWorktree} />
+          </View>
+          {useWorktree && (
+            <TextInput
+              style={[styles.modalInput, { marginTop: SPACING.sm }]}
+              value={worktreeBranch}
+              onChangeText={setWorktreeBranch}
+              placeholder="新分支名，如 feat/mobile-fix"
+              placeholderTextColor={ui.textMuted}
+              autoCapitalize="none"
+            />
+          )}
+
+          <Text style={styles.fieldLabel}>初始指令（可选）</Text>
+          <TextInput
+            style={[styles.modalInput, { minHeight: 72, textAlignVertical: 'top' }]}
+            value={initialPrompt}
+            onChangeText={setInitialPrompt}
+            placeholder="启动后自动发送的任务内容"
+            placeholderTextColor={ui.textMuted}
+            multiline
+          />
+        </ScrollView>
+
+        <View style={styles.modalActions}>
+          <PressableScale
+            style={styles.cancelBtn}
+            onPress={() => setShowCreateModal(false)}
+          >
+            <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.textSecondary }]}>取消</Text>
+          </PressableScale>
+          <PressableScale
+            style={[styles.confirmBtn, { backgroundColor: ui.primary }]}
+            onPress={handleCreateSession}
+          >
+            <Text style={[TYPOGRAPHY.bodyMedium, { color: '#FFFFFF' }]}>启动会话</Text>
+          </PressableScale>
+        </View>
+      </Sheet>
 
       {/* 多 Agent 编排抽屉 */}
-      <Modal
+      <Sheet
+        variant="bottom"
         visible={showPipelineModal}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setShowPipelineModal(false)}
+        onClose={() => setShowPipelineModal(false)}
+        contentStyle={[styles.modalSheet, { paddingBottom: Math.max(SPACING.xl, insets.bottom) }]}
       >
-        <KeyboardAvoidingView
-          style={styles.modalBackdrop}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        >
-          <View style={styles.modalSheet}>
-            <View style={styles.grabber} />
-            <View style={styles.rowBetween}>
-              <Text style={styles.modalTitle}>多 Agent 编排</Text>
-              <TouchableOpacity
-                style={styles.modalCloseBtn}
-                onPress={() => setShowPipelineModal(false)}
+        <View style={styles.rowBetween}>
+          <Text style={styles.modalTitle}>多 Agent 编排</Text>
+          <PressableScale
+            style={styles.modalCloseBtn}
+            onPress={() => setShowPipelineModal(false)}
+          >
+            <AppIcon name="close" size={18} color={ui.textMuted} />
+          </PressableScale>
+        </View>
+
+        <ScrollView style={{ maxHeight: 460 }} showsVerticalScrollIndicator={false}>
+          {(snapshot?.pipelines ?? []).map((tpl) => {
+            const selected = selectedPipelineId === tpl.pipelineId;
+            return (
+              <PressableScale
+                key={tpl.pipelineId}
+                scaleTo={0.98}
+                style={[
+                  styles.pipelineOption,
+                  selected && { borderColor: ui.primary, backgroundColor: ui.primarySoft },
+                ]}
+                onPress={() => setSelectedPipelineId(tpl.pipelineId)}
               >
-                <AppIcon name="close" size={18} color={ui.textMuted} />
-              </TouchableOpacity>
-            </View>
+                <Text style={styles.sessionTitle}>{tpl.name}</Text>
+                <Text style={[TYPOGRAPHY.caption, { color: ui.textMuted, marginTop: 4 }]}>
+                  {tpl.description}
+                </Text>
+              </PressableScale>
+            );
+          })}
 
-            <ScrollView style={{ maxHeight: 460 }} showsVerticalScrollIndicator={false}>
-              {(snapshot?.pipelines ?? []).map((tpl) => {
-                const selected = selectedPipelineId === tpl.pipelineId;
-                return (
-                  <TouchableOpacity
-                    key={tpl.pipelineId}
-                    style={[
-                      styles.pipelineOption,
-                      selected && { borderColor: ui.primary, backgroundColor: ui.primarySoft },
-                    ]}
-                    onPress={() => setSelectedPipelineId(tpl.pipelineId)}
-                  >
-                    <Text style={styles.sessionTitle}>{tpl.name}</Text>
-                    <Text style={[TYPOGRAPHY.caption, { color: ui.textMuted, marginTop: 4 }]}>
-                      {tpl.description}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
+          <Text style={styles.fieldLabel}>工作目录</Text>
+          <TextInput
+            style={styles.modalInput}
+            value={cwdInput}
+            onChangeText={setCwdInput}
+            autoCapitalize="none"
+          />
+          <Text style={styles.fieldLabel}>任务目标</Text>
+          <TextInput
+            style={[styles.modalInput, { minHeight: 76, textAlignVertical: 'top' }]}
+            value={pipelineGoal}
+            onChangeText={setPipelineGoal}
+            placeholder="描述需要接力完成的开发与审查任务"
+            placeholderTextColor={ui.textMuted}
+            multiline
+          />
+        </ScrollView>
 
-              <Text style={styles.fieldLabel}>工作目录</Text>
-              <TextInput
-                style={styles.modalInput}
-                value={cwdInput}
-                onChangeText={setCwdInput}
-                autoCapitalize="none"
-              />
-              <Text style={styles.fieldLabel}>任务目标</Text>
-              <TextInput
-                style={[styles.modalInput, { minHeight: 76, textAlignVertical: 'top' }]}
-                value={pipelineGoal}
-                onChangeText={setPipelineGoal}
-                placeholder="描述需要接力完成的开发与审查任务"
-                placeholderTextColor={ui.textMuted}
-                multiline
-              />
-            </ScrollView>
-
-            <View style={styles.modalActions}>
-              <TouchableOpacity
-                style={styles.cancelBtn}
-                onPress={() => setShowPipelineModal(false)}
-              >
-                <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.textSecondary }]}>取消</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={styles.confirmBtn} onPress={handleStartPipeline}>
-                <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.onPrimary }]}>启动编排</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </KeyboardAvoidingView>
-      </Modal>
+        <View style={styles.modalActions}>
+          <PressableScale
+            style={styles.cancelBtn}
+            onPress={() => setShowPipelineModal(false)}
+          >
+            <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.textSecondary }]}>取消</Text>
+          </PressableScale>
+          <PressableScale style={styles.confirmBtn} onPress={handleStartPipeline}>
+            <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.onPrimary }]}>启动编排</Text>
+          </PressableScale>
+        </View>
+      </Sheet>
     </View>
   );
 }
@@ -800,12 +833,19 @@ const createStyles = (ui: UiColors) =>
     root: { flex: 1, backgroundColor: ui.bg },
     pageHeader: {
       backgroundColor: ui.bg,
-      borderBottomWidth: 1,
-      borderBottomColor: ui.border,
       paddingHorizontal: SPACING.lg,
       paddingTop: SPACING.md,
       paddingBottom: 0,
       gap: 6,
+      position: 'relative',
+    },
+    headerHairline: {
+      position: 'absolute',
+      left: 0,
+      right: 0,
+      bottom: 0,
+      height: StyleSheet.hairlineWidth,
+      backgroundColor: ui.border,
     },
     headerTopRow: {
       flexDirection: 'row',
@@ -878,11 +918,12 @@ const createStyles = (ui: UiColors) =>
     },
     pipelineCard: {
       backgroundColor: ui.primarySoft,
-      borderColor: ui.primary,
-      borderWidth: 1,
       borderRadius: RADIUS.md,
       padding: SPACING.md,
       marginBottom: SPACING.lg,
+      ...cardElevation(ui),
+      borderColor: ui.primary,
+      borderWidth: 1,
     },
     pipeTitle: { color: ui.accentText, fontSize: 14, fontWeight: '700', flex: 1 },
     compactEmptyCard: {
@@ -891,11 +932,10 @@ const createStyles = (ui: UiColors) =>
       justifyContent: 'space-between',
       gap: SPACING.sm,
       backgroundColor: ui.surface,
-      borderColor: ui.border,
-      borderWidth: 1,
       borderRadius: RADIUS.lg,
       paddingHorizontal: SPACING.md,
       paddingVertical: 10,
+      ...cardElevation(ui),
     },
     compactEmptyText: {
       ...TYPOGRAPHY.caption,
@@ -913,22 +953,21 @@ const createStyles = (ui: UiColors) =>
     },
     emptyHistoryBox: {
       backgroundColor: ui.surface,
-      borderColor: ui.border,
-      borderWidth: 1,
       borderRadius: RADIUS.lg,
       paddingHorizontal: SPACING.lg,
       paddingVertical: SPACING.lg,
       alignItems: 'center',
+      ...cardElevation(ui),
     },
     sessionCard: {
       backgroundColor: ui.surface,
-      borderColor: ui.border,
-      borderWidth: 1,
       borderRadius: RADIUS.lg,
       padding: SPACING.lg,
       marginBottom: SPACING.md,
+      ...cardElevation(ui),
     },
     sessionCardWaiting: {
+      borderWidth: 1,
       borderColor: ui.warning,
       backgroundColor: ui.warningSoft,
     },
@@ -1011,10 +1050,8 @@ const createStyles = (ui: UiColors) =>
     cardActionText: { color: ui.textSecondary, fontSize: 13, fontWeight: '600' },
     groupedCard: {
       backgroundColor: ui.surface,
-      borderColor: ui.border,
-      borderWidth: 1,
       borderRadius: RADIUS.lg,
-      overflow: 'hidden',
+      ...cardElevation(ui),
     },
     historyRow: {
       flexDirection: 'row',
@@ -1072,28 +1109,15 @@ const createStyles = (ui: UiColors) =>
       flexShrink: 0,
     },
     resumeLink: { color: ui.accentText, fontSize: 13, fontWeight: '700' },
-    modalBackdrop: {
-      flex: 1,
-      backgroundColor: ui.scrim,
-      justifyContent: 'flex-end',
-    },
     modalSheet: {
       backgroundColor: ui.surface,
       borderTopLeftRadius: RADIUS.xl,
       borderTopRightRadius: RADIUS.xl,
       paddingHorizontal: SPACING.xl,
-      paddingTop: SPACING.sm,
+      paddingTop: 4,
       paddingBottom: SPACING.xl,
-      borderTopWidth: 1,
+      borderTopWidth: StyleSheet.hairlineWidth,
       borderColor: ui.border,
-    },
-    grabber: {
-      alignSelf: 'center',
-      width: 36,
-      height: 4,
-      borderRadius: 2,
-      backgroundColor: ui.borderStrong,
-      marginBottom: SPACING.md,
     },
     modalTitle: { ...TYPOGRAPHY.cardTitle, fontSize: 18, color: ui.text },
     modalCloseBtn: {

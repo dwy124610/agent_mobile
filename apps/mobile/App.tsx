@@ -1,17 +1,27 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
-  Modal,
   ScrollView,
   StatusBar,
   StyleSheet,
   Text,
-  TouchableOpacity,
   View,
 } from 'react-native';
 import { authenticateAsync } from 'expo-local-authentication';
 import * as SystemUI from 'expo-system-ui';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import Animated, {
+  FadeIn,
+  SlideInRight,
+  ZoomIn,
+  interpolate,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withSequence,
+  withSpring,
+} from 'react-native-reanimated';
 import { SafeAreaProvider, initialWindowMetrics } from 'react-native-safe-area-context';
 import type { TerminalSessionSummary } from '@agent-mobile/protocol';
 import { AgentSessionsScreen } from './src/components/AgentSessionsScreen';
@@ -27,9 +37,19 @@ import { PairingScreen } from './src/components/PairingScreen';
 import { QuotaAccountsScreen } from './src/components/QuotaAccountsScreen';
 import { ShellSessionsScreen } from './src/components/ShellSessionsScreen';
 import { TerminalWorkspaceScreen } from './src/components/TerminalWorkspaceScreen';
+import { PressableScale, PulseDot, Sheet } from './src/components/motion';
 import { useStableSafeAreaInsets } from './src/layoutHooks';
+import { SPRING, enterFade, enterUp, haptic } from './src/motion';
 import { useAgentMobileStore } from './src/store';
-import { RADIUS, SPACING, TYPOGRAPHY, ThemeProvider, useAppTheme, type UiColors } from './src/theme';
+import {
+  RADIUS,
+  SPACING,
+  TYPOGRAPHY,
+  ThemeProvider,
+  cardElevation,
+  useAppTheme,
+  type UiColors,
+} from './src/theme';
 
 const tabs = [
   { kind: 'agent', icon: 'sessions', label: '会话' },
@@ -37,6 +57,95 @@ const tabs = [
   { kind: 'quota', icon: 'quota', label: '额度' },
   { kind: 'config', icon: 'settings', label: '设置' },
 ] as const;
+
+function TabButton({
+  tab,
+  selected,
+  waiting,
+  ui,
+  styles,
+  onPress,
+}: {
+  tab: (typeof tabs)[number];
+  selected: boolean;
+  waiting: number;
+  ui: UiColors;
+  styles: ReturnType<typeof createStyles>;
+  onPress: () => void;
+}) {
+  const reduced = useReducedMotion();
+  const progress = useSharedValue(selected ? 1 : 0);
+  const iconScale = useSharedValue(1);
+  const prevSelected = useRef(selected);
+
+  useEffect(() => {
+    if (reduced) {
+      progress.value = selected ? 1 : 0;
+      iconScale.value = 1;
+    } else {
+      progress.value = withSpring(selected ? 1 : 0, SPRING.snappy);
+      if (selected && !prevSelected.current) {
+        iconScale.value = withSequence(
+          withSpring(1.14, SPRING.bouncy),
+          withSpring(1, SPRING.snappy),
+        );
+      }
+    }
+    prevSelected.current = selected;
+  }, [selected, reduced, progress, iconScale]);
+
+  const pillAnimStyle = useAnimatedStyle(() => {
+    'worklet';
+    return {
+      opacity: progress.value,
+      transform: [{ scaleX: interpolate(progress.value, [0, 1], [0.6, 1]) }],
+    };
+  });
+
+  const iconAnimStyle = useAnimatedStyle(() => {
+    'worklet';
+    return {
+      transform: [{ scale: iconScale.value }],
+    };
+  });
+
+  const color = selected ? ui.accentText : ui.textMuted;
+
+  return (
+    <PressableScale
+      accessibilityRole="tab"
+      accessibilityState={{ selected }}
+      accessibilityLabel={tab.label}
+      testID={'tab-' + tab.kind}
+      style={styles.tabItem}
+      scaleTo={0.94}
+      activeOpacity={0.85}
+      onPress={onPress}
+    >
+      <View style={styles.tabIconWrap}>
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.tabActivePill,
+            { backgroundColor: ui.tabActiveBg },
+            pillAnimStyle,
+          ]}
+        />
+        <Animated.View style={iconAnimStyle}>
+          <AppIcon name={tab.icon} color={color} size={22} strokeWidth={selected ? 2.1 : 1.8} />
+        </Animated.View>
+        {tab.kind === 'agent' && waiting > 0 && (
+          <Animated.View entering={ZoomIn.springify()} style={styles.waitingBadge}>
+            <Text style={styles.waitingBadgeText}>{waiting > 99 ? '99+' : waiting}</Text>
+          </Animated.View>
+        )}
+      </View>
+      <Text style={[styles.tabText, { color, fontWeight: selected ? '700' : '500' }]}>
+        {tab.label}
+      </Text>
+    </PressableScale>
+  );
+}
 
 function MainShell() {
   const { ui, isDark } = useAppTheme();
@@ -132,14 +241,14 @@ function MainShell() {
     return (
       <View style={[safeRootStyle, styles.centered, { paddingHorizontal: SPACING.xl + insets.left }]}>
         <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
-        <View style={styles.lockCard}>
+        <Animated.View entering={ZoomIn.springify().damping(18)} style={styles.lockCard}>
           <View style={styles.lockIconCircle}>
             <AppIcon name="lock" size={26} color={ui.primary} />
           </View>
           <Text style={[TYPOGRAPHY.pageTitle, { color: ui.text, marginTop: SPACING.md }]}>
             Agent Mobile
           </Text>
-          <TouchableOpacity
+          <PressableScale
             style={styles.unlockBtn}
             disabled={authenticating}
             activeOpacity={0.85}
@@ -150,6 +259,9 @@ function MainShell() {
                   promptMessage: '解锁 Agent Mobile',
                   cancelLabel: '取消',
                 });
+                if (result.success) {
+                  haptic.success();
+                }
                 setUnlocked(result.success);
               } catch {
                 setUnlocked(false);
@@ -161,8 +273,8 @@ function MainShell() {
             <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.onPrimary }]}>
               {authenticating ? '验证中…' : '解锁进入'}
             </Text>
-          </TouchableOpacity>
-        </View>
+          </PressableScale>
+        </Animated.View>
       </View>
     );
   }
@@ -205,7 +317,7 @@ function MainShell() {
     if (!snapshot) {
       return (
         <View style={styles.connectingWrap}>
-          <View style={styles.connectingCard}>
+          <Animated.View entering={enterUp(0)} style={styles.connectingCard}>
             <ActivityIndicator color={ui.primary} size="small" />
             <Text style={[TYPOGRAPHY.cardTitle, { color: ui.text, marginTop: SPACING.md }]}>
               {relayConnected ? '等待电脑主机响应' : '正在连接中继'}
@@ -214,23 +326,24 @@ function MainShell() {
               {lastConnectionError ?? currentHost.relayEndpoint}
             </Text>
             <View style={styles.connectingActions}>
-              <TouchableOpacity
+              <PressableScale
                 style={styles.retryBtn}
                 activeOpacity={0.82}
+                haptic="light"
                 onPress={retryConnection}
               >
                 <AppIcon name="refresh" size={15} color={ui.onPrimary} />
                 <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.onPrimary }]}>重试连接</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
+              </PressableScale>
+              <PressableScale
                 style={styles.secondaryBtn}
                 activeOpacity={0.82}
                 onPress={() => setAddingHost(true)}
               >
                 <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.text }]}>重新扫码</Text>
-              </TouchableOpacity>
+              </PressableScale>
             </View>
-          </View>
+          </Animated.View>
         </View>
       );
     }
@@ -253,9 +366,9 @@ function MainShell() {
     return (
       <View style={[styles.root, styles.centered]}>
         <Text style={[TYPOGRAPHY.cardTitle, { color: ui.text }]}>暂未启用 Agent</Text>
-        <TouchableOpacity style={styles.textAction} onPress={() => setActiveTab({ kind: 'config' })}>
+        <PressableScale style={styles.textAction} onPress={() => setActiveTab({ kind: 'config' })}>
           <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.accentText }]}>前往设置</Text>
-        </TouchableOpacity>
+        </PressableScale>
       </View>
     );
   };
@@ -264,150 +377,153 @@ function MainShell() {
     <View style={safeRootStyle}>
       <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
       {openedSession ? (
-        <ErrorBoundary
-          ui={ui}
-          fallbackTitle="终端视图异常"
-          onReset={() => openSessionWorkspace(null)}
+        <Animated.View
+          style={{ flex: 1 }}
+          entering={SlideInRight.springify().damping(26).stiffness(240)}
         >
-          <TerminalWorkspaceScreen
-            key={openedSession.sessionId}
-            session={openedSession}
-            onClose={() => openSessionWorkspace(null)}
-            onOpenHandoff={(s) => setHandoffTarget(s)}
-            onOpenSkillExtract={(s) => setSkillTarget(s)}
-            onOpenGitDiff={(s) => setDiffTarget(s)}
-          />
-        </ErrorBoundary>
+          <ErrorBoundary
+            ui={ui}
+            fallbackTitle="终端视图异常"
+            onReset={() => openSessionWorkspace(null)}
+          >
+            <TerminalWorkspaceScreen
+              key={openedSession.sessionId}
+              session={openedSession}
+              onClose={() => openSessionWorkspace(null)}
+              onOpenHandoff={(s) => setHandoffTarget(s)}
+              onOpenSkillExtract={(s) => setSkillTarget(s)}
+              onOpenGitDiff={(s) => setDiffTarget(s)}
+            />
+          </ErrorBoundary>
+        </Animated.View>
       ) : (
-        <>
+        <Animated.View style={{ flex: 1 }} entering={FadeIn.duration(220)}>
           <View style={styles.topHeader}>
-            <TouchableOpacity
+            <PressableScale
               accessibilityLabel="切换主机"
               style={styles.hostSelector}
               activeOpacity={0.78}
               onPress={() => setShowHostSwitcher(true)}
             >
-              <View style={[styles.onlineDot, { backgroundColor: statusColor }]} />
+              <PulseDot color={statusColor} active={relayConnected && hostOnline} />
               <Text style={styles.hostNameText} numberOfLines={1}>
                 {currentHost.hostName}
               </Text>
               <AppIcon name="chevronDown" size={14} color={ui.textMuted} />
-            </TouchableOpacity>
+            </PressableScale>
 
             <View style={styles.headerRight}>
               <View style={[styles.statusBadge, { backgroundColor: ui.surfaceElevated }]}>
                 <Text style={[styles.statusBadgeText, { color: statusColor }]}>{statusText}</Text>
               </View>
-              <TouchableOpacity
+              <PressableScale
                 style={styles.iconActionBtn}
                 accessibilityLabel="切换主题"
                 activeOpacity={0.75}
+                haptic="light"
                 onPress={toggleQuickTheme}
               >
                 <AppIcon name={isDark ? 'sun' : 'moon'} size={18} color={ui.textSecondary} />
-              </TouchableOpacity>
+              </PressableScale>
             </View>
           </View>
 
-          <View style={{ flex: 1 }}>
+          <Animated.View
+            key={currentHost.hostId + activeTab.kind}
+            entering={enterFade}
+            style={{ flex: 1 }}
+          >
             <ErrorBoundary key={currentHost.hostId + activeTab.kind} ui={ui}>{renderMainBody()}</ErrorBoundary>
-          </View>
+          </Animated.View>
 
           <View style={styles.bottomBar} accessibilityRole="tablist">
             {tabs.map(tab => {
               const selected = activeTab.kind === tab.kind;
-              const color = selected ? ui.accentText : ui.textMuted;
               return (
-                <TouchableOpacity key={tab.kind} accessibilityRole="tab" accessibilityState={{ selected }}
-                  accessibilityLabel={tab.label} testID={'tab-' + tab.kind}
-                  style={styles.tabItem} onPress={() => {
+                <TabButton
+                  key={tab.kind}
+                  tab={tab}
+                  selected={selected}
+                  waiting={tab.kind === 'agent' ? waiting : 0}
+                  ui={ui}
+                  styles={styles}
+                  onPress={() => {
+                    if (activeTab.kind !== tab.kind) {
+                      haptic.selection();
+                    }
                     if (tab.kind !== 'agent') return setActiveTab({ kind: tab.kind });
                     const next = enabledAgents.find(a => a.id === lastAgent) ?? enabledAgents[0];
                     setActiveTab({ kind: 'agent', agentId: next?.id ?? '' });
-                  }}>
-                  <View style={[styles.tabIconWrap, selected && { backgroundColor: ui.tabActiveBg }]}>
-                    <AppIcon name={tab.icon} color={color} size={22} strokeWidth={selected ? 2.1 : 1.8} />
-                    {tab.kind === 'agent' && waiting > 0 && <View style={styles.waitingBadge}>
-                      <Text style={styles.waitingBadgeText}>{waiting > 99 ? '99+' : waiting}</Text>
-                    </View>}
-                  </View>
-                  <Text style={[styles.tabText, { color, fontWeight: selected ? '700' : '500' }]}>{tab.label}</Text>
-                </TouchableOpacity>
+                  }}
+                />
               );
             })}
           </View>
-        </>
+        </Animated.View>
       )}
 
       <HandoffModal sourceSession={handoffTarget} onClose={() => setHandoffTarget(null)} />
       <SkillExtractModal session={skillTarget} onClose={() => setSkillTarget(null)} />
       <GitDiffReviewModal session={diffTarget} onClose={() => setDiffTarget(null)} />
 
-      <Modal
+      <Sheet
+        variant="center"
         visible={showHostSwitcher}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowHostSwitcher(false)}
+        onClose={() => setShowHostSwitcher(false)}
+        contentStyle={styles.switcherCard}
       >
-        <TouchableOpacity
-          style={styles.switcherBackdrop}
-          activeOpacity={1}
-          onPress={() => setShowHostSwitcher(false)}
+        <View style={styles.switcherHeader}>
+          <Text style={styles.switcherTitle}>切换主机</Text>
+          <PressableScale
+            accessibilityLabel="关闭"
+            style={styles.closeIconBtn}
+            onPress={() => setShowHostSwitcher(false)}
+          >
+            <AppIcon name="close" size={18} color={ui.textMuted} />
+          </PressableScale>
+        </View>
+        <ScrollView
+          style={{ maxHeight: 350 }}
+          contentContainerStyle={{ gap: 10 }}
+          contentInsetAdjustmentBehavior="never"
+          automaticallyAdjustContentInsets={false}
         >
-          <View style={styles.switcherCard}>
-            <View style={styles.switcherHeader}>
-              <Text style={styles.switcherTitle}>切换主机</Text>
-              <TouchableOpacity
-                accessibilityLabel="关闭"
-                style={styles.closeIconBtn}
-                onPress={() => setShowHostSwitcher(false)}
+          {pairedHosts.map((h) => {
+            const selected = h.hostId === currentHost.hostId;
+            return (
+              <PressableScale
+                key={h.hostId}
+                scaleTo={0.98}
+                style={[styles.hostOption, selected && { borderColor: ui.primary, backgroundColor: ui.primarySoft }]}
+                activeOpacity={0.8}
+                onPress={() => {
+                  switchActiveHost(h.hostId);
+                  setShowHostSwitcher(false);
+                }}
               >
-                <AppIcon name="close" size={18} color={ui.textMuted} />
-              </TouchableOpacity>
-            </View>
-            <ScrollView
-              style={{ maxHeight: 350 }}
-              contentContainerStyle={{ gap: 10 }}
-              contentInsetAdjustmentBehavior="never"
-              automaticallyAdjustContentInsets={false}
-            >
-            {pairedHosts.map((h) => {
-              const selected = h.hostId === currentHost.hostId;
-              return (
-                <TouchableOpacity
-                  key={h.hostId}
-                  style={[styles.hostOption, selected && { borderColor: ui.primary, backgroundColor: ui.primarySoft }]}
-                  activeOpacity={0.8}
-                  onPress={() => {
-                    switchActiveHost(h.hostId);
-                    setShowHostSwitcher(false);
-                  }}
-                >
-                  <View style={styles.hostOptionRow}>
-                    <Text numberOfLines={1} style={[TYPOGRAPHY.bodyMedium, { color: ui.text, flex: 1 }]}>{h.hostName}</Text>
-                    {selected && <AppIcon name="check" size={16} color={ui.primary} />}
-                  </View>
-                  <Text style={[TYPOGRAPHY.caption, { color: ui.textMuted, marginTop: 2 }]}>
-                    {h.relayEndpoint}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-            </ScrollView>
-            <TouchableOpacity
-              style={styles.addHostBtn}
-              activeOpacity={0.85}
-              onPress={() => {
-                setShowHostSwitcher(false);
-                setAddingHost(true);
-              }}
-            >
-              <AppIcon name="plus" size={16} color={ui.onPrimary} />
-              <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.onPrimary }]}>绑定新主机</Text>
-            </TouchableOpacity>
-          </View>
-        </TouchableOpacity>
-      </Modal>
+                <View style={styles.hostOptionRow}>
+                  <Text numberOfLines={1} style={[TYPOGRAPHY.bodyMedium, { color: ui.text, flex: 1 }]}>{h.hostName}</Text>
+                  {selected && <AppIcon name="check" size={16} color={ui.primary} />}
+                </View>
+                <Text style={[TYPOGRAPHY.caption, { color: ui.textMuted, marginTop: 2 }]}>
+                  {h.relayEndpoint}
+                </Text>
+              </PressableScale>
+            );
+          })}
+        </ScrollView>
+        <PressableScale
+          style={styles.addHostBtn}
+          activeOpacity={0.85}
+          onPress={() => {
+            setShowHostSwitcher(false);
+            setAddingHost(true);
+          }}
+        >
+          <AppIcon name="plus" size={16} color={ui.onPrimary} />
+          <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.onPrimary }]}>绑定新主机</Text>
+        </PressableScale>
+      </Sheet>
     </View>
   );
 }
@@ -428,11 +544,13 @@ function AppContent() {
 
 export default function App() {
   return (
-    <SafeAreaProvider initialMetrics={initialWindowMetrics}>
-      <ErrorBoundary>
-        <ThemedRoot />
-      </ErrorBoundary>
-    </SafeAreaProvider>
+    <GestureHandlerRootView style={{ flex: 1 }}>
+      <SafeAreaProvider initialMetrics={initialWindowMetrics}>
+        <ErrorBoundary>
+          <ThemedRoot />
+        </ErrorBoundary>
+      </SafeAreaProvider>
+    </GestureHandlerRootView>
   );
 }
 
@@ -444,11 +562,10 @@ const createStyles = (ui: UiColors) =>
       width: '100%',
       maxWidth: 320,
       backgroundColor: ui.surface,
-      borderColor: ui.border,
-      borderWidth: 1,
       borderRadius: RADIUS.xl,
       padding: SPACING.xxl,
       alignItems: 'center',
+      ...cardElevation(ui),
     },
     lockIconCircle: {
       width: 56,
@@ -485,7 +602,6 @@ const createStyles = (ui: UiColors) =>
       borderRadius: RADIUS.pill,
       flexShrink: 1,
     },
-    onlineDot: { width: 8, height: 8, borderRadius: 4 },
     hostNameText: { color: ui.text, fontSize: 15, fontWeight: '600', flexShrink: 1 },
     headerRight: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm },
     statusBadge: {
@@ -512,11 +628,10 @@ const createStyles = (ui: UiColors) =>
       width: '100%',
       maxWidth: 340,
       backgroundColor: ui.surface,
-      borderColor: ui.border,
-      borderWidth: 1,
       borderRadius: RADIUS.lg,
       padding: SPACING.xl,
       alignItems: 'center',
+      ...cardElevation(ui),
     },
     connectingActions: {
       flexDirection: 'row',
@@ -546,11 +661,29 @@ const createStyles = (ui: UiColors) =>
     },
     textAction: { minHeight: 48, justifyContent: 'center', paddingHorizontal: 16 },
     bottomBar: {
-      backgroundColor: ui.tabBarBg, borderTopWidth: StyleSheet.hairlineWidth,
-      borderTopColor: ui.borderStrong, flexDirection: 'row', paddingVertical: 6,
+      backgroundColor: ui.tabBarBg,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: ui.borderStrong,
+      flexDirection: 'row',
+      paddingVertical: 6,
     },
     tabItem: { flex: 1, minHeight: 54, alignItems: 'center', justifyContent: 'center', gap: 3 },
-    tabIconWrap: { width: 54, height: 30, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+    tabIconWrap: {
+      width: 54,
+      height: 30,
+      borderRadius: 16,
+      alignItems: 'center',
+      justifyContent: 'center',
+      position: 'relative',
+    },
+    tabActivePill: {
+      position: 'absolute',
+      top: 0,
+      right: 0,
+      bottom: 0,
+      left: 0,
+      borderRadius: 16,
+    },
     tabText: { fontSize: 13 },
     waitingBadge: {
       position: 'absolute',
@@ -565,19 +698,12 @@ const createStyles = (ui: UiColors) =>
       justifyContent: 'center',
     },
     waitingBadgeText: { color: ui.onWarning, fontSize: 10, fontWeight: '800' },
-    switcherBackdrop: {
-      flex: 1,
-      backgroundColor: ui.scrim,
-      justifyContent: 'center',
-      padding: SPACING.xl,
-    },
     switcherCard: {
       backgroundColor: ui.surface,
       borderRadius: RADIUS.xl,
       padding: SPACING.xl,
-      borderWidth: 1,
-      borderColor: ui.border,
       gap: SPACING.md,
+      ...cardElevation(ui),
     },
     switcherHeader: {
       flexDirection: 'row',

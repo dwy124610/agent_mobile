@@ -3,15 +3,14 @@ import {
   Alert,
   AppState,
   Image,
-  Modal,
   Platform,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
-  TouchableOpacity,
   View,
 } from 'react-native';
+import Animated from 'react-native-reanimated';
 import Svg, { Ellipse, Line, Circle } from 'react-native-svg';
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
@@ -27,12 +26,14 @@ import type {
   SimulatorDeviceItem,
   TerminalSessionSummary,
 } from '@agent-mobile/protocol';
+import { enterUp } from '../motion';
 import { EMPTY_PROMPT_QUEUE, useAgentMobileStore } from '../store';
 import { useIosKeyboardPadding, useStableSafeAreaInsets } from '../layoutHooks';
 import { formatReadableSessionTitle } from '../sessionFormat';
 import { buildOfflineTerminalHtml } from '../terminalHtml';
 import { useAppTheme, type UiColors, resolveTerminalPalette, MONO_FONT, TYPOGRAPHY } from '../theme';
 import { AppIcon } from './AppIcons';
+import { PressableScale, Sheet } from './motion';
 
 const QUICK_VIRTUAL_KEYS: Array<{ label: string; seq: string; highlight?: boolean }> = [
   { label: 'Esc', seq: '\x1b' },
@@ -313,7 +314,7 @@ export function TerminalWorkspaceScreen({
                 <Text style={{ color: ui.textMuted, fontSize: 13 }}>未检测到模拟器</Text>
               ) : (
                 simulators.map((dev) => (
-                  <TouchableOpacity
+                  <PressableScale
                     key={dev.deviceId}
                     style={[
                       styles.simDevPill,
@@ -333,32 +334,32 @@ export function TerminalWorkspaceScreen({
                       {dev.state === 'booted' ? '● ' : '○ '}
                       {dev.name}
                     </Text>
-                  </TouchableOpacity>
+                  </PressableScale>
                 ))
               )}
             </View>
           </ScrollView>
 
           <View style={styles.rowCenter}>
-            <TouchableOpacity
+            <PressableScale
               style={[styles.simToolBtn, simTouchEnabled && { backgroundColor: ui.primarySoft }]}
               onPress={() => { setMarking(false); setMark(undefined); setSimTouchEnabled(!simTouchEnabled); }}
             >
               <Text style={styles.simToolText}>触控</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={[styles.simToolBtn, marking && { backgroundColor: ui.primarySoft }]}
+            </PressableScale>
+            <PressableScale style={[styles.simToolBtn, marking && { backgroundColor: ui.primarySoft }]}
               onPress={() => { setSimTouchEnabled(false); setMark(undefined); setMarking(!marking); }}>
               <Text style={styles.simToolText}>圈选</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.simToolBtn} onPress={handleSimCaptureToInput}>
+            </PressableScale>
+            <PressableScale style={styles.simToolBtn} onPress={handleSimCaptureToInput}>
               <Text style={styles.simToolText}>截帧</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
+            </PressableScale>
+            <PressableScale
               style={styles.simToolBtn}
               onPress={() => setSimPaneLayout(isPip ? 'split' : 'pip')}
             >
               <Text style={styles.simToolText}>{isPip ? '分屏' : '小窗'}</Text>
-            </TouchableOpacity>
+            </PressableScale>
           </View>
         </View>
 
@@ -472,45 +473,55 @@ export function TerminalWorkspaceScreen({
   return (
     <View style={[styles.root, { paddingBottom: keyboardPadding }]}>
       <View style={styles.topBar}>
-        <TouchableOpacity accessibilityLabel="返回列表" style={styles.icon} onPress={onClose}>
+        <PressableScale accessibilityLabel="返回列表" style={styles.icon} onPress={onClose}>
           <AppIcon name="chevronLeft" color={ui.text} size={22} />
-        </TouchableOpacity>
+        </PressableScale>
         <View style={styles.sessionSwitcher}>
-          {currentIdx > 0 && <TouchableOpacity accessibilityLabel="上一个会话" style={styles.icon}
+          {currentIdx > 0 && <PressableScale accessibilityLabel="上一个会话" style={styles.icon}
             onPress={() => openSessionWorkspace(allActiveSessions[currentIdx - 1]!.sessionId)}>
             <AppIcon name="chevronLeft" color={ui.textMuted} />
-          </TouchableOpacity>}
+          </PressableScale>}
           <Text style={styles.topTitle} numberOfLines={1}>{displayTitle}</Text>
           {currentIdx >= 0 && currentIdx + 1 < allActiveSessions.length &&
-            <TouchableOpacity accessibilityLabel="下一个会话" style={styles.icon}
+            <PressableScale accessibilityLabel="下一个会话" style={styles.icon}
               onPress={() => openSessionWorkspace(allActiveSessions[currentIdx + 1]!.sessionId)}>
               <AppIcon name="chevronRight" color={ui.textMuted} />
-            </TouchableOpacity>}
+            </PressableScale>}
         </View>
-        <TouchableOpacity accessibilityLabel="模拟器" style={styles.icon} onPress={() => setSimPaneOpen(!simPaneOpen)}>
+        <PressableScale accessibilityLabel="模拟器" style={styles.icon} onPress={() => setSimPaneOpen(!simPaneOpen)}>
           <AppIcon name="phone" color={simPaneOpen ? ui.accentText : ui.textSecondary} size={21} />
-        </TouchableOpacity>
-        <TouchableOpacity accessibilityLabel="更多操作" style={styles.icon} onPress={() => setShowTools(true)}>
+        </PressableScale>
+        <PressableScale accessibilityLabel="更多操作" style={styles.icon} onPress={() => setShowTools(true)}>
           <AppIcon name="more" color={ui.text} size={23} />
-        </TouchableOpacity>
+        </PressableScale>
       </View>
-      <Modal visible={showTools} onDismiss={runTool} transparent animationType="fade" onRequestClose={() => setShowTools(false)}>
-        <View style={styles.backdrop}>
-          <TouchableOpacity style={{ flex: 1 }} accessibilityLabel="关闭操作菜单" onPress={() => setShowTools(false)} />
-          <View style={[styles.tools, { paddingBottom: Math.max(insets.bottom, 12) }]}>
-            <ScrollView>
-              {tools.map(tool => <TouchableOpacity key={tool.label} style={styles.tool} onPress={() => {
+      <Sheet
+        variant="bottom"
+        visible={showTools}
+        onClose={() => setShowTools(false)}
+        onDismiss={runTool}
+        contentStyle={[styles.tools, { paddingBottom: Math.max(insets.bottom, 12) }]}
+      >
+        <ScrollView>
+          {tools.map(tool => (
+            <PressableScale
+              key={tool.label}
+              style={styles.tool}
+              scaleTo={0.98}
+              onPress={() => {
                 nextTool.current = tool.action;
                 setShowTools(false);
                 if (Platform.OS !== 'ios') requestAnimationFrame(runTool);
-              }}><Text style={[TYPOGRAPHY.body, { color: ui.text }]}>{tool.label}</Text></TouchableOpacity>)}
-              <TouchableOpacity style={styles.tool} onPress={() => setShowTools(false)}>
-                <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.accentText }]}>取消</Text>
-              </TouchableOpacity>
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
+              }}
+            >
+              <Text style={[TYPOGRAPHY.body, { color: ui.text }]}>{tool.label}</Text>
+            </PressableScale>
+          ))}
+          <PressableScale style={styles.tool} scaleTo={0.98} onPress={() => setShowTools(false)}>
+            <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.accentText }]}>取消</Text>
+          </PressableScale>
+        </ScrollView>
+      </Sheet>
 
       {/* 第 2 层（分屏态）：贴靠在终端上方的远程手机模拟器面板 */}
       {simPaneOpen && simPaneLayout === 'split' && renderSimulatorDock()}
@@ -586,13 +597,13 @@ export function TerminalWorkspaceScreen({
 
       {/* 动态审批大按钮条（当 TUI 卡在权限确认框时自动展开） */}
       {session.status === 'waiting_input' && session.pendingApproval && (
-        <View style={styles.approvalBar}>
+        <Animated.View entering={enterUp(0)} style={styles.approvalBar}>
           <Text style={styles.approvalSummary} numberOfLines={1}>
             待确认 · {session.pendingApproval.summary}
           </Text>
           <View style={styles.rowCenter}>
             {session.pendingApproval.quickActions.map((act) => (
-              <TouchableOpacity
+              <PressableScale
                 key={act.label}
                 style={[
                   styles.approvalBtn,
@@ -605,10 +616,10 @@ export function TerminalWorkspaceScreen({
                 onPress={() => handleSendRawKey(act.keysToSend)}
               >
                 <Text style={[styles.approvalBtnText, { color: act.style === 'primary' || act.style === 'danger' ? (ui.isDark ? ui.bg : ui.onPrimary) : ui.text }]}>{act.label}</Text>
-              </TouchableOpacity>
+              </PressableScale>
             ))}
           </View>
-        </View>
+        </Animated.View>
       )}
 
       {/* 运行中待发指令队列条（Queue）与弱网预测回显胶囊 */}
@@ -620,7 +631,7 @@ export function TerminalWorkspaceScreen({
             </Text>
           )}
           {queuedPrompts.map((q, idx) => (
-            <TouchableOpacity
+            <PressableScale
               key={`${idx}_${q}`}
               style={styles.queueChip}
               onPress={() => removeQueuedPrompt(session.sessionId, idx)}
@@ -628,7 +639,7 @@ export function TerminalWorkspaceScreen({
               <Text style={styles.queueChipText} numberOfLines={1}>
                 排队 {idx + 1} · {q} ✕
               </Text>
-            </TouchableOpacity>
+            </PressableScale>
           ))}
         </ScrollView>
       )}
@@ -640,7 +651,7 @@ export function TerminalWorkspaceScreen({
           <ScrollView horizontal showsHorizontalScrollIndicator={false}>
             <View style={styles.rowCenter}>
               {sameAgentAccounts.map((slot) => (
-                <TouchableOpacity
+                <PressableScale
                   key={slot.slotId}
                   style={styles.swapSlotChip}
                   onPress={() => handleMidSessionAccountSwap(slot)}
@@ -648,7 +659,7 @@ export function TerminalWorkspaceScreen({
                   <Text style={{ color: ui.text, fontSize: 13, fontWeight: '600' }}>
                     {slot.label} (已用 {slot.quotaWindows[0] ? slot.quotaWindows[0].usedPercent + '%' : '暂无数据'})
                   </Text>
-                </TouchableOpacity>
+                </PressableScale>
               ))}
             </View>
           </ScrollView>
@@ -660,7 +671,7 @@ export function TerminalWorkspaceScreen({
         <ScrollView horizontal showsHorizontalScrollIndicator={false}>
           <View style={styles.rowCenter}>
             {boundAccount && (
-              <TouchableOpacity
+              <PressableScale
                 style={[
                   styles.quotaMiniChip,
                   (boundAccount.quotaWindows[0]?.usedPercent ?? 0) >= 80 && {
@@ -672,21 +683,22 @@ export function TerminalWorkspaceScreen({
                 <Text style={styles.quotaMiniText}>
                   {boundAccount.label.slice(0, 6)} · {boundAccount.quotaWindows[0] ? boundAccount.quotaWindows[0].usedPercent + '%' : '暂无数据'}
                 </Text>
-              </TouchableOpacity>
+              </PressableScale>
             )}
 
             {QUICK_VIRTUAL_KEYS.map((k) => (
-              <TouchableOpacity
+              <PressableScale
                 key={k.label}
+                haptic="selection"
                 style={[styles.vKey, k.highlight && styles.vKeyHighlight]}
                 onPress={() => handleSendRawKey(k.seq)}
               >
                 <Text style={styles.vKeyText}>{k.label}</Text>
-              </TouchableOpacity>
+              </PressableScale>
             ))}
 
             {slashChips.map((cmd) => (
-              <TouchableOpacity
+              <PressableScale
                 key={cmd}
                 style={styles.slashChip}
                 onPress={() =>
@@ -699,7 +711,7 @@ export function TerminalWorkspaceScreen({
                 }
               >
                 <Text style={styles.slashChipText}>{cmd}</Text>
-              </TouchableOpacity>
+              </PressableScale>
             ))}
           </View>
         </ScrollView>
@@ -707,9 +719,9 @@ export function TerminalWorkspaceScreen({
 
       {/* 中文输入由原生 TextInput 处理。 */}
       <View style={styles.composerBar}>
-        <TouchableOpacity accessibilityLabel="添加文件" style={styles.attachBtn} onPress={handleUploadFileToPath}>
+        <PressableScale accessibilityLabel="添加文件" style={styles.attachBtn} onPress={handleUploadFileToPath}>
           <AppIcon name="plus" color={ui.text} size={21} />
-        </TouchableOpacity>
+        </PressableScale>
 
         <TextInput
           style={styles.composerInput}
@@ -725,7 +737,7 @@ export function TerminalWorkspaceScreen({
           maxLength={32000}
         />
 
-        <TouchableOpacity
+        <PressableScale
           style={[
             styles.sendBtn,
             session.status === 'working' && session.agentId !== 'shell' && { backgroundColor: ui.primary },
@@ -738,7 +750,7 @@ export function TerminalWorkspaceScreen({
           <Text style={styles.sendText}>
             {session.status === 'working' && session.agentId !== 'shell' ? '排队' : '发送'}
           </Text>
-        </TouchableOpacity>
+        </PressableScale>
       </View>
     </View>
   );
@@ -750,8 +762,7 @@ const createStyles = (ui: UiColors) => StyleSheet.create({
   icon: { width: 44, height: 46, justifyContent: 'center', alignItems: 'center' },
   sessionSwitcher: { flex: 1, flexDirection: 'row', alignItems: 'center' },
   topTitle: { color: ui.text, fontSize: 16, fontWeight: '600', flex: 1 },
-  backdrop: { flex: 1, backgroundColor: ui.scrim },
-  tools: { maxHeight: '82%', backgroundColor: ui.surface, borderTopLeftRadius: 22, borderTopRightRadius: 22, paddingHorizontal: 20, paddingTop: 10 },
+  tools: { maxHeight: '82%', backgroundColor: ui.surface, borderTopLeftRadius: 22, borderTopRightRadius: 22, paddingHorizontal: 20, paddingTop: 4 },
   tool: { minHeight: 52, paddingVertical: 10, justifyContent: 'center', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth, borderColor: ui.border },
   terminalWrap: { flex: 1, position: 'relative' },
 

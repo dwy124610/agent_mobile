@@ -9,46 +9,305 @@
   <script defer src="/site.js"></script>
 </head>
 <body>
-  <header><strong><b>›_</b> Agent Mobile</strong><a id="health" href="/health">检查中继</a></header>
+  <header class="site-nav" id="nav">
+    <div class="nav-inner">
+      <a class="brand" href="#top"><b>›_</b><span>Agent Mobile</span></a>
+      <nav class="nav-actions" aria-label="主导航">
+        <a class="nav-link" href="#features">功能</a>
+        <a class="nav-link" href="#get">安装</a>
+        <a id="health" class="health-pill" href="/health">检查中继</a>
+        <a class="nav-ext" href="https://github.com/dwy124610/agent_mobile">GitHub ↗</a>
+      </nav>
+    </div>
+  </header>
+
   <main>
-    <div class="intro">
-      <div>
-        <div class="eyebrow">HOST CLI &nbsp; / &nbsp; v1.0.3</div>
+    <section class="hero" id="top">
+      <div class="hero-glow" aria-hidden="true"></div>
+      <div class="hero-head">
+        <div class="eyebrow">宿主 CLI · v1.0.4</div>
         <h1>电脑上运行脚本，<br>手机上接管终端。</h1>
-        <p>在 Mac 或 Linux 上安装宿主，打开手机扫码连接。</p>
+        <p class="hero-sub">在 Mac 或 Linux 上安装宿主，打开手机扫码连接。</p>
+        <div class="hero-cta">
+          <a class="btn-primary" href="#get">获取安装命令</a>
+          <a class="btn-secondary" href="https://github.com/dwy124610/agent_mobile">在 GitHub 查看 ›</a>
+        </div>
       </div>
-      <svg class="system" viewBox="0 0 380 230" fill="none" aria-hidden="true">
-        <defs>
-          <pattern id="dots" width="15" height="15" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="1" fill="#323e49"/></pattern>
-          <linearGradient id="glass" x2="1" y2="1"><stop stop-color="#23392f"/><stop offset="1" stop-color="#10161a"/></linearGradient>
-        </defs>
-        <rect width="380" height="230" fill="url(#dots)"/>
-        <g stroke="#78e5b0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path stroke-dasharray="3 7" d="M170 116h126"/>
-          <rect x="21" y="52" width="156" height="110" rx="11" fill="url(#glass)"/>
-          <path d="M6 170h185l-10 8H16zM65 95l16 14-16 14m29 0h25"/>
-          <circle cx="225" cy="116" r="23" fill="#10241f"/>
-          <rect x="217" y="113" width="16" height="12" rx="2"/>
-          <path d="M220 113v-4a5 5 0 0 1 10 0v4"/>
-          <rect x="275" y="36" width="78" height="159" rx="14" fill="url(#glass)"/>
-          <path d="M305 46h18m-18 139h18M297 86h28m-28 12h17m-17 12h34m-34 12h20m-20 24 6 5-6 5m14 0h8"/>
-        </g>
-      </svg>
-    </div>
-    <section>
-      <div class="row"><h2>安装宿主服务</h2><span>Node.js 20+ · npm · x64 / arm64</span></div>
-      <div class="command">
-        <code id="install">npm install -g --allow-remote=root https://am.dyyrjj.xyz/releases/agent-mobile-host-1.0.3.tgz &amp;&amp; am start</code>
-        <button id="copy">复制命令</button>
+
+      <div class="hero-stage" aria-hidden="true">
+        <div class="laptop-wrap">
+          <div class="laptop-window">
+            <div class="win-bar">
+              <span class="win-dots"><i class="d-r"></i><i class="d-y"></i><i class="d-g"></i></span>
+              <span class="win-title">Agent Mobile · 脚本工作台</span>
+              <span class="win-port">127.0.0.1:45880</span>
+            </div>
+            <div class="win-body">
+              <div class="script-row is-active">
+                <div class="script-info">
+                  <span class="script-name">dev-server</span>
+                  <span class="script-dir">~/workspace/app</span>
+                </div>
+                <span class="script-badge badge-live">运行中</span>
+              </div>
+              <div class="script-row">
+                <div class="script-info">
+                  <span class="script-name">test-suite</span>
+                  <span class="script-dir">~/workspace/app</span>
+                </div>
+                <span class="script-badge badge-ok">0 · 1.2s</span>
+              </div>
+              <div class="script-row">
+                <div class="script-info">
+                  <span class="script-name">build-ios</span>
+                  <span class="script-dir">~/workspace/app/ios</span>
+                </div>
+                <span class="script-badge">就绪</span>
+              </div>
+              <div class="script-row">
+                <div class="script-info">
+                  <span class="script-name">relay-sync</span>
+                  <span class="script-dir">~/workspace/relay</span>
+                </div>
+                <span class="script-badge">就绪</span>
+              </div>
+            </div>
+          </div>
+          <div class="laptop-base"></div>
+        </div>
+
+        <div class="hero-phone">
+          <div class="hero-phone-screen">
+            <div class="phone-island"></div>
+            <div class="phone-term-bar">
+              <span>终端 · zsh</span>
+              <span class="term-tag">加密帧</span>
+            </div>
+            <div class="phone-term" id="hero-term">
+              <div class="term-line"><span class="term-p term-mint">$</span><span class="term-t">am start</span></div>
+              <div class="term-line"><span class="term-p term-mint">✓</span><span class="term-t term-ok">中继已连接</span></div>
+              <div class="term-line"><span class="term-p term-mint">$</span><span class="term-t">claude</span></div>
+              <div class="term-line"><span class="term-p term-dim">&gt;</span><span class="term-t term-muted">正在运行测试…</span><span class="term-cur"></span></div>
+            </div>
+            <div class="phone-home"></div>
+          </div>
+        </div>
       </div>
-      <small><a href="/releases/agent-mobile-host-1.0.3.tgz.sha256">校验 SHA-256 ↗</a></small>
     </section>
-    <div class="steps">
-      <article><i>01</i><h2>运行本机脚本</h2><p>在「脚本工作台」创建命令、指定目录，查看运行结果。</p></article>
-      <article><i>02</i><h2>连接你的手机</h2><p>在「设备绑定」生成二维码，用 <a href="https://github.com/dwy124610/agent_mobile#手机端">Agent Mobile</a> 扫码。</p></article>
-      <article><i>03</i><h2>管理访问权限</h2><p>运行 <code>am open</code>，可查看和解绑设备。</p></article>
-    </div>
+
+    <section class="story" id="story" data-step="0">
+      <div class="story-sticky">
+        <div class="wrap">
+          <div class="story-grid">
+            <article class="story-step" data-idx="0">
+              <span class="story-bar" aria-hidden="true"><i class="story-bar-fill"></i></span>
+              <div class="story-copy">
+                <span class="step-num">01</span>
+                <h2>运行本机脚本</h2>
+                <p>在「脚本工作台」创建命令、指定目录，查看运行结果。</p>
+              </div>
+            </article>
+            <div class="story-card" data-idx="0" aria-hidden="true">
+              <div class="mock-card">
+                <div class="mock-head">
+                  <span class="mock-title">脚本输出</span>
+                  <span class="mock-pill mock-pill-mint">退出码 0</span>
+                </div>
+                <div class="mock-sub">~/workspace/app · bun run check</div>
+                <div class="mock-log">
+                  <div class="mock-log-line"><span>$</span> bun run check</div>
+                  <div class="mock-log-line is-ok"><span>✓</span> protocol · types ok</div>
+                  <div class="mock-log-line is-ok"><span>✓</span> host · 42 tests passed</div>
+                  <div class="mock-log-line is-muted">耗时 1.24s · 进程已退出</div>
+                </div>
+              </div>
+            </div>
+
+            <article class="story-step" data-idx="1">
+              <span class="story-bar" aria-hidden="true"><i class="story-bar-fill"></i></span>
+              <div class="story-copy">
+                <span class="step-num">02</span>
+                <h2>连接你的手机</h2>
+                <p>在「设备绑定」生成二维码，用 <a href="https://github.com/dwy124610/agent_mobile#手机端">Agent Mobile</a> 扫码。</p>
+              </div>
+            </article>
+            <div class="story-card" data-idx="1" aria-hidden="true">
+              <div class="mock-card mock-qr-card">
+                <div class="mock-head">
+                  <span class="mock-title">设备绑定</span>
+                  <span class="mock-pill">5 分钟有效</span>
+                </div>
+                <div class="qr-frame">
+                  <svg class="qr-svg" viewBox="0 0 21 21" aria-hidden="true">
+                    <rect width="21" height="21" fill="#ffffff"/>
+                    <path fill="#0e1014" d="M1 1h7v7H1zm1 1v5h5V2zm1 1h3v3H3zm10-2h7v7h-7zm1 1v5h5V2zm1 1h3v3h-3zM1 13h7v7H1zm1 1v5h5v-5zm1 1h3v3H3zm6-13h2v2H9zm3 1h1v3h-1zm-3 3h2v1H9zm2 2h2v2h-2zm-2 2h1v2H9zm4-1h2v1h-2zm2 1h2v2h-2zm-6 2h3v1H9zm4 0h2v2h-2zm3 1h2v1h-2zm-7 2h2v2H9zm3 1h2v2h-2zm3-1h2v1h-2zm2 2h2v2h-2zm-5 2h2v2h-2zm3 0h2v1h-2zm-6 1h2v2H9zm5 1h2v2h-2zm3-1h2v2h-2zM1 9h2v2H1zm3 0h2v1H4zm1 2h2v1H5zm2-2h1v2H7zm11 0h2v2h-2zm-3 1h2v1h-2zm2 2h2v2h-2z"/>
+                  </svg>
+                </div>
+                <div class="mock-qr-hint">一次性配对码 · 扫码即绑定</div>
+              </div>
+            </div>
+
+            <article class="story-step" data-idx="2">
+              <span class="story-bar" aria-hidden="true"><i class="story-bar-fill"></i></span>
+              <div class="story-copy">
+                <span class="step-num">03</span>
+                <h2>管理访问权限</h2>
+                <p>运行 <code>am open</code>，可查看和解绑设备。</p>
+              </div>
+            </article>
+            <div class="story-card" data-idx="2" aria-hidden="true">
+              <div class="mock-card">
+                <div class="mock-head">
+                  <span class="mock-title">已绑定设备</span>
+                  <span class="mock-pill">2 台设备</span>
+                </div>
+                <div class="device-list">
+                  <div class="device-item">
+                    <div>
+                      <div class="device-name">iPhone 16 Pro</div>
+                      <div class="device-meta">当前会话 · 已授权</div>
+                    </div>
+                    <span class="device-revoke">解绑</span>
+                  </div>
+                  <div class="device-item">
+                    <div>
+                      <div class="device-name">Android 设备</div>
+                      <div class="device-meta">2 小时前 · 已授权</div>
+                    </div>
+                    <span class="device-revoke">解绑</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="story-phone-bezel" aria-hidden="true">
+              <div class="phone-island"></div>
+              <div class="phone-home"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="features-section" id="features">
+      <div class="wrap">
+        <div class="section-head reveal">
+          <h2>为随身接管而设计。</h2>
+        </div>
+        <div class="features-grid">
+          <article class="feature-card reveal d1">
+            <div class="f-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="4" y="11" width="16" height="10" rx="2.5"/>
+                <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+                <circle cx="12" cy="16" r="1"/>
+              </svg>
+            </div>
+            <h3>加密中继</h3>
+            <p>终端数据以加密帧传输，中继仅负责转发。</p>
+            <div class="f-visual f-visual-relay" aria-hidden="true">
+              <span class="fv-node">宿主</span>
+              <span class="fv-wire"><i>加密帧</i></span>
+              <span class="fv-node fv-node-mid">中继</span>
+              <span class="fv-wire"><i>加密帧</i></span>
+              <span class="fv-node fv-node-mint">手机</span>
+            </div>
+          </article>
+
+          <article class="feature-card reveal d2">
+            <div class="f-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="3"/>
+                <path d="m7 10 3 2.5L7 15m5 0h5"/>
+              </svg>
+            </div>
+            <h3>终端随身</h3>
+            <p>手机上操作终端，TrueColor 与 TUI 高保真渲染。</p>
+            <div class="f-visual f-visual-palette" aria-hidden="true">
+              <span class="swatch s1"></span>
+              <span class="swatch s2"></span>
+              <span class="swatch s3"></span>
+              <span class="swatch s4"></span>
+              <span class="swatch s5"></span>
+              <span class="swatch-label">24-bit TrueColor · TUI</span>
+            </div>
+          </article>
+
+          <article class="feature-card reveal d3">
+            <div class="f-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M7 7h11l-3-3m3 3-3 3"/>
+                <path d="M17 17H6l3 3m-3-3 3-3"/>
+              </svg>
+            </div>
+            <h3>会话接力</h3>
+            <p>在不同 Agent 之间转移会话，继续未完成的工作。</p>
+          </article>
+
+          <article class="feature-card reveal d1">
+            <div class="f-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="6" y="2.5" width="12" height="19" rx="2.8"/>
+                <path d="M10.5 5.5h3M11 18.5h2"/>
+              </svg>
+            </div>
+            <h3>模拟器画面</h3>
+            <p>查看 iOS / Android 模拟器，需要 simctl 或 adb。</p>
+          </article>
+
+          <article class="feature-card reveal d2">
+            <div class="f-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 19V5"/>
+                <path d="M4 19h16"/>
+                <path d="M8 15v-4m4 4V8m4 7v-2"/>
+              </svg>
+            </div>
+            <h3>额度一览</h3>
+            <p>在手机上查看 Agent 账号额度。</p>
+            <div class="f-visual f-visual-meter" aria-hidden="true">
+              <div class="meter-track"><span class="meter-fill"></span></div>
+              <span class="meter-text">实时额度视图</span>
+            </div>
+          </article>
+
+          <article class="feature-card reveal d3">
+            <div class="f-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="13" r="7.5"/>
+                <path d="M12 9.5V13l2.5 1.5M9.5 3h5"/>
+              </svg>
+            </div>
+            <h3>一次性配对</h3>
+            <p>二维码 5 分钟过期，重新生成即替换旧码。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="get-section" id="get">
+      <div class="wrap">
+        <div class="get-card reveal">
+          <h2>一行命令，开始使用。</h2>
+          <p class="get-req">Node.js 20+ · npm · macOS / Linux · x64 / arm64</p>
+          <div class="command">
+            <code id="install">npm install -g --allow-remote=root https://am.dyyrjj.xyz/releases/agent-mobile-host-1.0.4.tgz &amp;&amp; am start</code>
+            <button id="copy" type="button">复制命令</button>
+          </div>
+          <div class="get-meta">
+            <small><a href="/releases/agent-mobile-host-1.0.4.tgz.sha256">校验 SHA-256 ↗</a></small>
+            <p class="get-note"><code>am start</code> 在前台运行并自动打开浏览器。</p>
+          </div>
+        </div>
+      </div>
+    </section>
   </main>
-  <footer><span>Agent Mobile</span><a href="https://github.com/dwy124610/agent_mobile">GitHub ↗</a></footer>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <span>Agent Mobile</span>
+      <a href="https://github.com/dwy124610/agent_mobile">GitHub ↗</a>
+    </div>
+  </footer>
 </body>
 </html>

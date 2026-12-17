@@ -102,7 +102,8 @@ test('the terminal follows the effective app appearance unless pinned', () => {
     expect(resolveTerminalPalette('tokyo_night', isDark).isDark).toBe(true);
     expect(resolveTerminalPalette('clean_light', isDark).isDark).toBe(false);
   }
-  expect(resolveUiPalette('light', 'dark').bg).toBe('#FFFFFF');
+  expect(resolveUiPalette('light', 'dark').isDark).toBe(false);
+  expect(resolveUiPalette('light', 'dark').bg).toBe('#F2F2F7');
   expect(resolveUiPalette('dark', 'light').isDark).toBe(true);
 });
 

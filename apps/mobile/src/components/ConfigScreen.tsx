@@ -6,14 +6,24 @@ import {
   Switch,
   Text,
   TextInput,
-  TouchableOpacity,
   View,
 } from 'react-native';
 import { authenticateAsync } from 'expo-local-authentication';
+import Animated, { LinearTransition } from 'react-native-reanimated';
 import type { AgentProfileConfig } from '@agent-mobile/protocol';
+import { haptic } from '../motion';
 import { useAgentMobileStore } from '../store';
-import { TERMINAL_THEMES, TYPOGRAPHY, useAppTheme, type TerminalThemeId, type UiColors } from '../theme';
+import {
+  RADIUS,
+  TERMINAL_THEMES,
+  TYPOGRAPHY,
+  cardElevation,
+  useAppTheme,
+  type TerminalThemeId,
+  type UiColors,
+} from '../theme';
 import { AppIcon } from './AppIcons';
+import { PressableScale } from './motion';
 
 export function ConfigScreen({ onAddAnotherHost }: { onAddAnotherHost: () => void }) {
   const { ui, mode } = useAppTheme();
@@ -97,28 +107,48 @@ export function ConfigScreen({ onAddAnotherHost }: { onAddAnotherHost: () => voi
       <Text style={styles.heading}>外观</Text>
       <View style={styles.segment}>
         {(['system', 'light', 'dark'] as const).map((id, index) => (
-          <TouchableOpacity key={id} accessibilityRole="radio" accessibilityState={{ checked: mode === id }}
-            style={[styles.choice, mode === id && styles.selected]} onPress={() => updateUiPrefs({ themeMode: id })}>
+          <PressableScale
+            key={id}
+            accessibilityRole="radio"
+            accessibilityState={{ checked: mode === id }}
+            scaleTo={0.98}
+            style={[styles.choice, mode === id && styles.selected]}
+            onPress={() => {
+              if (mode !== id) haptic.selection();
+              void updateUiPrefs({ themeMode: id });
+            }}
+          >
             <Text style={[styles.choiceName, mode === id && { color: ui.accentText }]}>{['跟随系统', '白色', '暗黑'][index]}</Text>
-          </TouchableOpacity>
+          </PressableScale>
         ))}
       </View>
       <View style={styles.card}>
-        <TouchableOpacity style={styles.row} onPress={() => setShowPalettes(!showPalettes)}
-          accessibilityState={{ expanded: showPalettes }}>
+        <PressableScale
+          style={styles.row}
+          scaleTo={0.98}
+          onPress={() => setShowPalettes(!showPalettes)}
+          accessibilityState={{ expanded: showPalettes }}
+        >
           <Text style={styles.text}>终端配色</Text><Text style={styles.detail}>{label}</Text>
           <AppIcon name={showPalettes ? 'chevronDown' : 'chevronRight'} color={ui.textMuted} size={17} />
-        </TouchableOpacity>
+        </PressableScale>
         {showPalettes && (['auto', ...Object.keys(TERMINAL_THEMES) as TerminalThemeId[]] as const).map(id => {
           const palette = id === 'auto' ? null : TERMINAL_THEMES[id];
-          return <TouchableOpacity style={[styles.row, styles.rule]} key={id} onPress={() => {
-            void updateUiPrefs({ terminalTheme: id });
-            setShowPalettes(false);
-          }}>
-            {palette && <View style={[styles.sample, { backgroundColor: palette.bg, borderColor: palette.cursor }]} />}
-            <Text style={styles.text}>{palette?.name ?? '跟随应用'}</Text>
-            {terminalTheme === id && <AppIcon name="check" color={ui.accentText} />}
-          </TouchableOpacity>;
+          return (
+            <PressableScale
+              style={[styles.row, styles.rule]}
+              scaleTo={0.98}
+              key={id}
+              onPress={() => {
+                void updateUiPrefs({ terminalTheme: id });
+                setShowPalettes(false);
+              }}
+            >
+              {palette && <View style={[styles.sample, { backgroundColor: palette.bg, borderColor: palette.cursor }]} />}
+              <Text style={styles.text}>{palette?.name ?? '跟随应用'}</Text>
+              {terminalTheme === id && <AppIcon name="check" color={ui.accentText} />}
+            </PressableScale>
+          );
         })}
         <View style={[styles.row, styles.rule]}>
           <Text style={styles.text}>输入即时回显</Text>
@@ -129,60 +159,76 @@ export function ConfigScreen({ onAddAnotherHost }: { onAddAnotherHost: () => voi
 
       <View style={styles.headingRow}>
         <Text style={styles.section}>Agent</Text>
-        <TouchableOpacity style={styles.button} onPress={() => setShowCustomForm(!showCustomForm)}>
+        <PressableScale style={styles.button} onPress={() => setShowCustomForm(!showCustomForm)}>
           <Text style={styles.link}>{showCustomForm ? '取消' : '添加命令'}</Text>
-        </TouchableOpacity>
+        </PressableScale>
       </View>
       {showCustomForm && <View style={styles.card}>
         <TextInput style={styles.input} value={customName} placeholder="名称" placeholderTextColor={ui.textMuted} onChangeText={setCustomName} />
         <TextInput style={styles.input} value={customCmd} placeholder="启动命令" placeholderTextColor={ui.textMuted} autoCapitalize="none" autoCorrect={false} onChangeText={setCustomCmd} />
-        <TouchableOpacity style={styles.button} onPress={addCustomAgent}><Text style={styles.link}>添加到会话</Text></TouchableOpacity>
+        <PressableScale style={styles.button} onPress={addCustomAgent}><Text style={styles.link}>添加到会话</Text></PressableScale>
       </View>}
       {agents.length > 0 && <View style={styles.card}>
         {agents.map((ag, i) => (
-          <View key={ag.id} style={[styles.row, i > 0 && styles.rule]}>
+          <Animated.View key={ag.id} layout={LinearTransition.springify()} style={[styles.row, i > 0 && styles.rule]}>
             <View style={{ flex: 1 }}>
               <Text numberOfLines={2} style={styles.name}>{ag.displayName}</Text>
               {!ag.installedOnHost && <Text style={styles.detail}>未安装</Text>}
             </View>
             {([-1, 1] as const).map(delta => {
               const disabled = !agents[i + delta];
-              return <TouchableOpacity key={delta} disabled={disabled} style={[styles.button, { width: 44, opacity: disabled ? 0.25 : 1 }]}
-                accessibilityLabel={(delta < 0 ? '上移' : '下移') + ag.displayName} onPress={() => moveAgentOrder(i, delta)}>
-                <View style={{ transform: [{ rotate: delta < 0 ? '180deg' : '0deg' }] }}>
-                  <AppIcon name="chevronDown" color={ui.textSecondary} />
-                </View>
-              </TouchableOpacity>;
+              return (
+                <PressableScale
+                  key={delta}
+                  disabled={disabled}
+                  style={[styles.button, { width: 44, opacity: disabled ? 0.25 : 1 }]}
+                  accessibilityLabel={(delta < 0 ? '上移' : '下移') + ag.displayName}
+                  onPress={() => moveAgentOrder(i, delta)}
+                >
+                  <View style={{ transform: [{ rotate: delta < 0 ? '180deg' : '0deg' }] }}>
+                    <AppIcon name="chevronDown" color={ui.textSecondary} />
+                  </View>
+                </PressableScale>
+              );
             })}
             <Switch value={ag.enabledInTabBar} accessibilityLabel={ag.displayName} trackColor={{ true: ui.primary }}
               onValueChange={value => toggleAgentInMenu(ag.id, value)} />
-          </View>
+          </Animated.View>
         ))}
       </View>}
 
       <Text style={styles.heading}>主机</Text>
       <View style={styles.card}>
         {snapshot && <>
-          <TouchableOpacity style={styles.row} onPress={() => setDiagnostics(!diagnostics)} accessibilityState={{ expanded: diagnostics }}>
+          <PressableScale
+            style={styles.row}
+            scaleTo={0.98}
+            onPress={() => setDiagnostics(!diagnostics)}
+            accessibilityState={{ expanded: diagnostics }}
+          >
             <Text style={styles.text} numberOfLines={1}>{snapshot.hostInfo.hostname}</Text>
             <Text style={styles.detail}>详情</Text>
             <AppIcon name={diagnostics ? 'chevronDown' : 'chevronRight'} size={17} color={ui.textMuted} />
-          </TouchableOpacity>
+          </PressableScale>
           {diagnostics && <View style={{ gap: 5, paddingBottom: 12 }}>
             <Text selectable style={styles.detail}>{snapshot.hostInfo.relayDomain}</Text>
             <Text style={styles.detail}>{snapshot.hostInfo.platform} · {snapshot.hostInfo.arch} · 可用内存 {snapshot.hostInfo.freeMemMb} / {snapshot.hostInfo.totalMemMb} MB</Text>
             <Text style={styles.detail}>tmux {snapshot.hostInfo.tmuxAvailable ? '✓' : '–'}　iOS {snapshot.hostInfo.iosSimctlAvailable ? '✓' : '–'}　Android {snapshot.hostInfo.androidAdbAvailable ? '✓' : '–'}</Text>
           </View>}
         </>}
-        <TouchableOpacity style={[styles.row, !!snapshot && styles.rule]} onPress={onAddAnotherHost}>
+        <PressableScale style={[styles.row, !!snapshot && styles.rule]} scaleTo={0.98} onPress={onAddAnotherHost}>
           <Text style={styles.link}>绑定新主机</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={[styles.row, styles.rule]} onPress={() => Alert.alert('解绑当前主机？', '下次连接需重新扫码。', [
-          { text: '取消', style: 'cancel' },
-          { text: '解绑', style: 'destructive', onPress: () => unbindCurrentHost().catch(() => Alert.alert('解绑失败，请重试')) },
-        ])}>
+        </PressableScale>
+        <PressableScale
+          style={[styles.row, styles.rule]}
+          scaleTo={0.98}
+          onPress={() => Alert.alert('解绑当前主机？', '下次连接需重新扫码。', [
+            { text: '取消', style: 'cancel' },
+            { text: '解绑', style: 'destructive', onPress: () => unbindCurrentHost().catch(() => Alert.alert('解绑失败，请重试')) },
+          ])}
+        >
           <Text style={[styles.link, { color: ui.danger }]}>解绑当前主机</Text>
-        </TouchableOpacity>
+        </PressableScale>
       </View>
 
       <Text style={styles.heading}>安全</Text>
@@ -212,7 +258,7 @@ const createStyles = (ui: UiColors) => StyleSheet.create({
   choice: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 44, borderRadius: 11 },
   selected: { backgroundColor: ui.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: ui.borderStrong },
   choiceName: { ...TYPOGRAPHY.bodyMedium, color: ui.textSecondary },
-  card: { backgroundColor: ui.surface, paddingHorizontal: 14, borderRadius: 16, borderColor: ui.border, borderWidth: 1 },
+  card: { backgroundColor: ui.surface, paddingHorizontal: 14, borderRadius: RADIUS.lg, ...cardElevation(ui) },
   row: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 56, paddingVertical: 6 },
   rule: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: ui.border },
   button: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },

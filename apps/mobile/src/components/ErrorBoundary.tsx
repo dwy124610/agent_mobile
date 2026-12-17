@@ -1,6 +1,7 @@
 import React from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { DARK_UI, RADIUS, SPACING, TYPOGRAPHY, type UiColors } from '../theme';
+import { StyleSheet, Text, View } from 'react-native';
+import { DARK_UI, RADIUS, SPACING, TYPOGRAPHY, cardElevation, type UiColors } from '../theme';
+import { PressableScale } from './motion';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -37,17 +38,17 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
 
     return (
       <View style={[styles.container, { backgroundColor: ui.bg }]}>
-        <View style={[styles.card, { backgroundColor: ui.surface, borderColor: ui.border }]}>
+        <View style={[styles.card, { backgroundColor: ui.surface }, cardElevation(ui)]}>
           <Text style={[TYPOGRAPHY.cardTitle, { color: ui.text }]}>
             {this.props.fallbackTitle ?? '页面出现异常'}
           </Text>
-          <TouchableOpacity
+          <PressableScale
             style={[styles.btn, { backgroundColor: ui.primary }]}
             onPress={this.handleReset}
             activeOpacity={0.82}
           >
             <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.onPrimary }]}>重新加载</Text>
-          </TouchableOpacity>
+          </PressableScale>
         </View>
       </View>
     );
@@ -65,7 +66,6 @@ const styles = StyleSheet.create({
     width: '100%',
     maxWidth: 360,
     borderRadius: RADIUS.lg,
-    borderWidth: 1,
     padding: SPACING.xl,
   },
   btn: {

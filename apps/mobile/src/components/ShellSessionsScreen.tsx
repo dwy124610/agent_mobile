@@ -2,18 +2,33 @@ import React, { useMemo, useState } from 'react';
 import {
   Alert,
   RefreshControl,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
-  TouchableOpacity,
   View,
 } from 'react-native';
+import Animated, {
+  FadeOut,
+  LinearTransition,
+  interpolate,
+  useAnimatedScrollHandler,
+  useAnimatedStyle,
+  useSharedValue,
+} from 'react-native-reanimated';
 import type { ShellSnippetItem, TerminalSessionSummary } from '@agent-mobile/protocol';
+import { enterUp, haptic } from '../motion';
 import { useAgentMobileStore } from '../store';
-import { RADIUS, SPACING, TYPOGRAPHY, useAppTheme, type UiColors } from '../theme';
+import {
+  RADIUS,
+  SPACING,
+  TYPOGRAPHY,
+  cardElevation,
+  useAppTheme,
+  type UiColors,
+} from '../theme';
 import { formatLocalDateTime, formatShortPath } from '../sessionFormat';
 import { AppIcon } from './AppIcons';
+import { PressableScale } from './motion';
 
 export function ShellSessionsScreen() {
   const { ui } = useAppTheme();
@@ -31,6 +46,20 @@ export function ShellSessionsScreen() {
   const [addingSnippet, setAddingSnippet] = useState(false);
   const launching = React.useRef(false);
 
+  const scrollY = useSharedValue(0);
+  const scrollHandler = useAnimatedScrollHandler({
+    onScroll: (e) => {
+      'worklet';
+      scrollY.value = e.contentOffset.y;
+    },
+  });
+  const headerHairlineStyle = useAnimatedStyle(() => {
+    'worklet';
+    return {
+      opacity: interpolate(scrollY.value, [0, 12], [0, 1], 'clamp'),
+    };
+  });
+
   const shellSessions = (snapshot?.sessions ?? []).filter((s) => s.agentId === 'shell' && s.status !== 'exited');
   const snippets = snapshot?.shellSnippets ?? [];
 
@@ -45,6 +74,7 @@ export function ShellSessionsScreen() {
         cols: 76,
         rows: 30,
       });
+      haptic.success();
       openSessionWorkspace(res.session.sessionId);
     } catch (err) {
       Alert.alert('新建终端失败', err instanceof Error ? err.message : '');
@@ -115,14 +145,17 @@ export function ShellSessionsScreen() {
     <View style={styles.root}>
       <View style={styles.pageHeader}>
         <Text style={styles.pageTitle}>终端</Text>
+        <Animated.View style={[styles.headerHairline, headerHairlineStyle]} />
       </View>
 
-      <ScrollView
+      <Animated.ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
         contentInsetAdjustmentBehavior="never"
         automaticallyAdjustContentInsets={false}
         showsVerticalScrollIndicator={false}
+        scrollEventThrottle={16}
+        onScroll={scrollHandler}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -141,14 +174,14 @@ export function ShellSessionsScreen() {
               placeholderTextColor={ui.textMuted}
               autoCapitalize="none"
             />
-            <TouchableOpacity
+            <PressableScale
               style={styles.primaryBtn}
               activeOpacity={0.85}
               onPress={() => createMacShell()}
             >
               <AppIcon name="plus" size={15} color={ui.onPrimary} />
               <Text style={styles.primaryText}>新建</Text>
-            </TouchableOpacity>
+            </PressableScale>
           </View>
 
           {snapshot?.hostInfo.tmuxAvailable && (
@@ -161,26 +194,26 @@ export function ShellSessionsScreen() {
                 placeholderTextColor={ui.textMuted}
                 autoCapitalize="none"
               />
-              <TouchableOpacity
+              <PressableScale
                 style={styles.ghostBtn}
                 activeOpacity={0.8}
                 onPress={adoptExistingTmux}
               >
                 <Text style={styles.ghostText}>接管 tmux</Text>
-              </TouchableOpacity>
+              </PressableScale>
             </View>
           )}
         </View>
 
         <View style={styles.sectionHeaderRow}>
           <Text style={styles.sectionHeader}>快捷命令</Text>
-          <TouchableOpacity onPress={() => setAddingSnippet(!addingSnippet)}>
+          <PressableScale onPress={() => setAddingSnippet(!addingSnippet)}>
             <Text style={styles.linkText}>{addingSnippet ? '收起' : '+ 新增'}</Text>
-          </TouchableOpacity>
+          </PressableScale>
         </View>
 
         {addingSnippet && (
-          <View style={[styles.card, { marginBottom: SPACING.md }]}>
+          <Animated.View entering={enterUp(0)} style={[styles.card, { marginBottom: SPACING.md }]}>
             <TextInput
               style={[styles.input, { marginBottom: SPACING.sm }]}
               value={newSnippetLabel}
@@ -197,43 +230,51 @@ export function ShellSessionsScreen() {
                 placeholderTextColor={ui.textMuted}
                 autoCapitalize="none"
               />
-              <TouchableOpacity style={styles.primaryBtn} onPress={saveNewSnippet}>
+              <PressableScale style={styles.primaryBtn} onPress={saveNewSnippet}>
                 <Text style={styles.primaryText}>保存</Text>
-              </TouchableOpacity>
+              </PressableScale>
             </View>
-          </View>
+          </Animated.View>
         )}
 
         <View style={styles.chipsGrid}>
-          {snippets.map((sn) => (
-            <TouchableOpacity
+          {snippets.map((sn, idx) => (
+            <Animated.View
               key={sn.id}
-              style={styles.snippetChip}
-              activeOpacity={0.8}
-              onPress={() => {
-                const firstActive = shellSessions[0];
-                if (firstActive) {
-                  callRpc('pty.input', {
-                    sessionId: firstActive.sessionId,
-                    text: sn.command,
-                    submit: sn.autoExecute,
-                    bracketedPaste: false,
-                  }).catch((err) => {
-                    Alert.alert('发送失败', err instanceof Error ? err.message : '');
-                  });
-                  openSessionWorkspace(firstActive.sessionId);
-                } else {
-                  void createMacShell(sn.command);
-                }
-              }}
+              entering={enterUp(idx)}
+              exiting={FadeOut.duration(180)}
+              layout={LinearTransition.springify().damping(24).stiffness(220)}
+              style={styles.snippetWrap}
             >
-              <Text style={styles.snippetLabel} numberOfLines={1}>
-                {sn.label}
-              </Text>
-              <Text style={styles.snippetCmd} numberOfLines={1}>
-                {sn.command}
-              </Text>
-            </TouchableOpacity>
+              <PressableScale
+                style={styles.snippetChip}
+                scaleTo={0.98}
+                activeOpacity={0.8}
+                onPress={() => {
+                  const firstActive = shellSessions[0];
+                  if (firstActive) {
+                    callRpc('pty.input', {
+                      sessionId: firstActive.sessionId,
+                      text: sn.command,
+                      submit: sn.autoExecute,
+                      bracketedPaste: false,
+                    }).catch((err) => {
+                      Alert.alert('发送失败', err instanceof Error ? err.message : '');
+                    });
+                    openSessionWorkspace(firstActive.sessionId);
+                  } else {
+                    void createMacShell(sn.command);
+                  }
+                }}
+              >
+                <Text style={styles.snippetLabel} numberOfLines={1}>
+                  {sn.label}
+                </Text>
+                <Text style={styles.snippetCmd} numberOfLines={1}>
+                  {sn.command}
+                </Text>
+              </PressableScale>
+            </Animated.View>
           ))}
         </View>
 
@@ -245,40 +286,48 @@ export function ShellSessionsScreen() {
         {shellSessions.length === 0 ? (
           <Text style={styles.mutedEmpty}>暂无活跃终端</Text>
         ) : (
-          shellSessions.map((sess) => (
-            <TouchableOpacity
+          shellSessions.map((sess, idx) => (
+            <Animated.View
               key={sess.sessionId}
-              style={styles.shellCard}
-              activeOpacity={0.82}
-              onPress={() => openSessionWorkspace(sess.sessionId)}
+              entering={enterUp(idx)}
+              exiting={FadeOut.duration(180)}
+              layout={LinearTransition.springify().damping(24).stiffness(220)}
             >
-              <View style={styles.rowBetween}>
-                <View style={styles.shellTitleRow}>
-                  <AppIcon name="terminal" size={15} color={ui.success} />
-                  <Text style={styles.shellTitle} numberOfLines={1}>
-                    {sess.title}
-                  </Text>
+              <PressableScale
+                style={styles.shellCard}
+                scaleTo={0.98}
+                activeOpacity={0.82}
+                onPress={() => openSessionWorkspace(sess.sessionId)}
+              >
+                <View style={styles.rowBetween}>
+                  <View style={styles.shellTitleRow}>
+                    <AppIcon name="terminal" size={15} color={ui.success} />
+                    <Text style={styles.shellTitle} numberOfLines={1}>
+                      {sess.title}
+                    </Text>
+                  </View>
+                  <PressableScale
+                    style={styles.closeBtn}
+                    haptic="warning"
+                    onPress={() => handleKillShell(sess.sessionId)}
+                  >
+                    <Text style={styles.closeBtnText}>关闭</Text>
+                  </PressableScale>
                 </View>
-                <TouchableOpacity
-                  style={styles.closeBtn}
-                  onPress={() => handleKillShell(sess.sessionId)}
-                >
-                  <Text style={styles.closeBtnText}>关闭</Text>
-                </TouchableOpacity>
-              </View>
-              <View style={styles.shellMetaRow}>
-                <Text style={styles.shellCwd} numberOfLines={1}>
-                  {formatShortPath(sess.cwd)}
+                <View style={styles.shellMetaRow}>
+                  <Text style={styles.shellCwd} numberOfLines={1}>
+                    {formatShortPath(sess.cwd)}
+                  </Text>
+                  <Text style={styles.shellTime}>{formatLocalDateTime(sess.updatedAt)}</Text>
+                </View>
+                <Text style={styles.shellPreview} numberOfLines={2}>
+                  {sess.lastLinePreview || '…'}
                 </Text>
-                <Text style={styles.shellTime}>{formatLocalDateTime(sess.updatedAt)}</Text>
-              </View>
-              <Text style={styles.shellPreview} numberOfLines={2}>
-                {sess.lastLinePreview || '…'}
-              </Text>
-            </TouchableOpacity>
+              </PressableScale>
+            </Animated.View>
           ))
         )}
-      </ScrollView>
+      </Animated.ScrollView>
     </View>
   );
 }
@@ -288,21 +337,27 @@ const createStyles = (ui: UiColors) =>
     root: { flex: 1, backgroundColor: ui.bg },
     pageHeader: {
       backgroundColor: ui.bg,
-      borderBottomWidth: 1,
-      borderBottomColor: ui.border,
       paddingHorizontal: SPACING.lg,
       paddingVertical: SPACING.md,
+      position: 'relative',
+    },
+    headerHairline: {
+      position: 'absolute',
+      left: 0,
+      right: 0,
+      bottom: 0,
+      height: StyleSheet.hairlineWidth,
+      backgroundColor: ui.border,
     },
     pageTitle: { ...TYPOGRAPHY.pageTitle, color: ui.text },
     scroll: { flex: 1 },
     scrollContent: { padding: SPACING.lg, paddingBottom: 32 },
     card: {
       backgroundColor: ui.surface,
-      borderColor: ui.border,
-      borderWidth: 1,
       borderRadius: RADIUS.lg,
       padding: SPACING.md,
       marginBottom: SPACING.lg,
+      ...cardElevation(ui),
     },
     inputRow: { flexDirection: 'row', gap: SPACING.sm, alignItems: 'center' },
     input: {
@@ -360,13 +415,15 @@ const createStyles = (ui: UiColors) =>
       justifyContent: 'space-between',
       rowGap: SPACING.sm,
     },
-    snippetChip: {
+    snippetWrap: {
       width: '48.6%',
+    },
+    snippetChip: {
+      width: '100%',
       backgroundColor: ui.surface,
-      borderColor: ui.border,
-      borderWidth: 1,
       borderRadius: RADIUS.md,
       padding: SPACING.md,
+      ...cardElevation(ui),
     },
     snippetLabel: { ...TYPOGRAPHY.bodyMedium, color: ui.text },
     snippetCmd: { ...TYPOGRAPHY.mono, fontSize: 13, color: ui.textMuted, marginTop: 4 },
@@ -379,11 +436,10 @@ const createStyles = (ui: UiColors) =>
     },
     shellCard: {
       backgroundColor: ui.surface,
-      borderColor: ui.border,
-      borderWidth: 1,
       borderRadius: RADIUS.lg,
       padding: SPACING.lg,
       marginBottom: SPACING.md,
+      ...cardElevation(ui),
     },
     shellTitleRow: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 },
     shellTitle: { ...TYPOGRAPHY.cardTitle, color: ui.text, flexShrink: 1 },

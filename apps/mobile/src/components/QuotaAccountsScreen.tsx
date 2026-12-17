@@ -6,12 +6,21 @@ import {
   Switch,
   Text,
   TextInput,
-  TouchableOpacity,
   View,
 } from 'react-native';
+import Animated from 'react-native-reanimated';
 import type { UsagePeriod } from '@agent-mobile/protocol';
+import { enterUp, haptic } from '../motion';
 import { useAgentMobileStore } from '../store';
-import { useAppTheme, type UiColors, MONO_FONT, TYPOGRAPHY } from '../theme';
+import {
+  MONO_FONT,
+  RADIUS,
+  TYPOGRAPHY,
+  cardElevation,
+  useAppTheme,
+  type UiColors,
+} from '../theme';
+import { AnimatedBar, PressableScale } from './motion';
 
 function formatCountdown(iso?: string): string {
   if (!iso) return '';
@@ -100,27 +109,37 @@ export function QuotaAccountsScreen() {
   };
 
   const maxDailyTokens = Math.max(1, ...(analytics?.dailyBars.map((b) => b.totalTokens) ?? [1]));
+  const maxProjectTokens = Math.max(1, ...(analytics?.byProject.map((p) => p.tokens) ?? [1]));
+  const maxModelTokens = Math.max(1, ...(analytics?.byModel.map((m) => m.tokens) ?? [1]));
 
   return (
     <View style={styles.root}>
       <Text style={styles.title}>额度</Text>
       <View style={styles.segBar}>
-        <TouchableOpacity
+        <PressableScale
+          scaleTo={0.98}
           style={[styles.segBtn, subTab === 'accounts' && styles.segBtnActive]}
-          onPress={() => setSubTab('accounts')}
+          onPress={() => {
+            if (subTab !== 'accounts') haptic.selection();
+            setSubTab('accounts');
+          }}
         >
           <Text style={[styles.segText, subTab === 'accounts' && styles.segTextActive]}>
             账号
           </Text>
-        </TouchableOpacity>
-        <TouchableOpacity
+        </PressableScale>
+        <PressableScale
+          scaleTo={0.98}
           style={[styles.segBtn, subTab === 'analytics' && styles.segBtnActive]}
-          onPress={() => setSubTab('analytics')}
+          onPress={() => {
+            if (subTab !== 'analytics') haptic.selection();
+            setSubTab('analytics');
+          }}
         >
           <Text style={[styles.segText, subTab === 'analytics' && styles.segTextActive]}>
             用量趋势
           </Text>
-        </TouchableOpacity>
+        </PressableScale>
       </View>
 
       {subTab === 'accounts' ? (
@@ -134,28 +153,28 @@ export function QuotaAccountsScreen() {
           <View style={styles.rowBetween}>
             <Text style={styles.sectionTitle}>{accounts.length} 个账号</Text>
             <View style={styles.rowCenter}>
-              <TouchableOpacity
+              <PressableScale
                 style={styles.miniBtn}
                 onPress={() => accountAction('quota.refresh', {})}
               >
                 <Text style={styles.miniBtnText}>刷新</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
+              </PressableScale>
+              <PressableScale
                 style={[styles.miniBtn, { backgroundColor: ui.primary }]}
                 onPress={() => setShowAddForm(!showAddForm)}
               >
                 <Text style={[styles.miniBtnText, { color: ui.onPrimary }]}>{showAddForm ? '取消' : '添加账号'}</Text>
-              </TouchableOpacity>
+              </PressableScale>
             </View>
           </View>
 
           {showAddForm && (
-            <View style={styles.card}>
+            <Animated.View entering={enterUp(0)} style={styles.card}>
               <Text style={styles.cardTitle}>添加 API 账号</Text>
               <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginVertical: 6 }}>
                 <View style={styles.rowCenter}>
                   {agents.map((ag) => (
-                    <TouchableOpacity
+                    <PressableScale
                       key={ag.id}
                       style={[
                         styles.miniBtn,
@@ -164,7 +183,7 @@ export function QuotaAccountsScreen() {
                       onPress={() => setAddingAgentId(ag.id)}
                     >
                       <Text style={styles.miniBtnText}>{ag.shortLabel}</Text>
-                    </TouchableOpacity>
+                    </PressableScale>
                   ))}
                 </View>
               </ScrollView>
@@ -192,29 +211,29 @@ export function QuotaAccountsScreen() {
                 placeholderTextColor={ui.textMuted}
                 autoCapitalize="none"
               />
-              <TouchableOpacity style={styles.primaryFullBtn} onPress={handleAddApiKeySlot}>
+              <PressableScale style={styles.primaryFullBtn} scaleTo={0.98} onPress={handleAddApiKeySlot}>
                 <Text style={{ color: ui.onPrimary, fontWeight: '700' }}>保存</Text>
-              </TouchableOpacity>
-            </View>
+              </PressableScale>
+            </Animated.View>
           )}
 
-          {agents.map((ag) => {
+          {agents.map((ag, agIdx) => {
             const agAccounts = accounts.filter((a) => a.agentId === ag.id);
             const policy = snapshot?.poolPolicies.find((p) => p.agentId === ag.id);
             const autoFallback = policy?.autoFallbackOnLimit ?? false;
 
             return (
-              <View key={ag.id} style={styles.card}>
+              <Animated.View key={ag.id} entering={enterUp(agIdx)} style={styles.card}>
                 <View style={styles.rowBetween}>
                   <Text style={styles.cardTitle}>
                     {ag.displayName}
                   </Text>
-                  {(ag.id === 'claude' || ag.id === 'codex') && <TouchableOpacity
+                  {(ag.id === 'claude' || ag.id === 'codex') && <PressableScale
                     style={styles.miniBtn}
                     onPress={() => handleImportMacLogin(ag.id)}
                   >
                     <Text style={styles.miniBtnText}>导入本机账号</Text>
-                  </TouchableOpacity>}
+                  </PressableScale>}
                 </View>
 
                 {agAccounts.length > 1 && (
@@ -263,7 +282,7 @@ export function QuotaAccountsScreen() {
                         </View>
                         <View style={styles.rowCenter}>
                           {!slot.isDefaultActive && (
-                            <TouchableOpacity
+                            <PressableScale
                               style={[styles.miniBtn, { backgroundColor: ui.primary }]}
                               onPress={() =>
                                 accountAction('account.hotSwapDefault', {
@@ -273,48 +292,49 @@ export function QuotaAccountsScreen() {
                               }
                             >
                               <Text style={[styles.miniBtnText, { color: ui.onPrimary }]}>设为默认</Text>
-                            </TouchableOpacity>
+                            </PressableScale>
                           )}
-                          <TouchableOpacity
+                          <PressableScale
                             style={styles.miniBtn}
                             onPress={() => accountAction('account.probe', { slotId: slot.slotId })}
                           >
                             <Text style={styles.miniBtnText}>检查配置</Text>
-                          </TouchableOpacity>
+                          </PressableScale>
                         </View>
                       </View>
 
                       {!slot.quotaWindows.length && <Text style={styles.slotHint}>暂无额度数据</Text>}
-                      {slot.quotaWindows.map((w) => (
-                        <View key={w.windowKey} style={{ marginTop: 8 }}>
-                          <View style={styles.rowBetween}>
-                            <Text style={styles.winLabel}>
-                              {w.label} · 剩余 {Math.max(0, 100 - w.usedPercent).toFixed(0)}%
-                            </Text>
-                            <Text style={styles.winReset}>{formatCountdown(w.resetsAt)}</Text>
+                      {slot.quotaWindows.map((w, wIdx) => {
+                        const remainPct = Math.min(100, Math.max(0, 100 - w.usedPercent));
+                        const barColor =
+                          w.usedPercent >= 85
+                            ? ui.danger
+                            : w.usedPercent >= 65
+                              ? ui.warning
+                              : ui.success;
+                        return (
+                          <View key={w.windowKey} style={{ marginTop: 8 }}>
+                            <View style={styles.rowBetween}>
+                              <Text style={styles.winLabel}>
+                                {w.label} · 剩余 {Math.max(0, 100 - w.usedPercent).toFixed(0)}%
+                              </Text>
+                              <Text style={styles.winReset}>{formatCountdown(w.resetsAt)}</Text>
+                            </View>
+                            <View style={styles.progressTrack}>
+                              <AnimatedBar
+                                percent={remainPct}
+                                color={barColor}
+                                delay={wIdx * 50}
+                                style={styles.progressFill}
+                              />
+                            </View>
                           </View>
-                          <View style={styles.progressTrack}>
-                            <View
-                              style={[
-                                styles.progressFill,
-                                {
-                                  width: `${Math.min(100, Math.max(0, 100 - w.usedPercent))}%`,
-                                  backgroundColor:
-                                    w.usedPercent >= 85
-                                      ? ui.danger
-                                      : w.usedPercent >= 65
-                                        ? ui.warning
-                                        : ui.success,
-                                },
-                              ]}
-                            />
-                          </View>
-                        </View>
-                      ))}
+                        );
+                      })}
                     </View>
                   ))
                 )}
-              </View>
+              </Animated.View>
             );
           })}
         </ScrollView>
@@ -330,13 +350,14 @@ export function QuotaAccountsScreen() {
           <View style={styles.rowBetween}>
             <View style={styles.rowCenter}>
               {(['today', '7d', '30d'] as UsagePeriod[]).map((p) => (
-                <TouchableOpacity
+                <PressableScale
                   key={p}
                   style={[
                     styles.miniBtn,
                     period === p && { backgroundColor: ui.primary },
                   ]}
                   onPress={() => {
+                    if (period !== p) haptic.selection();
                     setPeriod(p);
                     setSelectedDate(undefined);
                   }}
@@ -344,15 +365,15 @@ export function QuotaAccountsScreen() {
                   <Text style={[styles.miniBtnText, period === p && { color: ui.onPrimary }]}>
                     {p === 'today' ? '今日' : p === '7d' ? '近 7 天' : '近 30 天'}
                   </Text>
-                </TouchableOpacity>
+                </PressableScale>
               ))}
             </View>
             {selectedDate && (
-              <TouchableOpacity onPress={() => setSelectedDate(undefined)}>
+              <PressableScale onPress={() => setSelectedDate(undefined)}>
                 <Text style={{ color: ui.accentText, fontSize: 13, fontWeight: '700' }}>
                   {selectedDate} ×
                 </Text>
-              </TouchableOpacity>
+              </PressableScale>
             )}
           </View>
 
@@ -389,26 +410,26 @@ export function QuotaAccountsScreen() {
             <Text style={styles.cardTitle}>每日用量</Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 12 }}>
               <View style={styles.barsRow}>
-                {(analytics?.dailyBars ?? []).map((bar) => {
-                  const h = Math.max(6, Math.round((bar.totalTokens / maxDailyTokens) * 96));
+                {(analytics?.dailyBars ?? []).map((bar, idx) => {
+                  const pct = Math.max(6, Math.round((bar.totalTokens / maxDailyTokens) * 100));
                   const isSel = selectedDate === bar.date;
                   return (
-                    <TouchableOpacity
+                    <PressableScale
                       key={bar.date}
                       style={styles.barCol}
                       onPress={() => setSelectedDate(isSel ? undefined : bar.date)}
                     >
-                      <View
-                        style={[
-                          styles.barRect,
-                          {
-                            height: h,
-                            backgroundColor: isSel ? ui.warning : ui.primary,
-                          },
-                        ]}
-                      />
+                      <View style={styles.barTrack}>
+                        <AnimatedBar
+                          axis="height"
+                          delay={idx * 30}
+                          percent={pct}
+                          color={isSel ? ui.warning : ui.primary}
+                          style={styles.barRect}
+                        />
+                      </View>
                       <Text numberOfLines={1} style={styles.barDate}>{bar.date.slice(5)}</Text>
-                    </TouchableOpacity>
+                    </PressableScale>
                   );
                 })}
               </View>
@@ -417,24 +438,44 @@ export function QuotaAccountsScreen() {
 
           {!!analytics?.byProject.length && <View style={styles.card}>
             <Text style={styles.cardTitle}>项目排行</Text>
-            {analytics.byProject.map((proj) => (
-              <View key={proj.projectName} style={styles.rankRow}>
-                <Text numberOfLines={2} style={styles.rankName}>{proj.projectName}</Text>
-                <Text style={styles.rankVal}>
-                  {formatCompactTokens(proj.tokens)} · ${proj.costUsd}
-                </Text>
+            {analytics.byProject.map((proj, idx) => (
+              <View key={proj.projectName} style={styles.rankItem}>
+                <View style={styles.rankRow}>
+                  <Text numberOfLines={2} style={styles.rankName}>{proj.projectName}</Text>
+                  <Text style={styles.rankVal}>
+                    {formatCompactTokens(proj.tokens)} · ${proj.costUsd}
+                  </Text>
+                </View>
+                <View style={styles.progressTrack}>
+                  <AnimatedBar
+                    percent={Math.max(4, Math.round((proj.tokens / maxProjectTokens) * 100))}
+                    color={ui.primary}
+                    delay={idx * 40}
+                    style={styles.progressFill}
+                  />
+                </View>
               </View>
             ))}
           </View>}
 
           {!!analytics?.byModel.length && <View style={styles.card}>
             <Text style={styles.cardTitle}>模型排行</Text>
-            {analytics.byModel.map((m) => (
-              <View key={m.model} style={styles.rankRow}>
-                <Text numberOfLines={2} style={styles.rankName}>{m.model}</Text>
-                <Text style={styles.rankVal}>
-                  {formatCompactTokens(m.tokens)} · ${m.costUsd}
-                </Text>
+            {analytics.byModel.map((m, idx) => (
+              <View key={m.model} style={styles.rankItem}>
+                <View style={styles.rankRow}>
+                  <Text numberOfLines={2} style={styles.rankName}>{m.model}</Text>
+                  <Text style={styles.rankVal}>
+                    {formatCompactTokens(m.tokens)} · ${m.costUsd}
+                  </Text>
+                </View>
+                <View style={styles.progressTrack}>
+                  <AnimatedBar
+                    percent={Math.max(4, Math.round((m.tokens / maxModelTokens) * 100))}
+                    color={ui.accentText}
+                    delay={idx * 40}
+                    style={styles.progressFill}
+                  />
+                </View>
               </View>
             ))}
           </View>}
@@ -474,11 +515,10 @@ const createStyles = (ui: UiColors) => StyleSheet.create({
   miniBtnText: { color: ui.text, fontSize: 13, fontWeight: '700' },
   card: {
     backgroundColor: ui.surface,
-    borderColor: ui.border,
-    borderWidth: 1,
-    borderRadius: 14,
+    borderRadius: RADIUS.lg,
     padding: 14,
     marginTop: 12,
+    ...cardElevation(ui),
   },
   cardTitle: { ...TYPOGRAPHY.cardTitle, color: ui.text, flexShrink: 1 },
   input: {
@@ -524,23 +564,26 @@ const createStyles = (ui: UiColors) => StyleSheet.create({
   kpiCard: {
     flexGrow: 1, flexBasis: '46%',
     backgroundColor: ui.surface,
-    borderColor: ui.border,
-    borderWidth: 1,
-    borderRadius: 12,
+    borderRadius: RADIUS.md,
     padding: 12,
+    ...cardElevation(ui),
   },
   kpiLabel: { color: ui.textMuted, fontSize: 13 },
   kpiValue: { color: ui.text, fontSize: 20, fontWeight: '800', marginTop: 4 },
   barsRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 4, minHeight: 122 },
   barCol: { alignItems: 'center', justifyContent: 'flex-end', minWidth: 40, minHeight: 44 },
+  barTrack: { height: 96, justifyContent: 'flex-end', alignItems: 'center' },
   barRect: { width: 18, borderRadius: 5 },
   barDate: { color: ui.textMuted, fontSize: 13, fontVariant: ['tabular-nums'], marginTop: 6 },
+  rankItem: {
+    paddingVertical: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: ui.border,
+  },
   rankRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    paddingVertical: 7,
-    borderBottomWidth: 1,
-    borderBottomColor: ui.border,
+    marginBottom: 4,
   },
   rankName: { flex: 1, color: ui.text, fontSize: 13, fontWeight: '600' },
   rankVal: { marginLeft: 10, color: ui.accentText, fontSize: 13, fontFamily: MONO_FONT },

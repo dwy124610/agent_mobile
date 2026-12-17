@@ -2,7 +2,7 @@
 
 ## 分发范围
 
-宿主使用独立清单 `distribution/package.json`，包名为 `agent-mobile-host`。仓库根及 Bun 工作区仍是私有包。1.0.3 已在[安装页](https://am.dyyrjj.xyz/)发布，当前状态见[验收报告](VERIFICATION.md)。该版本未提交到公共 npm registry。
+宿主使用独立清单 `distribution/package.json`，包名为 `agent-mobile-host`。仓库根及 Bun 工作区仍是私有包。1.0.4 已在[安装页](https://am.dyyrjj.xyz/)发布，当前状态见[验收报告](VERIFICATION.md)。该版本未提交到公共 npm registry。
 
 ## 准备下一个版本
 

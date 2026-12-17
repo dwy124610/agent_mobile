@@ -1,6 +1,6 @@
 {
   "name": "@agent-mobile/mobile",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "private": true,
   "main": "index.ts",
   "scripts": {
@@ -12,12 +12,14 @@
   "dependencies": {
     "@agent-mobile/protocol": "workspace:*",
     "expo": "~58.1.1",
+    "expo-blur": "~58.0.7",
     "expo-camera": "~58.0.14",
     "expo-clipboard": "~58.0.4",
     "expo-crypto": "~58.0.9",
     "expo-device": "~58.0.5",
     "expo-document-picker": "~58.0.5",
     "expo-file-system": "~58.0.16",
+    "expo-haptics": "~58.0.8",
     "expo-local-authentication": "~58.0.3",
     "expo-notifications": "~58.1.1",
     "expo-secure-store": "~58.0.3",
@@ -25,9 +27,12 @@
     "expo-system-ui": "~58.0.7",
     "react": "19.3.0",
     "react-native": "0.88.1",
+    "react-native-gesture-handler": "~3.3.0",
+    "react-native-reanimated": "4.7.1",
     "react-native-safe-area-context": "~5.11.1",
     "react-native-svg": "15.16.0",
     "react-native-webview": "14.0.1",
+    "react-native-worklets": "0.13.3",
     "zustand": "^5.1.0"
   },
   "devDependencies": {

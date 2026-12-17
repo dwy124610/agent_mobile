@@ -1,16 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator, AppState, Image, Linking,
-  ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View,
+  ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'expo-camera';
 import { isDevice } from 'expo-device';
 import * as Clipboard from 'expo-clipboard';
+import Animated from 'react-native-reanimated';
 import { useAgentMobileStore } from '../store';
 import { useIosKeyboardPadding, useStableSafeAreaInsets } from '../layoutHooks';
+import { enterUp } from '../motion';
 import { readPairingCode } from '../pairing';
 import { TYPOGRAPHY, useAppTheme, type UiColors } from '../theme';
 import { AppIcon } from './AppIcons';
+import { PressableScale } from './motion';
 
 type Step = 'idle' | 'permission' | 'camera' | 'paste' | 'claim';
 
@@ -117,13 +120,13 @@ export function PairingScreen({ onCancel }: { onCancel?: () => void }) {
   return (
     <View style={[styles.root, { paddingBottom: keyboardPadding }]}>
       <View style={styles.top}>
-        {onCancel && !busy ? <TouchableOpacity accessibilityLabel="返回主机" onPress={onCancel} style={styles.icon}>
+        {onCancel && !busy ? <PressableScale accessibilityLabel="返回主机" onPress={onCancel} style={styles.icon}>
           <AppIcon name="chevronLeft" size={22} color={ui.text} />
-        </TouchableOpacity> : <View />}
-        <TouchableOpacity accessibilityLabel="切换主题" style={styles.icon}
+        </PressableScale> : <View />}
+        <PressableScale accessibilityLabel="切换主题" style={styles.icon} haptic="light"
           onPress={() => void update({ themeMode: isDark ? 'light' : 'dark' })}>
           <AppIcon name={isDark ? 'sun' : 'moon'} size={21} color={ui.text} />
-        </TouchableOpacity>
+        </PressableScale>
       </View>
       <ScrollView
         contentContainerStyle={[styles.content, keyboardPadding > 0 && { justifyContent: 'flex-start', paddingBottom: 24 }]}
@@ -142,36 +145,44 @@ export function PairingScreen({ onCancel }: { onCancel?: () => void }) {
               }} />
           </View>
           {!!error && <Text style={styles.error}>{error}</Text>}
-          <TouchableOpacity style={styles.secondary} onPress={() => move('idle')}>
+          <PressableScale style={styles.secondary} onPress={() => move('idle')}>
             <Text style={styles.label}>取消扫码</Text>
-          </TouchableOpacity>
+          </PressableScale>
         </View> : <View style={styles.column}>
-          <Image source={require('../../assets/icon.png')} style={styles.logo} />
-          <Text style={styles.heading}>Agent Mobile</Text>
-          <Text style={styles.hint}>在电脑上运行 <Text style={styles.command}>am pair</Text> 获取配对码</Text>
-          <TouchableOpacity accessibilityRole="button" disabled={busy} style={styles.primary} onPress={openCamera}>
-            {busy ? <ActivityIndicator color={ui.onPrimary} /> : <AppIcon name="camera" size={21} color={ui.onPrimary} />}
-            <Text style={[styles.label, { color: ui.onPrimary }]}>{busy ? (step === 'claim' ? '正在配对' : '请稍候') : '扫描二维码'}</Text>
-          </TouchableOpacity>
-          <TouchableOpacity accessibilityRole="button" disabled={busy} style={styles.secondary} onPress={paste}>
-            <AppIcon name="clipboard" size={20} color={ui.text} />
-            <Text style={styles.label}>粘贴配对链接</Text>
-          </TouchableOpacity>
+          <Animated.View entering={enterUp(0)}>
+            <Image source={require('../../assets/icon.png')} style={styles.logo} />
+          </Animated.View>
+          <Animated.View entering={enterUp(1)}>
+            <Text style={styles.heading}>Agent Mobile</Text>
+          </Animated.View>
+          <Animated.View entering={enterUp(2)}>
+            <Text style={styles.hint}>在电脑上运行 <Text style={styles.command}>am pair</Text> 获取配对码</Text>
+          </Animated.View>
+          <Animated.View entering={enterUp(3)} style={{ gap: 12 }}>
+            <PressableScale accessibilityRole="button" disabled={busy} style={styles.primary} haptic="light" onPress={openCamera}>
+              {busy ? <ActivityIndicator color={ui.onPrimary} /> : <AppIcon name="camera" size={21} color={ui.onPrimary} />}
+              <Text style={[styles.label, { color: ui.onPrimary }]}>{busy ? (step === 'claim' ? '正在配对' : '请稍候') : '扫描二维码'}</Text>
+            </PressableScale>
+            <PressableScale accessibilityRole="button" disabled={busy} style={styles.secondary} onPress={paste}>
+              <AppIcon name="clipboard" size={20} color={ui.text} />
+              <Text style={styles.label}>粘贴配对链接</Text>
+            </PressableScale>
+          </Animated.View>
           {manual ? <View style={styles.form}>
             <TextInput accessibilityLabel="配对链接" style={styles.input} autoFocus autoCapitalize="none" autoCorrect={false}
               value={input} onChangeText={v => { setInput(v); setError(''); }} editable={!busy}
               placeholder="输入配对链接" placeholderTextColor={ui.textMuted} returnKeyType="go"
               onSubmitEditing={() => submit(input, 'idle')} />
-            <TouchableOpacity style={styles.icon} disabled={busy || !input.trim()} onPress={() => submit(input, 'idle')}>
+            <PressableScale style={styles.icon} disabled={busy || !input.trim()} onPress={() => submit(input, 'idle')}>
               <Text style={{ ...TYPOGRAPHY.bodyMedium, color: input.trim() ? ui.accentText : ui.textMuted }}>连接</Text>
-            </TouchableOpacity>
-          </View> : <TouchableOpacity disabled={busy} style={styles.textButton} onPress={() => setManual(true)}>
+            </PressableScale>
+          </View> : <PressableScale disabled={busy} style={styles.textButton} onPress={() => setManual(true)}>
             <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.accentText }]}>手动输入</Text>
-          </TouchableOpacity>}
+          </PressableScale>}
           {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
-          {blocked && <TouchableOpacity style={styles.textButton} onPress={() => Linking.openSettings().catch(() => setError('请在系统设置中允许相机权限'))}>
+          {blocked && <PressableScale style={styles.textButton} onPress={() => Linking.openSettings().catch(() => setError('请在系统设置中允许相机权限'))}>
             <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.accentText }]}>打开设置</Text>
-          </TouchableOpacity>}
+          </PressableScale>}
         </View>}
       </ScrollView>
     </View>
