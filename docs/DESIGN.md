@@ -3,7 +3,7 @@
 | 属性 | 内容 |
 | :--- | :--- |
 | **工程名称** | `agent_mobile`（Bun Workspaces TypeScript Monorepo） |
-| **线上公网中继入口** | `http://121.41.12.23:8790`（直连 IP 独立端口 WebSocket 与 HTTP 配对认领入口，全链路 X25519 + AES-256-GCM 端到端加密） |
+| **线上公网中继入口** | `既有公开中继`（直连 IP 独立端口 WebSocket 与 HTTP 配对认领入口，全链路 X25519 + AES-256-GCM 端到端加密） |
 | **本机配置与数据路径** | 配置：`~/.config/agent-mobile/`（权限 `0600`）· 运行态与上传/截帧：`~/.local/share/agent-mobile/` |
 | **移动端应用标识** | Deep Link Scheme：`agent-mobile` · iOS Bundle ID：`xin.dwy520ryj.agentmobile` · Android Package：`xyz.dyyrjj.agentmobile` |
 
@@ -20,7 +20,7 @@ flowchart TB
         QuotaPage["额度与多账号中心 (5h/周配额倒计时 + 免登 Hot-Swap + 7d/30d 下钻报表)"]
     end
 
-    subgraph Relay["独立公网加密中继 (@agent-mobile/relay · 121.41.12.23:8790)"]
+    subgraph Relay["独立公网加密中继 (@agent-mobile/relay · 既有公开中继)"]
         RoomHub["内存房间转发器 (Ed25519 宿主鉴权 + OTP 配对 + 高优终端通道 / 可丢帧模拟器通道)"]
     end
 

@@ -75,7 +75,8 @@ try {
     }
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
   }
-  const terminal = await browser.newPage({ viewport: { width: 390, height: 540 } });
+  assert.deepEqual(await (await fetch('http://127.0.0.1:' + relay.port + '/health')).json(), { ok: true, service: 'agent-mobile-relay' });
+  const terminal = await browser.newPage({ viewport: { width: 390, height: 540 }, hasTouch: true });
   terminal.on('pageerror', (err) => errors.push(err.message));
   await terminal.evaluate(() => {
     window.messages = [];
@@ -133,6 +134,32 @@ try {
     assert.equal(visible, true, 'the latest output must stay visible at ' + height + 'px');
     assert.equal((await screen.textContent()).match(/output-\d+/g)?.length, lines.length);
   }
+  await feed('\r\n' + Array.from({ length: 120 }, (_, n) => 'scroll-history-' + n).join('\r\n'));
+  await terminal.waitForFunction(() => document.querySelector('#viewport').scrollTop > 600);
+  const cdp = await terminal.context().newCDPSession(terminal);
+  const swipe = async (x, y, endX, endY) => {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    for (let step = 1; step <= 8; step++) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{
+        x: Math.round(x + (endX - x) * step / 8), y: Math.round(y + (endY - y) * step / 8),
+      }] });
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  };
+  await swipe(180, 140, 181, 445);
+  await terminal.waitForFunction(() => {
+    const v = document.querySelector('#viewport');
+    return v.scrollHeight - v.clientHeight - v.scrollTop > 70;
+  });
+  assert.deepEqual(await terminal.evaluate(() => window.messages.filter(m => m.type === 'switchSession')), []);
+  await swipe(320, 200, 56, 204);
+  await swipe(56, 263, 320, 261);
+  const touches = await terminal.evaluate(() => window.messages.filter(m => ['switchSession', 'rawKey'].includes(m.type)));
+  assert.deepEqual(touches, [
+    { type: 'switchSession', direction: 1 },
+    { type: 'switchSession', direction: -1 },
+  ]);
+  await cdp.detach();
   const install = await browser.newPage();
   install.on('pageerror', (err) => errors.push(err.message));
   const site = normalizeRelayEndpoints(DEFAULT_RELAY_DOMAIN).httpBase;
@@ -147,8 +174,10 @@ try {
   await install.goto(site);
   await install.getByText('中继在线', { exact: true }).waitFor({ timeout: 5000 });
   const release = '/releases/agent-mobile-host-' + version + '.tgz';
-  assert.ok((await install.locator('#install').textContent()).includes(site + release));
-  assert.equal(await install.locator('small a').getAttribute('href'), release + '.sha256');
+  assert.match(await install.locator('#install').textContent(), /npm install -g \.\//);
+  assert.equal(await install.locator('#download-install').getAttribute('href'), release);
+  assert.ok(!(await install.locator('body').textContent()).includes(new URL(site).hostname));
+  assert.equal(await install.locator('a[href$=".sha256"]').getAttribute('href'), release + '.sha256');
   for (const width of [320, 390, 768, 1366]) {
     await install.setViewportSize({ width, height: 820 });
     assert.equal(await install.evaluate(() => document.documentElement.scrollWidth), width);

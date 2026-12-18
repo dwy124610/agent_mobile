@@ -31,6 +31,7 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
     overscroll-behavior: contain;
     padding: 6px 8px;
     -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
   }
   #screen {
     white-space: pre;
@@ -613,7 +614,9 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
   let tapStartY = 0;
   let tapStartTime = 0;
   let tapMoved = false;
+  let singleTouch = false;
   viewportEl.addEventListener('touchstart', (e) => {
+    singleTouch = e.touches.length === 1;
     if (e.touches.length === 2) {
       tapMoved = true;
       const dx = e.touches[0].clientX - e.touches[1].clientX;
@@ -644,7 +647,19 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
       }
     }
   }, { passive: true });
+  viewportEl.addEventListener('touchcancel', () => { singleTouch = false; }, { passive: true });
   viewportEl.addEventListener('touchend', (e) => {
+    if (singleTouch && e.changedTouches.length === 1 && !rawKeyboardEnabled) {
+      const dx = e.changedTouches[0].clientX - tapStartX;
+      const dy = e.changedTouches[0].clientY - tapStartY;
+      const sel = window.getSelection ? window.getSelection().toString() : '';
+      if (!sel && Math.abs(dx) >= 56 && Math.abs(dx) > Math.abs(dy) * 1.6) {
+        singleTouch = false;
+        postRN({ type: 'switchSession', direction: dx < 0 ? 1 : -1 });
+        return;
+      }
+    }
+    singleTouch = false;
     if (!tapMoved && e.changedTouches.length === 1 && !rawKeyboardEnabled && Date.now() - tapStartTime < 350) {
       const sel = window.getSelection ? window.getSelection().toString() : '';
       if (!sel) postRN({ type: 'tapViewport' });

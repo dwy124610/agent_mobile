@@ -272,7 +272,7 @@ export function AgentSessionsScreen({
       });
   };
 
-  const tabsRef = React.useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const [showAgentPicker, setShowAgentPicker] = useState(false);
   const activePipelines = (snapshot?.activePipelines ?? []).filter((p) => p.status !== 'completed');
   const selectedLaunchLabel =
     launchPresets.find((p) => p.id === selectedLaunchPresetId)?.label ??
@@ -321,30 +321,12 @@ export function AgentSessionsScreen({
             </View>
           </View>
 
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} ref={tabsRef}
-            contentInsetAdjustmentBehavior="never" automaticallyAdjustContentInsets={false}
-            contentContainerStyle={styles.agentTabs} style={{ flexGrow: 0 }}>
-            {enabled.map(item => {
-              const selected = item.id === agent.id;
-              const running = snapshot?.sessions.filter(s => s.agentId === item.id && s.status !== 'exited') ?? [];
-              const waiting = running.filter(s => s.status === 'waiting_input').length;
-              const hasExternalActive = (historyByAgent[item.id] ?? EMPTY_HISTORY_LIST).some(h => h.externallyActive);
-              return (
-                <PressableScale key={item.id} accessibilityRole="tab" accessibilityState={{ selected }}
-                  accessibilityLabel={item.displayName} onLayout={e => {
-                    if (selected) tabsRef.current?.scrollTo({ x: Math.max(0, e.nativeEvent.layout.x - 100), animated: false });
-                  }}
-                  onPress={() => setActiveTab({ kind: 'agent', agentId: item.id })}
-                  style={[styles.agentTab, selected && { borderBottomColor: ui.accentText }]}>
-                  <Text numberOfLines={1} style={[TYPOGRAPHY.bodyMedium, { color: selected ? ui.accentText : ui.textMuted }]}>
-                    {item.shortLabel}
-                  </Text>
-                  {waiting > 0 ? <Text style={styles.pending}>{waiting}</Text> :
-                    (running.length > 0 || hasExternalActive) ? <View style={styles.readyDot} /> : null}
-                </PressableScale>
-              );
-            })}
-          </ScrollView>
+          <PressableScale accessibilityRole="button" testID="agent-picker"
+            accessibilityLabel="选择 Agent" style={styles.outlineBtn}
+            onPress={() => setShowAgentPicker(true)}>
+            <Text style={styles.outlineBtnText}>{agent.displayName}</Text>
+            <AppIcon name="chevronDown" size={16} color={ui.textSecondary} />
+          </PressableScale>
         </View>
 
         {defaultAccount && <PressableScale style={styles.accountStrip} scaleTo={0.98} onPress={() => setActiveTab({ kind: 'quota' })}>
@@ -660,6 +642,25 @@ export function AgentSessionsScreen({
           </>
         )}
       </Animated.ScrollView>
+
+      <Sheet variant="center" visible={showAgentPicker} onClose={() => setShowAgentPicker(false)}
+        contentStyle={styles.modalSheet}>
+        <Text style={styles.modalTitle}>选择 Agent</Text>
+        <ScrollView style={{ maxHeight: 420 }}>
+          {enabled.map(item => {
+            const active = (snapshot?.sessions ?? []).filter(x => x.agentId === item.id && x.status !== 'exited');
+            const waiting = active.filter(x => x.status === 'waiting_input').length;
+            return <PressableScale key={item.id} accessibilityRole="button"
+              accessibilityState={{ selected: item.id === agent.id }}
+              style={[styles.outlineBtn, { marginTop: 8, minHeight: 44 }]}
+              onPress={() => { setShowAgentPicker(false); setActiveTab({ kind: 'agent', agentId: item.id }); }}>
+              <Text style={styles.outlineBtnText}>{item.displayName}</Text>
+              {waiting > 0 && <Text style={styles.pending}>{waiting}</Text>}
+              {item.id === agent.id && <AppIcon name="check" size={16} color={ui.accentText} />}
+            </PressableScale>;
+          })}
+        </ScrollView>
+      </Sheet>
 
       {/* 新建会话抽屉 */}
       <Sheet

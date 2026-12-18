@@ -1,6 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
   Keyboard,
   Pressable,
   ScrollView,
@@ -112,14 +115,13 @@ export function HandoffModal({
   };
 
   return (
-    <Sheet
-      variant="bottom"
-      visible={Boolean(sourceSession)}
-      onClose={onClose}
-      contentStyle={[styles.sheet, { paddingBottom: Math.max(16, insets.bottom) }]}
-    >
+    <Modal presentationStyle="fullScreen" animationType="slide"
+      visible={Boolean(sourceSession)} onRequestClose={onClose}>
+      <KeyboardAvoidingView testID="handoff-fullscreen" behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        style={{ flex: 1, backgroundColor: ui.bg, paddingTop: insets.top + 16,
+          paddingBottom: Math.max(16, insets.bottom), paddingHorizontal: 18 }}>
       <Text style={styles.title}>转移会话</Text>
-      <ScrollView style={{ maxHeight: 490 }} keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled">
+      <ScrollView style={{ flex: 1 }} keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled">
         <Pressable accessible={false} onPress={Keyboard.dismiss}>
         <Text style={styles.label}>目标 Agent</Text>
         <ScrollView horizontal showsHorizontalScrollIndicator={false}>
@@ -251,7 +253,8 @@ export function HandoffModal({
           <Text style={{ color: ui.onPrimary, fontWeight: '800' }}>转移</Text>
         </PressableScale>
       </View>
-    </Sheet>
+      </KeyboardAvoidingView>
+    </Modal>
   );
 }
 

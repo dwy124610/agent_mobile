@@ -2,7 +2,6 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ServerWebSocket } from 'bun';
 import {
-  DEFAULT_RELAY_DOMAIN,
   MAX_ENVELOPE_BYTES,
   constantTimeEqual,
   envelopeSchema,
@@ -65,7 +64,6 @@ function sendPacket(socket: RelaySocket, packet: RelayToPeerControl | EncryptedE
 export interface StartRelayOptions {
   hostname?: string;
   port?: number;
-  publicDomain?: string;
   siteDir?: string;
 }
 
@@ -80,7 +78,6 @@ const RELEASE_FILE_RE = /^\/releases\/(agent-mobile-host-[0-9]+\.[0-9]+\.[0-9]+\
 export function startAgentMobileRelay({
   hostname = '127.0.0.1',
   port = 8790,
-  publicDomain = DEFAULT_RELAY_DOMAIN,
   siteDir,
 }: StartRelayOptions = {}) {
   const rooms = new Map<string, RelayRoom>();
@@ -225,8 +222,6 @@ export function startAgentMobileRelay({
         return jsonResponse({
           ok: true,
           service: 'agent-mobile-relay',
-          domain: publicDomain,
-          activeRooms: rooms.size,
         });
       }
       if (pathname === '/pair/claim' && request.method === 'POST') {

@@ -25,7 +25,7 @@
     <section class="hero" id="top">
       <div class="hero-glow" aria-hidden="true"></div>
       <div class="hero-head">
-        <div class="eyebrow">宿主 CLI · v1.0.4</div>
+        <div class="eyebrow">宿主 CLI · v1.0.7</div>
         <h1>电脑上运行脚本，<br>手机上接管终端。</h1>
         <p class="hero-sub">在 Mac 或 Linux 上安装宿主，打开手机扫码连接。</p>
         <div class="hero-cta">
@@ -40,7 +40,7 @@
             <div class="win-bar">
               <span class="win-dots"><i class="d-r"></i><i class="d-y"></i><i class="d-g"></i></span>
               <span class="win-title">Agent Mobile · 脚本工作台</span>
-              <span class="win-port">127.0.0.1:45880</span>
+              <span class="win-port">仅本机访问</span>
             </div>
             <div class="win-body">
               <div class="script-row is-active">
@@ -288,15 +288,15 @@
     <section class="get-section" id="get">
       <div class="wrap">
         <div class="get-card reveal">
-          <h2>一行命令，开始使用。</h2>
+          <h2>下载后，用一行命令安装。</h2>
           <p class="get-req">Node.js 20+ · npm · macOS / Linux · x64 / arm64</p>
           <div class="command">
-            <code id="install">npm install -g --allow-remote=root http://121.41.12.23:8790/releases/agent-mobile-host-1.0.6.tgz &amp;&amp; am start</code>
+            <code id="install">npm install -g ./agent-mobile-host-1.0.7.tgz &amp;&amp; am start</code>
             <button id="copy" type="button">复制命令</button>
           </div>
           <div class="get-meta">
-            <small><a href="/releases/agent-mobile-host-1.0.6.tgz.sha256">校验 SHA-256 ↗</a></small>
-            <p class="get-note"><code>am start</code> 在前台运行并自动打开浏览器。</p>
+            <small><a id="download-install" href="/releases/agent-mobile-host-1.0.7.tgz" download>下载安装包 ↓</a> · <a href="/releases/agent-mobile-host-1.0.7.tgz.sha256">校验 SHA-256 ↗</a></small>
+            <p class="get-note">在下载目录运行上方命令。<code>am start</code> 会自动打开本机管理页。</p>
           </div>
         </div>
       </div>

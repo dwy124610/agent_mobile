@@ -3,7 +3,6 @@ import {
   ActivityIndicator,
   AppState,
   Keyboard,
-  Platform,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -17,12 +16,6 @@ import Animated, {
   FadeIn,
   SlideInRight,
   ZoomIn,
-  interpolate,
-  useAnimatedStyle,
-  useReducedMotion,
-  useSharedValue,
-  withSequence,
-  withSpring,
 } from 'react-native-reanimated';
 import { SafeAreaProvider, initialWindowMetrics } from 'react-native-safe-area-context';
 import type { TerminalSessionSummary } from '@agent-mobile/protocol';
@@ -42,7 +35,7 @@ import { ShellSessionsScreen } from './src/components/ShellSessionsScreen';
 import { TerminalWorkspaceScreen } from './src/components/TerminalWorkspaceScreen';
 import { PressableScale, PulseDot, Sheet } from './src/components/motion';
 import { useStableSafeAreaInsets } from './src/layoutHooks';
-import { SPRING, enterFade, enterUp, haptic } from './src/motion';
+import { enterFade, enterUp, haptic } from './src/motion';
 import { useAgentMobileStore } from './src/store';
 import {
   RADIUS,
@@ -60,97 +53,6 @@ const tabs = [
   { kind: 'quota', icon: 'quota', label: '额度' },
   { kind: 'config', icon: 'settings', label: '设置' },
 ] as const;
-
-function TabButton({
-  tab,
-  selected,
-  waiting,
-  ui,
-  styles,
-  onPress,
-}: {
-  tab: (typeof tabs)[number];
-  selected: boolean;
-  waiting: number;
-  ui: UiColors;
-  styles: ReturnType<typeof createStyles>;
-  onPress: () => void;
-}) {
-  const reduced = useReducedMotion();
-  const progress = useSharedValue(selected ? 1 : 0);
-  const iconScale = useSharedValue(1);
-  const prevSelected = useRef(selected);
-
-  useEffect(() => {
-    if (reduced) {
-      progress.value = selected ? 1 : 0;
-      iconScale.value = 1;
-    } else {
-      progress.value = withSpring(selected ? 1 : 0, SPRING.snappy);
-      if (selected && !prevSelected.current) {
-        iconScale.value = withSequence(
-          withSpring(1.14, SPRING.bouncy),
-          withSpring(1, SPRING.snappy),
-        );
-      }
-    }
-    prevSelected.current = selected;
-  }, [selected, reduced, progress, iconScale]);
-
-  const pillAnimStyle = useAnimatedStyle(() => {
-    'worklet';
-    return {
-      opacity: progress.value,
-      transform: [{ scaleX: interpolate(progress.value, [0, 1], [0.6, 1]) }],
-    };
-  });
-
-  const iconAnimStyle = useAnimatedStyle(() => {
-    'worklet';
-    return {
-      transform: [{ scale: iconScale.value }],
-    };
-  });
-
-  const color = selected ? ui.accentText : ui.textMuted;
-
-  return (
-    <PressableScale
-      accessibilityRole="tab"
-      accessibilityState={{ selected }}
-      accessibilityLabel={tab.label}
-      testID={'tab-' + tab.kind}
-      style={styles.tabItem}
-      scaleTo={0.94}
-      activeOpacity={0.85}
-      onPress={onPress}
-    >
-      <View style={styles.tabContent}>
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            styles.tabActivePill,
-            { backgroundColor: ui.tabActiveBg },
-            pillAnimStyle,
-          ]}
-        />
-        <View style={styles.tabIconWrap}>
-          <Animated.View style={iconAnimStyle}>
-            <AppIcon name={tab.icon} color={color} size={24} strokeWidth={selected ? 2.1 : 1.8} />
-          </Animated.View>
-          {tab.kind === 'agent' && waiting > 0 && (
-            <Animated.View entering={ZoomIn.springify()} style={styles.waitingBadge}>
-              <Text style={styles.waitingBadgeText}>{waiting > 99 ? '99+' : waiting}</Text>
-            </Animated.View>
-          )}
-        </View>
-        <Text style={[styles.tabText, { color, fontWeight: selected ? '700' : '500' }]}>
-          {tab.label}
-        </Text>
-      </View>
-    </PressableScale>
-  );
-}
 
 function MainShell() {
   const { ui, isDark } = useAppTheme();
@@ -176,19 +78,6 @@ function MainShell() {
     ],
     [safeShellStyle, insets.bottom],
   );
-  const bottomBarSafeStyle = useMemo(
-    () => [
-      styles.bottomBar,
-      {
-        paddingBottom:
-          Platform.OS === 'ios'
-            ? Math.max(8, insets.bottom - 14)
-            : Math.max(8, insets.bottom),
-      },
-    ],
-    [styles.bottomBar, insets.bottom],
-  );
-
   const initialized = useAgentMobileStore((s) => s.initialized);
   const bootstrap = useAgentMobileStore((s) => s.bootstrapFromStorage);
   const pairedHosts = useAgentMobileStore((s) => s.pairedHosts);
@@ -199,7 +88,6 @@ function MainShell() {
   const relayConnected = useAgentMobileStore((s) => s.relayConnected);
   const hostOnline = useAgentMobileStore((s) => s.hostOnline);
   const rttMs = useAgentMobileStore((s) => s.rttMs);
-  const lastConnectionError = useAgentMobileStore((s) => s.lastConnectionError);
   const snapshot = useAgentMobileStore((s) => s.snapshot);
   const activeTab = useAgentMobileStore((s) => s.activeTab);
   const setActiveTab = useAgentMobileStore((s) => s.setActiveTab);
@@ -213,6 +101,7 @@ function MainShell() {
   const [lastAgent, setLastAgent] = useState('');
   const [addingHost, setAddingHost] = useState(false);
   const [showHostSwitcher, setShowHostSwitcher] = useState(false);
+  const [showNavigation, setShowNavigation] = useState(false);
   const [observationHostId, setObservationHostId] = useState<string | null>(null);
   const closeObservation = useCallback(() => setObservationHostId(null), []);
   const observing = observationHostId !== null && observationHostId === activeHostId;
@@ -322,7 +211,6 @@ function MainShell() {
   const currentHost = pairedHosts.find((h) => h.hostId === activeHostId) ?? pairedHosts[0]!;
   const openedSession = snapshot?.sessions.find((s) => s.sessionId === openedSessionId) ?? null;
   const enabledAgents = (snapshot?.agents ?? []).filter(a => a.enabledInTabBar).sort((a, b) => a.sortOrder - b.sortOrder);
-  const waiting = (snapshot?.sessions ?? []).filter(s => s.status === 'waiting_input').length;
   const activeAgentProfile =
     activeTab.kind === 'agent'
       ? enabledAgents.find((a) => a.id === activeTab.agentId) ?? enabledAgents[0]
@@ -352,7 +240,7 @@ function MainShell() {
               {relayConnected ? '等待电脑主机响应' : '正在连接中继'}
             </Text>
             <Text style={[TYPOGRAPHY.caption, { color: ui.textMuted, marginTop: SPACING.xs }]}>
-              {lastConnectionError ?? currentHost.relayEndpoint}
+              {relayConnected ? '电脑上线后会自动继续连接' : '若长时间未连接，请重试或切换主机'}
             </Text>
             <View style={styles.connectingActions}>
               <PressableScale
@@ -403,7 +291,7 @@ function MainShell() {
   };
 
   return (
-    <View style={openedSession || observing ? safeRootStyle : safeShellStyle}>
+    <View style={safeRootStyle}>
       <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
       {observing ? (
         <DesktopObservationScreen onClose={closeObservation} />
@@ -457,6 +345,13 @@ function MainShell() {
                 <AppIcon name="terminal" size={16} color={ui.textSecondary} />
                 <Text style={{ color: ui.textSecondary, fontSize: 12 }}>观察</Text>
               </PressableScale>
+              <PressableScale
+                testID="navigation-menu" accessibilityRole="button" accessibilityLabel="打开菜单"
+                style={styles.iconActionBtn}
+                onPress={() => { Keyboard.dismiss(); setShowNavigation(true); }}
+              >
+                <AppIcon name="more" size={20} color={ui.textSecondary} />
+              </PressableScale>
               <View style={[styles.statusBadge, { backgroundColor: ui.surfaceElevated }]}>
                 <Text style={[styles.statusBadgeText, { color: statusColor }]}>{statusText}</Text>
               </View>
@@ -480,32 +375,29 @@ function MainShell() {
             <ErrorBoundary key={currentHost.hostId + activeTab.kind} ui={ui}>{renderMainBody()}</ErrorBoundary>
           </Animated.View>
 
-          <View style={bottomBarSafeStyle} accessibilityRole="tablist">
-            {tabs.map(tab => {
-              const selected = activeTab.kind === tab.kind;
-              return (
-                <TabButton
-                  key={tab.kind}
-                  tab={tab}
-                  selected={selected}
-                  waiting={tab.kind === 'agent' ? waiting : 0}
-                  ui={ui}
-                  styles={styles}
-                  onPress={() => {
-                    Keyboard.dismiss();
-                    if (activeTab.kind !== tab.kind) {
-                      haptic.selection();
-                    }
-                    if (tab.kind !== 'agent') return setActiveTab({ kind: tab.kind });
-                    const next = enabledAgents.find(a => a.id === lastAgent) ?? enabledAgents[0];
-                    setActiveTab({ kind: 'agent', agentId: next?.id ?? '' });
-                  }}
-                />
-              );
-            })}
-          </View>
+
         </Animated.View>
       )}
+
+      <Sheet variant="center" visible={showNavigation} onClose={() => setShowNavigation(false)}
+        contentStyle={styles.switcherCard}>
+        <Text style={styles.switcherTitle}>菜单</Text>
+        {tabs.map(page => (
+          <PressableScale key={page.kind} accessibilityRole="button"
+            accessibilityState={{ selected: activeTab.kind === page.kind }}
+            testID={'menu-' + page.kind} style={styles.hostOption}
+            onPress={() => {
+              setShowNavigation(false);
+              if (page.kind !== 'agent') setActiveTab({ kind: page.kind });
+              else setActiveTab({ kind: 'agent', agentId: (enabledAgents.find(a => a.id === lastAgent) ?? enabledAgents[0])?.id ?? '' });
+            }}>
+            <View style={styles.hostOptionRow}>
+              <AppIcon name={page.icon} size={18} color={ui.textSecondary} />
+              <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.text, marginLeft: 10 }]}>{page.label}</Text>
+            </View>
+          </PressableScale>
+        ))}
+      </Sheet>
 
       <HandoffModal sourceSession={handoffTarget} onClose={() => setHandoffTarget(null)} />
       <SkillExtractModal session={skillTarget} onClose={() => setSkillTarget(null)} />
@@ -551,7 +443,7 @@ function MainShell() {
                   {selected && <AppIcon name="check" size={16} color={ui.primary} />}
                 </View>
                 <Text style={[TYPOGRAPHY.caption, { color: ui.textMuted, marginTop: 2 }]}>
-                  {h.relayEndpoint}
+                  {selected ? '当前主机' : '已配对'}
                 </Text>
               </PressableScale>
             );

@@ -2,7 +2,7 @@
 
 ## 分发范围
 
-宿主使用独立清单 `distribution/package.json`，包名为 `agent-mobile-host`。仓库根及 Bun 工作区仍是私有包。1.0.6 默认直连国内 IP 中继 `http://121.41.12.23:8790`，原 `am.dyyrjj.xyz` 配置会自动迁移，当前状态见[验收报告](VERIFICATION.md)。该版本未提交到公共 npm registry。
+宿主使用独立清单 `distribution/package.json`，包名为 `agent-mobile-host`。仓库根及 Bun 工作区仍是私有包。默认中继仍保持兼容，原 `am.dyyrjj.xyz` 配置会自动迁移，当前状态见[验收报告](VERIFICATION.md)。该版本未提交到公共 npm registry。
 
 ## 准备下一个版本
 
@@ -43,7 +43,7 @@ am start
 
 - `/var/www/agent-mobile/` 对应 `dist/release/`。先上传版本化压缩包与 SHA-256，在目标机执行 `sha256sum -c <文件名>.sha256`，再原子替换 `style.css`、`site.js`、`index.html`。回滚时恢复旧静态入口文件即可。
 - `/opt/agent_mobile/relay.js` 对应 `packages/relay/dist/relay.js`。Linux x64 运行时通过 `npm install --prefix /opt/agent_mobile/runtime --ignore-scripts @oven/bun-linux-x64@1.4.5` 安装。其他架构需要修改 systemd 中的执行路径。
-- `packages/relay/deploy/agent-mobile-relay.service` 使用动态低权限用户，在 `121.41.12.23` 上直接监听 `0.0.0.0:8790`（环境变量 `AM_RELAY_HOST=0.0.0.0`、`AM_RELAY_PORT=8790`、`AM_RELAY_DOMAIN=121.41.12.23:8790`、`AM_SITE_DIR=/var/www/agent-mobile`），不占用该机 80/443 端口的既有 ERP 服务。需要在阿里云安全组与本机防火墙放行 TCP `8790`。更新前保存旧 bundle 和服务定义，配置变更后执行 `systemctl daemon-reload`。切换构建后重启 `agent-mobile-relay` 并检查健康状态。若失败，恢复旧版本、重启并复测。重启会清空中继内存中的未使用配对码，已授权设备由宿主重连后恢复。
+- `packages/relay/deploy/agent-mobile-relay.service` 使用动态低权限用户，在 `现有中继服务器` 上直接监听 `0.0.0.0:8790`（环境变量 `AM_RELAY_HOST=0.0.0.0`、`AM_RELAY_PORT=8790`、`AM_SITE_DIR=/var/www/agent-mobile`），不占用该机 80/443 端口的既有 ERP 服务。需要在阿里云安全组与本机防火墙放行 TCP `8790`。更新前保存旧 bundle 和服务定义，配置变更后执行 `systemctl daemon-reload`。切换构建后重启 `agent-mobile-relay` 并检查健康状态。若失败，恢复旧版本、重启并复测。重启会清空中继内存中的未使用配对码，已授权设备由宿主重连后恢复。
 - 生产主机复用现有 SNI 分流。仅为 `am.dyyrjj.xyz` 增加到 `127.0.0.1:10460` 的映射。该端口由 `packages/relay/deploy/nginx-am.dyyrjj.xyz.conf` 处理，独立部署时按环境改为 443。HTTP-01 使用 `http-acme.conf`。证书续期通过 acme.sh 安装证书钩子执行 `nginx -t` 及 reload。变更路由前保留旧配置，验证失败时恢复并重新校验。私钥和 SSH 配置只放在服务器或本地运维环境。
 - 管理页仅通过用户电脑上的 `am open` 访问。不要在公网代理 45880，也不要上传 `~/.config/agent-mobile`、`~/.local/share/agent-mobile` 或个人终端记录。
 
@@ -52,9 +52,9 @@ am start
 在仓库根执行上线复测。`test:public` 解码临时宿主生成的二维码图片，调用手机端代码认领并计时到收到加密的 `host.ready`。健康检查应返回 `ok=true`，管理接口应返回 404。只部署静态站点时无需重启 Relay。
 
 ```sh
-curl -fsS http://121.41.12.23:8790/health
-curl -sS -o /dev/null -w '%{http_code}\n' http://121.41.12.23:8790/api/status
+curl -fsS "$AM_PUBLIC_RELAY_URL/health"
+curl -sS -o /dev/null -w '%{http_code}\n' "$AM_PUBLIC_RELAY_URL/api/status"
 version=$(node -p 'require("./distribution/package.json").version')
-sh scripts/smoke-install.sh "http://121.41.12.23:8790/releases/agent-mobile-host-$version.tgz"
+sh scripts/smoke-install.sh "$AM_PUBLIC_RELAY_URL/releases/agent-mobile-host-$version.tgz"
 bun run test:public
 ```

@@ -2,17 +2,17 @@
 
 在 macOS 或 Linux 上运行宿主服务，用浏览器管理本机脚本、授权设备和 Agent 菜单。配对后的 iOS 或 Android 客户端可通过加密中继操作终端、接力会话和查看模拟器。
 
-[安装与连接](http://121.41.12.23:8790/) · [中继健康检查](http://121.41.12.23:8790/health) · [验收报告](docs/VERIFICATION.md) · [发布与部署](docs/RELEASE.md)
+[验收报告](docs/VERIFICATION.md) · [发布与部署](docs/RELEASE.md)
 
 ## 一键安装和启动
 
-需要 Node.js 20+ 和 npm。支持 macOS / Linux 的 x64、arm64。可在项目目录运行以下命令，预置脚本会以该目录为默认工作目录。
+需要 Node.js 20+ 和 npm。支持 macOS / Linux 的 x64、arm64。请通过项目维护者提供的安装页下载安装包、核对 SHA-256，并在下载目录运行：
 
 ```sh
-npm install -g --allow-remote=root http://121.41.12.23:8790/releases/agent-mobile-host-1.0.6.tgz && am start
+npm install -g ./agent-mobile-host-1.0.7.tgz && am start
 ```
 
-安装包由本站分发，npm 会按平台安装固定版本的 Bun 运行时，无需预装 Bun。命令中的 `--allow-remote=root` 仅用于此次 URL 安装。也可以先下载 [安装包](http://121.41.12.23:8790/releases/agent-mobile-host-1.0.6.tgz)，对照 [SHA-256](http://121.41.12.23:8790/releases/agent-mobile-host-1.0.6.tgz.sha256) 后运行 `npm install -g ./agent-mobile-host-1.0.6.tgz`。尚未将该包发布到 npm 公共注册表。
+安装包由项目安装页分发，npm 会按平台安装固定版本的 Bun，无需预装 Bun。尚未发布到 npm 公共注册表。
 
 `am start` 在前台运行并自动打开浏览器。请保持该进程运行。按 Ctrl+C 停止服务及其托管任务。已经运行时使用 `am open` 重新打开已授权的控制台。
 
@@ -41,7 +41,7 @@ npm install -g --allow-remote=root http://121.41.12.23:8790/releases/agent-mobil
 
 观察默认关闭，启用后对该宿主的全部现有配对设备生效。用 `am observe disable` 随时关闭，无需重启宿主；手机将在下一轮轮询时清除画面。仅给可信设备配对。
 
-手机 App 支持跟随系统、白色和暗黑外观。终端默认跟随应用，也可以单独选择配色。底栏固定为会话、终端、额度、设置。
+手机 App 支持跟随系统、白色和暗黑外观。终端默认跟随应用，也可以单独选择配色。顶部菜单可进入会话、终端、额度和设置；额度只显示用量趋势。
 
 更换应用标识后需安装新版并重新扫码。开发签名 IPA 仅供已登记的 iPhone 使用。也可从源码运行。在安装 Bun 1.4.5 的开发机上执行以下命令。
 

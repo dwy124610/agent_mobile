@@ -2,16 +2,16 @@
 
 ## 1.0.5 宿主与 1.0.4 手机端验收记录
 
-2026-12-18 在 macOS arm64 上验证。本轮完成底部四菜单栏贴底排版优化、Claude / Codex / AGY 活跃会话识别与托管会话历史去重、全局文件夹树目录选择器（取代手动输入）、全端点击空白处自动收起输入框/键盘、点击恢复/回复与终端增量渲染提速，以及默认中继切至直连国内 IP `http://121.41.12.23:8790`（含旧域名 `am.dyyrjj.xyz` 自动迁移与 20s 双向心跳保活）。宿主升级至 1.0.5，手机端升级至 1.0.4（build 5）。
+2026-12-18 在 macOS arm64 上验证。本轮完成底部四菜单栏贴底排版优化、Claude / Codex / AGY 活跃会话识别与托管会话历史去重、全局文件夹树目录选择器（取代手动输入）、全端点击空白处自动收起输入框/键盘、点击恢复/回复与终端增量渲染提速，以及默认中继切至直连国内 IP `既有公开中继`（含旧域名 `am.dyyrjj.xyz` 自动迁移与 20s 双向心跳保活）。宿主升级至 1.0.5，手机端升级至 1.0.4（build 5）。
 
 | 检查项 | 本轮结果 |
 | --- | --- |
 | 类型检查与单测 | `bun run typecheck` 通过；17 项测试共 194 个断言全部通过（含 Claude `sessions/*.json` 活跃检测与托管 PID 去重、Codex `lsof` 锁解析、AGY `conversation_summaries.db` 快速扫描、直连 IPv4 默认协议与旧域名自动迁移、全栈端到端 E2EE 用例） |
 | 浏览器回归 | `bun run test:browser` 通过，覆盖管理页、二维码、Agent 开关、新版直连安装页及增量脏行 DOM 离线终端 |
 | 本机实测扫描 | 实测本机活跃会话精准识别 Claude 8 个、Codex 1 个、AGY 2 个，且非阻塞异步执行 |
-| 宿主构建与实装 | `agent-mobile-host-1.0.5.tgz`（5 文件）孤立目录实装冒烟通过（`am start`、状态、授权链接、配对码与管理页 HTML）；本机全局升级至 1.0.5 并重启，保留主机身份与已配对设备，自动迁移至 `http://121.41.12.23:8790` |
-| 中继部署（`121.41.12.23:8790`） | 已在 `121.41.12.23`（Ubuntu x86_64）部署 Bun 1.4.5 运行时、`relay.js`、静态安装页与 1.0.5 压缩包（SHA-256 校验通过），`agent-mobile-relay.service` 启用并监听 `0.0.0.0:8790`，不影响 80/443 ERP；公网 `/health` 返回 `ok=true`（200），`/api/status` 返回 404 |
-| 公网链路与安装冒烟 | 本机 1.0.5 宿主已自动上线（`relayConnected: true`）；公网 URL 安装冒烟 `http://121.41.12.23:8790/releases/agent-mobile-host-1.0.5.tgz` 通过；`bun run test:public` 34 个断言全过，**从读取 PNG 到收到加密 `host.ready` 仅 `383 ms`**（较原 Cloudflare 域名 `2234~3414 ms` 提速 6~9 倍） |
+| 宿主构建与实装 | `agent-mobile-host-1.0.5.tgz`（5 文件）孤立目录实装冒烟通过（`am start`、状态、授权链接、配对码与管理页 HTML）；本机全局升级至 1.0.5 并重启，保留主机身份与已配对设备，自动迁移至 `既有公开中继` |
+| 中继部署（`既有公开中继`） | 已在 `既有服务器`（Ubuntu x86_64）部署 Bun 1.4.5 运行时、`relay.js`、静态安装页与 1.0.5 压缩包（SHA-256 校验通过），`agent-mobile-relay.service` 启用并监听 `0.0.0.0:8790`，不影响 80/443 ERP；公网 `/health` 返回 `ok=true`（200），`/api/status` 返回 404 |
+| 公网链路与安装冒烟 | 本机 1.0.5 宿主已自动上线（`relayConnected: true`）；公网 URL 安装冒烟 `既有公开中继/releases/agent-mobile-host-1.0.5.tgz` 通过；`bun run test:public` 34 个断言全过，**从读取 PNG 到收到加密 `host.ready` 仅 `383 ms`**（较原 Cloudflare 域名 `2234~3414 ms` 提速 6~9 倍） |
 | 移动构建与 TestFlight | iOS Release 1.0.4（build 5）归档成功（`** ARCHIVE SUCCEEDED **`），`xcodebuild -exportArchive` 上传 App Store Connect 成功（`** EXPORT SUCCEEDED **`），包体已进入 TestFlight 处理流程 |
 
 本轮宿主压缩包 `agent-mobile-host-1.0.5.tgz` 的 SHA-256 为 `372a11e4bbec57df7a3a177ce9ee326415a640aa9dd8c4e3668888add8b0ef32`。

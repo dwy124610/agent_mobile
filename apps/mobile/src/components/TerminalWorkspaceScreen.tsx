@@ -601,6 +601,7 @@ export function TerminalWorkspaceScreen({
                 rows?: number;
                 ackOffset?: number;
                 sequence?: string;
+                direction?: -1 | 1;
               };
               if (msg.type === 'ready' && msg.cols && msg.rows) {
                 if (loadFallbackTimerRef.current) clearTimeout(loadFallbackTimerRef.current);
@@ -613,6 +614,12 @@ export function TerminalWorkspaceScreen({
                     cols: msg.cols,
                     rows: msg.rows,
                   }).catch(() => {});
+                }
+              } else if (msg.type === 'switchSession' && (msg.direction === 1 || msg.direction === -1)) {
+                const next = currentIdx >= 0 ? allActiveSessions[currentIdx + msg.direction] : undefined;
+                if (next) {
+                  Keyboard.dismiss();
+                  openSessionWorkspace(next.sessionId);
                 }
               } else if (msg.type === 'tapViewport') {
                 composerInputRef.current?.blur();
