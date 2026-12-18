@@ -10,6 +10,7 @@ import Animated, {
 import { DURATION, EASE } from '../motion';
 import { RADIUS, SPACING, TYPOGRAPHY, useAppTheme } from '../theme';
 import { AppIcon } from './AppIcons';
+import { ClippedDisclosure } from './motion/ClippedDisclosure';
 import { PressableScale, PulseDot } from './motion';
 
 export type SessionSectionKey = 'phone' | 'desktop' | 'history';
@@ -27,20 +28,15 @@ export function CollapsibleSessionSection({
 }) {
   const { ui } = useAppTheme();
   const reduced = useReducedMotion();
-  const height = useSharedValue(0);
   const progress = useSharedValue(expanded ? 1 : 0);
 
   useEffect(() => {
     const target = expanded ? 1 : 0;
     progress.value = reduced
       ? target
-      : withTiming(target, { duration: DURATION.base, easing: EASE.standard });
+      : withTiming(target, { duration: DURATION.fast, easing: EASE.standard });
   }, [expanded, progress, reduced]);
 
-  const clipStyle = useAnimatedStyle(() => ({
-    height: height.value * progress.value,
-    overflow: height.value > 0 && progress.value >= 1 ? 'visible' : 'hidden',
-  }));
   const chevronStyle = useAnimatedStyle(() => ({
     transform: [{ rotate: `${interpolate(progress.value, [0, 1], [-90, 0])}deg` }],
   }));
@@ -71,17 +67,10 @@ export function CollapsibleSessionSection({
           <AppIcon name="chevronDown" size={19} color={ui.textSecondary} />
         </Animated.View>
       </PressableScale>
-      <Animated.View
-        style={clipStyle}
-        pointerEvents={expanded ? 'auto' : 'none'}
-        accessibilityElementsHidden={!expanded}
-        importantForAccessibility={expanded ? 'auto' : 'no-hide-descendants'}
-      >
-        <View style={styles.inner} onLayout={event => { height.value = event.nativeEvent.layout.height; }}
-          testID={`session-section-${id}-content`}>
-          {children}
-        </View>
-      </Animated.View>
+      <ClippedDisclosure expanded={expanded} reducedMotion={reduced}
+        contentStyle={styles.spacing} testID={`session-section-${id}-content`}>
+        {children}
+      </ClippedDisclosure>
     </View>
   );
 }
@@ -103,6 +92,5 @@ const styles = StyleSheet.create({
     borderRadius: RADIUS.pill,
     overflow: 'hidden',
   },
-  // Measure the intrinsic content, not the height of its clipping parent.
-  inner: { position: 'absolute', top: 0, left: 0, right: 0, paddingTop: SPACING.xs, paddingBottom: SPACING.sm },
+  spacing: { paddingTop: SPACING.xs, paddingBottom: SPACING.sm },
 });

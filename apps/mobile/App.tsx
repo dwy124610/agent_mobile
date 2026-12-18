@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
@@ -21,8 +21,7 @@ import Animated, {
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
-  withSequence,
-  withSpring,
+  withTiming,
 } from 'react-native-reanimated';
 import { SafeAreaProvider, initialWindowMetrics } from 'react-native-safe-area-context';
 import type { TerminalSessionSummary } from '@agent-mobile/protocol';
@@ -44,7 +43,7 @@ import { ShellSessionsScreen } from './src/components/ShellSessionsScreen';
 import { TerminalWorkspaceScreen } from './src/components/TerminalWorkspaceScreen';
 import { PressableScale, PulseDot } from './src/components/motion';
 import { useStableSafeAreaInsets } from './src/layoutHooks';
-import { SPRING, enterFade, enterUp, haptic } from './src/motion';
+import { enterFade, enterUp, haptic } from './src/motion';
 import { useAgentMobileStore } from './src/store';
 import {
   RADIUS,
@@ -80,37 +79,17 @@ function TabButton({
 }) {
   const reduced = useReducedMotion();
   const progress = useSharedValue(selected ? 1 : 0);
-  const iconScale = useSharedValue(1);
-  const prevSelected = useRef(selected);
 
   useEffect(() => {
-    if (reduced) {
-      progress.value = selected ? 1 : 0;
-      iconScale.value = 1;
-    } else {
-      progress.value = withSpring(selected ? 1 : 0, SPRING.snappy);
-      if (selected && !prevSelected.current) {
-        iconScale.value = withSequence(
-          withSpring(1.14, SPRING.bouncy),
-          withSpring(1, SPRING.snappy),
-        );
-      }
-    }
-    prevSelected.current = selected;
-  }, [selected, reduced, progress, iconScale]);
+    const target = selected ? 1 : 0;
+    progress.value = reduced ? target : withTiming(target, { duration: 145 });
+  }, [selected, reduced, progress]);
 
   const pillAnimStyle = useAnimatedStyle(() => {
     'worklet';
     return {
       opacity: progress.value,
-      transform: [{ scaleX: interpolate(progress.value, [0, 1], [0.6, 1]) }],
-    };
-  });
-
-  const iconAnimStyle = useAnimatedStyle(() => {
-    'worklet';
-    return {
-      transform: [{ scale: iconScale.value }],
+      transform: [{ scaleX: interpolate(progress.value, [0, 1], [0.92, 1]) }],
     };
   });
 
@@ -137,9 +116,7 @@ function TabButton({
           ]}
         />
         <View style={styles.tabIconWrap}>
-          <Animated.View style={iconAnimStyle}>
-            <AppIcon name={tab.icon} color={color} size={24} strokeWidth={selected ? 2.1 : 1.8} />
-          </Animated.View>
+          <AppIcon name={tab.icon} color={color} size={24} strokeWidth={selected ? 2.1 : 1.8} />
           {tab.kind === 'agent' && waiting > 0 && (
             <Animated.View entering={ZoomIn.springify()} style={styles.waitingBadge}>
               <Text style={styles.waitingBadgeText}>{waiting > 99 ? '99+' : waiting}</Text>
@@ -692,7 +669,8 @@ const createStyles = (ui: UiColors) =>
       alignItems: 'center',
       justifyContent: 'center',
       gap: 1,
-      paddingHorizontal: 10,
+      width: '88%',
+      paddingHorizontal: 6,
       paddingVertical: 3,
       borderRadius: 16,
     },

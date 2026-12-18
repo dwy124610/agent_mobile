@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
 import { DEFAULT_RELAY_DOMAIN, normalizeRelayEndpoints } from '@agent-mobile/protocol';
-import { version } from '../distribution/package.json';
 import { AgentMobileHostDaemon } from '../packages/host/src/daemon';
 import { readDashboardToken } from '../packages/host/src/webDashboard';
 import { startAgentMobileRelay } from '../packages/relay/src/server';
@@ -218,8 +217,11 @@ try {
   });
   await install.goto(site);
   await install.getByText('中继在线', { exact: true }).waitFor({ timeout: 5000 });
-  const release = '/releases/agent-mobile-host-' + version + '.tgz';
-  assert.match(await install.locator('#install').textContent(), /npm install -g \.\//);
+  // A local-only host build need not change the public install target.
+  const publishedTarball = (await install.locator('#install').textContent())
+    .match(/^npm install -g \.\/(agent-mobile-host-\d+\.\d+\.\d+\.tgz)(?:\s|$)/)?.[1];
+  assert.ok(publishedTarball, 'installer must name an exact version');
+  const release = '/releases/' + publishedTarball;
   assert.equal(await install.locator('#download-install').getAttribute('href'), release);
   assert.ok(!(await install.locator('body').textContent()).includes(new URL(site).hostname));
   assert.equal(await install.locator('a[href$=".sha256"]').getAttribute('href'), release + '.sha256');

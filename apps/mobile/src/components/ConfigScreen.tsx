@@ -13,11 +13,11 @@ import {
 import { authenticateAsync } from 'expo-local-authentication';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
-  LinearTransition,
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
-  withSpring,
+  useReducedMotion,
+  withTiming,
 } from 'react-native-reanimated';
 import type { AgentProfileConfig } from '@agent-mobile/protocol';
 import {
@@ -42,6 +42,7 @@ import {
 import { AppIcon } from './AppIcons';
 import { PipelineSheet } from './PipelineSheet';
 import { PressableScale } from './motion';
+import { ClippedDisclosure } from './motion/ClippedDisclosure';
 
 const ROW_STEP_ESTIMATE = 64;
 
@@ -50,7 +51,6 @@ function DraggableAgentItem({
   index,
   total,
   expanded,
-  isDraggingAny,
   onToggleExpand,
   onToggleEnabled,
   onDragStart,
@@ -64,7 +64,6 @@ function DraggableAgentItem({
   index: number;
   total: number;
   expanded: boolean;
-  isDraggingAny: boolean;
   onToggleExpand: () => void;
   onToggleEnabled: (enabled: boolean) => void;
   onDragStart: () => void;
@@ -74,6 +73,7 @@ function DraggableAgentItem({
   ui: UiColors;
   styles: ReturnType<typeof createStyles>;
 }) {
+  const reducedMotion = useReducedMotion();
   const translateY = useSharedValue(0);
   const dragging = useSharedValue(0);
   const indexRef = useRef(index);
@@ -136,23 +136,19 @@ function DraggableAgentItem({
         .onFinalize(() => {
           'worklet';
           dragging.value = 0;
-          translateY.value = withSpring(0, { damping: 22, stiffness: 260 });
+          translateY.value = reducedMotion ? 0 : withTiming(0, { duration: 130 });
           runOnJS(handleEndJS)();
         }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [total],
+    [total, reducedMotion],
   );
 
   const animStyle = useAnimatedStyle(() => {
     'worklet';
     const isActive = dragging.value > 0.5;
     return {
-      transform: [
-        { translateY: isActive ? translateY.value * 0.25 : 0 },
-        { scale: withSpring(isActive ? 1.02 : 1, { damping: 20, stiffness: 260 }) },
-      ],
-      zIndex: isActive ? 100 : 1,
-      opacity: isActive ? 0.96 : 1,
+      transform: [{ translateY: reducedMotion ? 0 : Math.max(-8, Math.min(8, translateY.value * 0.12)) }],
+      zIndex: isActive ? 2 : 1,
     };
   });
 
@@ -170,18 +166,13 @@ function DraggableAgentItem({
 
   return (
     <Animated.View
-      layout={isDraggingAny ? undefined : LinearTransition.springify().damping(22).stiffness(240)}
       style={[
         index > 0 && styles.rule,
         animStyle,
       ]}
-      onLayout={(e) => {
-        if (!expanded) {
-          rowHeightRef.current = e.nativeEvent.layout.height;
-        }
-      }}
     >
-      <View style={styles.row}>
+      <View style={styles.row} testID={`config-agent-row-${agent.id}`}
+        onLayout={e => { rowHeightRef.current = e.nativeEvent.layout.height; }}>
         <GestureDetector gesture={panGesture}>
           <View style={styles.dragHandle} accessibilityLabel={`长按拖动排序 ${agent.displayName}`}>
             <View style={styles.gripBar} />
@@ -191,9 +182,14 @@ function DraggableAgentItem({
         </GestureDetector>
 
         <PressableScale
+          testID={`config-agent-toggle-${agent.id}`}
+          accessibilityRole="button"
+          accessibilityLabel={`配置 ${agent.displayName}`}
+          accessibilityState={{ expanded }}
           style={styles.agentMainTap}
-          scaleTo={0.99}
+          scaleTo={1}
           onPress={() => {
+            if (expanded) Keyboard.dismiss();
             haptic.selection();
             onToggleExpand();
           }}
@@ -222,8 +218,8 @@ function DraggableAgentItem({
         />
       </View>
 
-      {expanded && (
-        <View style={styles.agentConfigPanel}>
+      <ClippedDisclosure expanded={expanded} reducedMotion={reducedMotion}
+        contentStyle={styles.agentConfigPanel} testID={`config-agent-options-${agent.id}`}>
           {/* 默认启动方式下拉选 */}
           <Text style={styles.configLabel}>默认启动方式</Text>
           <PressableScale
@@ -373,8 +369,7 @@ function DraggableAgentItem({
               </View>
             </View>
           )}
-        </View>
-      )}
+      </ClippedDisclosure>
     </Animated.View>
   );
 }
@@ -618,7 +613,6 @@ export function ConfigScreen({ pageHeader, onAddAnotherHost }: { pageHeader?: Re
               index={i}
               total={localAgents.length}
               expanded={expandedAgentId === ag.id}
-              isDraggingAny={isDragging}
               onToggleExpand={() =>
                 setExpandedAgentId((cur) => (cur === ag.id ? null : ag.id))
               }

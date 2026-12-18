@@ -11,6 +11,7 @@ import {
   Text,
   TextInput,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import Animated, {
   FadeOut,
@@ -30,6 +31,7 @@ import {
   getLaunchPresetsForAgent,
   getModelPresetsForAgent,
 } from '../agentPresets';
+import { getHomeQuotaBadges } from '../homeQuota';
 import { useStableSafeAreaInsets } from '../layoutHooks';
 import { enterUp, haptic } from '../motion';
 import { EMPTY_HISTORY_LIST, useAgentMobileStore } from '../store';
@@ -69,6 +71,7 @@ export function AgentSessionsScreen({
   onRequestHandoff: (session: TerminalSessionSummary) => void;
 }) {
   const { ui } = useAppTheme();
+  const { fontScale, width } = useWindowDimensions();
   const insets = useStableSafeAreaInsets();
   const styles = useMemo(() => createStyles(ui), [ui]);
 
@@ -132,7 +135,7 @@ export function AgentSessionsScreen({
   );
   const agentAccounts = (snapshot?.accounts ?? []).filter((a) => a.agentId === agent.id);
   const defaultAccount = agentAccounts.find((a) => a.isDefaultActive) ?? agentAccounts[0];
-  const fiveHourWindow = defaultAccount?.quotaWindows[0];
+  const quotaBadges = getHomeQuotaBadges(defaultAccount?.quotaWindows);
 
   const dedupedHistory = useMemo(
     () => history.filter((h) => !activeResumeIds.has(h.resumeId)),
@@ -333,19 +336,32 @@ export function AgentSessionsScreen({
             </View>
           </View>
 
-          <PressableScale accessibilityRole="button" testID="agent-picker"
-            accessibilityLabel="选择 Agent" style={styles.outlineBtn}
-            onPress={() => { Keyboard.dismiss(); setShowAgentPicker(true); }}>
-            <Text style={styles.outlineBtnText}>{agent.displayName}</Text>
-            <AppIcon name="chevronDown" size={16} color={ui.textSecondary} />
-          </PressableScale>
+          <View style={styles.agentPickerRow}>
+            <PressableScale accessibilityRole="button" testID="agent-picker"
+              accessibilityLabel="选择 Agent" style={[styles.outlineBtn, styles.agentPickerButton]}
+              onPress={() => { Keyboard.dismiss(); setShowAgentPicker(true); }}>
+              <Text numberOfLines={1} style={[styles.outlineBtnText, { flexShrink: 1 }]}>{agent.displayName}</Text>
+              <AppIcon name="chevronDown" size={16} color={ui.textSecondary} />
+            </PressableScale>
+            {quotaBadges.length > 0 && (
+              <PressableScale accessibilityRole="button" testID="home-quota-badges"
+                accessibilityLabel={quotaBadges.map(item => `${item.label}剩余 ${item.remaining}%`).join('，')}
+                style={[styles.quotaBadges, (fontScale > 1.45 || width < 330) && styles.quotaBadgesStacked]}
+                scaleTo={0.98} onPress={() => setActiveTab({ kind: 'quota' })}>
+                {quotaBadges.map(item => (
+                  <View key={item.key} style={[styles.quotaBadge, item.remaining === 0 && { backgroundColor: ui.surfaceElevated }]}
+                    testID={`home-quota-${item.key}`}>
+                    <Text numberOfLines={1} style={styles.quotaBadgeLabel}>{item.label}</Text>
+                    <Text numberOfLines={1} style={[styles.quotaBadgeValue, item.remaining === 0 && { color: ui.text }]}>
+                      {item.remaining}%
+                    </Text>
+                  </View>
+                ))}
+              </PressableScale>
+            )}
+          </View>
         </View>
 
-        {defaultAccount && <PressableScale style={styles.accountStrip} scaleTo={0.98} onPress={() => setActiveTab({ kind: 'quota' })}>
-          <Text numberOfLines={1} style={styles.accountStripText}>{defaultAccount.label}</Text>
-          {!!fiveHourWindow && <Text style={styles.accountLink}>{fiveHourWindow.label} 剩余 {Math.max(0, 100 - fiveHourWindow.usedPercent).toFixed(0)}%</Text>}
-          <AppIcon name="chevronRight" size={16} color={ui.textMuted} />
-        </PressableScale>}
         {activePipelines.map((pipe) => {
           const tpl = snapshot?.pipelines.find((p) => p.pipelineId === pipe.pipelineId);
           const currentStep = tpl?.steps[pipe.currentStepIndex];
@@ -934,19 +950,20 @@ const createStyles = (ui: UiColors) =>
     agentTab: { flexDirection: 'row', minHeight: 46, alignItems: 'center', gap: 6, borderBottomWidth: 2, borderBottomColor: 'transparent' },
     pending: { ...TYPOGRAPHY.caption, fontWeight: '700', color: ui.onWarning, backgroundColor: ui.warning, paddingHorizontal: 5, borderRadius: 9, overflow: 'hidden' },
     readyDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: ui.success },
-    accountStrip: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      backgroundColor: ui.bg,
-      borderColor: ui.border,
-      borderWidth: 1,
-      borderRadius: RADIUS.md,
-      paddingHorizontal: SPACING.md,
-      minHeight: 44, marginBottom: 16, gap: 6,
+    agentPickerRow: {
+      flexDirection: 'row', alignItems: 'stretch', gap: SPACING.sm, paddingBottom: SPACING.xs,
     },
-    accountStripText: { ...TYPOGRAPHY.caption, color: ui.textSecondary, flex: 1, marginRight: 8 },
-    accountLink: { fontSize: 13, fontWeight: '700', color: ui.accentText },
+    agentPickerButton: { flex: 1, minWidth: 0 },
+    quotaBadges: {
+      flexDirection: 'row', alignItems: 'stretch', gap: SPACING.xs, maxWidth: '56%',
+    },
+    quotaBadgesStacked: { flexDirection: 'column' },
+    quotaBadge: {
+      justifyContent: 'center', backgroundColor: ui.primarySoft, borderRadius: RADIUS.sm,
+      paddingVertical: SPACING.xs, paddingHorizontal: SPACING.sm, minWidth: 58, flexShrink: 1,
+    },
+    quotaBadgeLabel: { color: ui.textSecondary, fontSize: 11, fontWeight: '600' },
+    quotaBadgeValue: { color: ui.accentText, fontSize: 15, fontWeight: '700', fontVariant: ['tabular-nums'] },
     outlineBtn: {
       flexDirection: 'row',
       alignItems: 'center',
