@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
@@ -28,6 +28,7 @@ import { SafeAreaProvider, initialWindowMetrics } from 'react-native-safe-area-c
 import type { TerminalSessionSummary } from '@agent-mobile/protocol';
 import { AgentSessionsScreen } from './src/components/AgentSessionsScreen';
 import { AppIcon } from './src/components/AppIcons';
+import { DesktopObservationScreen } from './src/components/DesktopObservationScreen';
 import { ConfigScreen } from './src/components/ConfigScreen';
 import { ErrorBoundary } from './src/components/ErrorBoundary';
 import {
@@ -212,6 +213,9 @@ function MainShell() {
   const [lastAgent, setLastAgent] = useState('');
   const [addingHost, setAddingHost] = useState(false);
   const [showHostSwitcher, setShowHostSwitcher] = useState(false);
+  const [observationHostId, setObservationHostId] = useState<string | null>(null);
+  const closeObservation = useCallback(() => setObservationHostId(null), []);
+  const observing = observationHostId !== null && observationHostId === activeHostId;
   const [handoffTarget, setHandoffTarget] = useState<TerminalSessionSummary | null>(null);
   const [skillTarget, setSkillTarget] = useState<TerminalSessionSummary | null>(null);
   const [diffTarget, setDiffTarget] = useState<TerminalSessionSummary | null>(null);
@@ -244,9 +248,10 @@ function MainShell() {
   }, [activeTab]);
   useEffect(() => {
     setHandoffTarget(null);
+    closeObservation();
     setSkillTarget(null);
     setDiffTarget(null);
-  }, [activeHostId]);
+  }, [activeHostId, closeObservation]);
 
   const toggleQuickTheme = () => {
     updateUiPrefs({ themeMode: isDark ? 'light' : 'dark' }).catch(() => {});
@@ -398,9 +403,11 @@ function MainShell() {
   };
 
   return (
-    <View style={openedSession ? safeRootStyle : safeShellStyle}>
+    <View style={openedSession || observing ? safeRootStyle : safeShellStyle}>
       <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
-      {openedSession ? (
+      {observing ? (
+        <DesktopObservationScreen onClose={closeObservation} />
+      ) : openedSession ? (
         <Animated.View
           style={{ flex: 1 }}
           entering={SlideInRight.springify().damping(26).stiffness(240)}
@@ -437,6 +444,19 @@ function MainShell() {
             </PressableScale>
 
             <View style={styles.headerRight}>
+              <PressableScale
+                testID="observe-open"
+                accessibilityLabel="观察电脑终端"
+                accessibilityRole="button"
+                style={[styles.iconActionBtn, { flexDirection: 'row', width: 61, gap: 3 }]}
+                onPress={() => {
+                  Keyboard.dismiss();
+                  setObservationHostId(activeHostId);
+                }}
+              >
+                <AppIcon name="terminal" size={16} color={ui.textSecondary} />
+                <Text style={{ color: ui.textSecondary, fontSize: 12 }}>观察</Text>
+              </PressableScale>
               <View style={[styles.statusBadge, { backgroundColor: ui.surfaceElevated }]}>
                 <Text style={[styles.statusBadgeText, { color: statusColor }]}>{statusText}</Text>
               </View>

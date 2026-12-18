@@ -9,10 +9,10 @@
 需要 Node.js 20+ 和 npm。支持 macOS / Linux 的 x64、arm64。可在项目目录运行以下命令，预置脚本会以该目录为默认工作目录。
 
 ```sh
-npm install -g --allow-remote=root http://121.41.12.23:8790/releases/agent-mobile-host-1.0.5.tgz && am start
+npm install -g --allow-remote=root http://121.41.12.23:8790/releases/agent-mobile-host-1.0.6.tgz && am start
 ```
 
-安装包由本站分发，npm 会按平台安装固定版本的 Bun 运行时，无需预装 Bun。命令中的 `--allow-remote=root` 仅用于此次 URL 安装。也可以先下载 [安装包](http://121.41.12.23:8790/releases/agent-mobile-host-1.0.5.tgz)，对照 [SHA-256](http://121.41.12.23:8790/releases/agent-mobile-host-1.0.5.tgz.sha256) 后运行 `npm install -g ./agent-mobile-host-1.0.5.tgz`。尚未将该包发布到 npm 公共注册表。
+安装包由本站分发，npm 会按平台安装固定版本的 Bun 运行时，无需预装 Bun。命令中的 `--allow-remote=root` 仅用于此次 URL 安装。也可以先下载 [安装包](http://121.41.12.23:8790/releases/agent-mobile-host-1.0.6.tgz)，对照 [SHA-256](http://121.41.12.23:8790/releases/agent-mobile-host-1.0.6.tgz.sha256) 后运行 `npm install -g ./agent-mobile-host-1.0.6.tgz`。尚未将该包发布到 npm 公共注册表。
 
 `am start` 在前台运行并自动打开浏览器。请保持该进程运行。按 Ctrl+C 停止服务及其托管任务。已经运行时使用 `am open` 重新打开已授权的控制台。
 
@@ -34,6 +34,12 @@ npm install -g --allow-remote=root http://121.41.12.23:8790/releases/agent-mobil
 宿主状态和本地脚本默认位于 `~/.config/agent-mobile/`。私钥与账号凭证通过文件权限保护，未使用系统钥匙串加密，请勿提交或共享这些文件。上传和截图位于 `~/.local/share/agent-mobile/`。可通过 `AM_STATE_DIR`、`AM_DASHBOARD_PORT`、`AM_RELAY_ENDPOINT` 覆盖默认配置，启动服务和执行后续命令应使用相同环境。
 
 ## 手机端
+
+### 只读观察电脑终端
+
+在运行宿主的 Mac 上打开 Orca，并在升级宿主后运行 `am observe enable`。在已配对的手机端点顶部「观察」，在同一画面向左或向右滑动，切换已打开的本地 Orca 终端。手机只接收当前终端画面的文字，不新建、接管、调整或向终端输入，也不读取未提交的编辑框和滚动历史。暂不支持普通 macOS 终端、Orca 的远程 SSH 终端或离线会话。
+
+观察默认关闭，启用后对该宿主的全部现有配对设备生效。用 `am observe disable` 随时关闭，无需重启宿主；手机将在下一轮轮询时清除画面。仅给可信设备配对。
 
 手机 App 支持跟随系统、白色和暗黑外观。终端默认跟随应用，也可以单独选择配色。底栏固定为会话、终端、额度、设置。
 

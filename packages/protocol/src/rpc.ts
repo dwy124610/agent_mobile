@@ -87,7 +87,22 @@ export type RpcEventFrame = z.infer<typeof rpcEventSchema>;
 export const peerPayloadSchema = z.union([rpcRequestSchema, rpcResponseSchema, rpcEventSchema]);
 export type PeerPayloadFrame = z.infer<typeof peerPayloadSchema>;
 
+export type DesktopObservationList = {
+  status: 'ready' | 'disabled' | 'unavailable';
+  panes: Array<{ id: string; title: string }>;
+};
+export type DesktopObservationFrame =
+  | { status: 'frame'; revision: string; body: string }
+  | { status: 'unchanged' | 'unavailable' };
+
+const desktopObservationDigest = z.string().regex(/^[a-f0-9]{64}$/);
+
 export const rpcParamsSchemas = {
+  'observe.list': z.object({}).strict(),
+  'observe.frame': z.object({
+    id: desktopObservationDigest,
+    knownRevision: desktopObservationDigest.optional(),
+  }).strict(),
   'host.getSnapshot': z.object({}),
   'host.ping': z.object({ clientSentAt: z.number() }),
   'config.saveAgents': z.object({ agents: z.array(agentProfileConfigSchema) }),

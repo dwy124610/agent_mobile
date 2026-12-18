@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { desktopObservationAllowed, setDesktopObservationAllowed } from './desktopObservation';
 import { readDashboardToken } from './webDashboard';
 import QRCode from 'qrcode';
 import { AgentMobileHostDaemon } from './daemon';
@@ -36,6 +37,21 @@ async function main() {
     }
     console.error('无法自动打开浏览器。请在本机运行 am open --print 获取私密控制台链接。');
   };
+  if (subcmd === 'observe') {
+    const [action] = args;
+    if (args.length !== 1 || !['enable', 'disable', 'status'].includes(action ?? '')) {
+      throw new Error('用法：am observe <enable|disable|status>');
+    }
+    const { configDir } = resolveHostDirectories();
+    if (action === 'enable' || action === 'disable') {
+      setDesktopObservationAllowed(configDir, action === 'enable');
+    }
+    console.log(desktopObservationAllowed(configDir)
+      ? '已允许本机已配对设备只读查看本地 Orca 终端画面。'
+      : '未允许已配对设备查看本地 Orca 终端画面。');
+    return;
+  }
+
   if (subcmd === 'open') {
     if (!(await api('/api/status')).ok) throw new Error('本机控制台不可用');
     return openConsole();
@@ -203,7 +219,7 @@ async function main() {
     }
   }
 
-  console.log('用法: am [start [--no-open] | daemon | open [--print] | pair | status | sim list|boot|tap|swipe|type|button|screenshot|install-skill]');
+  console.log('用法: am [start [--no-open] | daemon | open [--print] | pair | status | observe enable|disable|status | sim list|boot|tap|swipe|type|button|screenshot|install-skill]');
   if (!['help', '--help', '-h'].includes(subcmd)) process.exitCode = 1;
 }
 

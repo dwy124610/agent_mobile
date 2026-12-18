@@ -47,6 +47,7 @@ import {
   resolveHostDirectories,
 } from './paths';
 import type { HostDirectories, HostPersistedState } from './paths';
+import { DesktopObservation, desktopObservationAllowed } from './desktopObservation';
 import { PtySessionManager } from './ptyManager';
 import { MobileSimulatorBridge } from './simulatorBridge';
 import { startLocalWebDashboard } from './webDashboard';
@@ -56,6 +57,7 @@ export interface HostDaemonOptions {
   relayOverride?: string;
   dashboardPortOverride?: number;
   disableWebDashboard?: boolean;
+  desktopObservation?: DesktopObservation;
 }
 
 export class AgentMobileHostDaemon {
@@ -65,6 +67,7 @@ export class AgentMobileHostDaemon {
   readonly ptyMgr: PtySessionManager;
   readonly ocEngine: OcOrchestrationEngine;
   readonly simBridge: MobileSimulatorBridge;
+  private readonly desktopObservation: DesktopObservation;
 
   private ws?: WebSocket;
   private relayAuthed = false;
@@ -93,6 +96,7 @@ export class AgentMobileHostDaemon {
 
   constructor(opts: HostDaemonOptions = {}) {
     this.dirs = resolveHostDirectories(opts.customStateRootDir);
+    this.desktopObservation = opts.desktopObservation ?? new DesktopObservation(() => desktopObservationAllowed(this.dirs.configDir));
     this.state = loadOrInitHostState(
       this.dirs,
       buildDefaultAgentProfiles,
@@ -707,6 +711,16 @@ export class AgentMobileHostDaemon {
       let result: unknown;
 
       switch (method) {
+        case 'observe.list':
+          result = await this.desktopObservation.list();
+          break;
+
+        case 'observe.frame': {
+          const { id, knownRevision } = p as { id: string; knownRevision?: string };
+          result = await this.desktopObservation.frame(id, knownRevision);
+          break;
+        }
+
         case 'host.getSnapshot':
           result = this.buildSnapshot();
           break;

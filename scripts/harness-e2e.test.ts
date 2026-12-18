@@ -22,6 +22,8 @@ import {
   defaultRandomBytes,
 } from '@agent-mobile/protocol';
 import type {
+  DesktopObservationFrame,
+  DesktopObservationList,
   HandoffBriefDraft,
   HostSystemSnapshot,
   PtyStreamChunk,
@@ -31,6 +33,7 @@ import type {
 import { startAgentMobileRelay } from '../packages/relay/src/server';
 import { readDashboardToken } from '../packages/host/src/webDashboard';
 import { AgentMobileHostDaemon } from '../packages/host/src/daemon';
+import { DesktopObservation } from '../packages/host/src/desktopObservation';
 
 describe('Agent Mobile full-stack E2EE relay + host harness', () => {
   test('pairs mobile over E2EE relay, runs PTY session, replays ring buffer, executes OC Handoff, Hot-Swaps accounts, and broadcasts simulator AI actions', async () => {
@@ -39,11 +42,29 @@ describe('Agent Mobile full-stack E2EE relay + host harness', () => {
     const relay = process.env.AM_TEST_PUBLIC === '1' ? null : startAgentMobileRelay({ hostname: '127.0.0.1', port: 0 });
     const relayAddr = relay ? `127.0.0.1:${relay.port}` : DEFAULT_RELAY_DOMAIN;
 
+    let observationEnabled = false;
+    const captured: string[] = [];
+    const observation = new DesktopObservation(() => observationEnabled, async args => {
+      if (args[1] === 'list') return {
+        ok: true,
+        result: {
+          hostScope: { hostIds: ['local'] },
+          terminals: ['term_a', 'term_b', 'term_remote'].map(handle => ({
+            handle, title: handle, connected: true, executionHostId: handle === 'term_remote' ? 'ssh:remote' : 'local',
+          })),
+        },
+      };
+      if (args[1] !== 'read' || !args.includes('--screen')) throw new Error('Unexpected desktop action');
+      const handle = args[5]!;
+      captured.push(handle);
+      return { ok: true, result: { terminal: { handle, status: 'running', source: 'screen', tail: [handle], draft: 'not shared' } } };
+    });
     const daemon = new AgentMobileHostDaemon({
       customStateRootDir: tmpDir,
       relayOverride: relayAddr,
       dashboardPortOverride: 0,
       disableWebDashboard: false,
+      desktopObservation: observation,
     });
     daemon.start();
     let prepared: WebSocket | undefined;
@@ -170,6 +191,21 @@ describe('Agent Mobile full-stack E2EE relay + host harness', () => {
           if (method === 'session.create') ws.send(frame); // a duplicated ciphertext must not launch twice
         });
 
+      expect(await callHost('observe.list')).toEqual({ status: 'disabled', panes: [] });
+      expect(await callHost('observe.frame', { id: '0'.repeat(64) })).toEqual({ status: 'unavailable' });
+      observationEnabled = true;
+      const desktop = await callHost<DesktopObservationList>('observe.list');
+      expect(desktop.status).toBe('ready');
+      expect(desktop.panes.map(p => p.title)).toEqual(['term_a', 'term_b']);
+      for (const pane of desktop.panes) {
+        const visible = await callHost<DesktopObservationFrame>('observe.frame', { id: pane.id });
+        expect(visible).toMatchObject({ status: 'frame', body: pane.title });
+      }
+      expect(captured).toEqual(['term_a', 'term_b']);
+      observationEnabled = false;
+      expect(await callHost('observe.frame', { id: desktop.panes[1]!.id })).toEqual({ status: 'unavailable' });
+      expect(captured).toHaveLength(2);
+      expect(daemon.ptyMgr.listSummaries()).toHaveLength(0);
       const snap = await callHost<HostSystemSnapshot>('host.getSnapshot');
       expect(snap.agents.length).toBeGreaterThanOrEqual(5);
       const sorted = [...snap.agents].reverse().map((a, sortOrder) => ({ ...a, sortOrder, enabledInTabBar: sortOrder !== 1 }));
