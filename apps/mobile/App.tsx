@@ -124,7 +124,7 @@ function TabButton({
       activeOpacity={0.85}
       onPress={onPress}
     >
-      <View style={styles.tabIconWrap}>
+      <View style={styles.tabContent}>
         <Animated.View
           pointerEvents="none"
           style={[
@@ -133,18 +133,20 @@ function TabButton({
             pillAnimStyle,
           ]}
         />
-        <Animated.View style={iconAnimStyle}>
-          <AppIcon name={tab.icon} color={color} size={26} strokeWidth={selected ? 2.25 : 1.9} />
-        </Animated.View>
-        {tab.kind === 'agent' && waiting > 0 && (
-          <Animated.View entering={ZoomIn.springify()} style={styles.waitingBadge}>
-            <Text style={styles.waitingBadgeText}>{waiting > 99 ? '99+' : waiting}</Text>
+        <View style={styles.tabIconWrap}>
+          <Animated.View style={iconAnimStyle}>
+            <AppIcon name={tab.icon} color={color} size={24} strokeWidth={selected ? 2.1 : 1.8} />
           </Animated.View>
-        )}
+          {tab.kind === 'agent' && waiting > 0 && (
+            <Animated.View entering={ZoomIn.springify()} style={styles.waitingBadge}>
+              <Text style={styles.waitingBadgeText}>{waiting > 99 ? '99+' : waiting}</Text>
+            </Animated.View>
+          )}
+        </View>
+        <Text style={[styles.tabText, { color, fontWeight: selected ? '700' : '500' }]}>
+          {tab.label}
+        </Text>
       </View>
-      <Text style={[styles.tabText, { color, fontWeight: selected ? '700' : '500' }]}>
-        {tab.label}
-      </Text>
     </PressableScale>
   );
 }
@@ -688,13 +690,22 @@ const createStyles = (ui: UiColors) =>
       borderTopWidth: StyleSheet.hairlineWidth,
       borderTopColor: ui.borderStrong,
       flexDirection: 'row',
-      paddingTop: 8,
+      paddingTop: 5,
     },
-    tabItem: { flex: 1, minHeight: 54, alignItems: 'center', justifyContent: 'center', gap: 3 },
+    tabItem: { flex: 1, minHeight: 48, alignItems: 'center', justifyContent: 'center' },
+    tabContent: {
+      position: 'relative',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 1,
+      paddingHorizontal: 10,
+      paddingVertical: 3,
+      borderRadius: 16,
+    },
     tabIconWrap: {
-      width: 58,
-      height: 34,
-      borderRadius: 17,
+      width: 26,
+      height: 26,
+      borderRadius: 13,
       alignItems: 'center',
       justifyContent: 'center',
       position: 'relative',
@@ -705,13 +716,13 @@ const createStyles = (ui: UiColors) =>
       right: 0,
       bottom: 0,
       left: 0,
-      borderRadius: 17,
+      borderRadius: 16,
     },
-    tabText: { fontSize: 12.5 },
+    tabText: { fontSize: 12 },
     waitingBadge: {
       position: 'absolute',
       top: -2,
-      right: -4,
+      right: -5,
       backgroundColor: ui.warning,
       borderRadius: 8,
       minWidth: 16,
