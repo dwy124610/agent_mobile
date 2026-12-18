@@ -92,6 +92,30 @@ try {
     });
     await terminal.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
   };
+  const observe = await browser.newPage({ viewport: { width: 390, height: 540 }, hasTouch: true });
+  observe.on('pageerror', err => errors.push(err.message));
+  await observe.evaluate(() => {
+    window.messages = [];
+    window.ReactNativeWebView = { postMessage: m => window.messages.push(JSON.parse(m)) };
+  });
+  await observe.setContent(buildOfflineTerminalHtml(TERMINAL_THEMES.ghostty_dark, 12.5, 'observe'));
+  await observe.waitForFunction(() => window.messages.some(m => m.type === 'ready'));
+  const observeBody = '│ 观察内容 <input>，不要解释为控件📌\n' + Array.from({length: 90}, (_, i) => 'keep-' + i).join('\n');
+  await observe.evaluate(body => {
+    for (const data of [{type:'observeSnapshot',body}, {type:'setRawKeyboard',enabled:true},
+      {type:'ptyChunk',dataBase64:'ZWNobw==',endOffset:4}, {type:'resize',cols:55,rows:30}]) {
+      window.dispatchEvent(new MessageEvent('message',{data}));
+    }
+  }, observeBody);
+  assert.equal(await observe.locator('#grid').textContent(), observeBody);
+  assert.equal(await observe.locator('input, textarea, [contenteditable]').count(), 0);
+  assert.deepEqual(await observe.evaluate(() => window.messages.map(m => m.type)), ['ready']);
+  await observe.evaluate(() => { document.querySelector('#viewport').scrollTop=0; });
+  await observe.waitForFunction(() => document.querySelector('#viewport').scrollTop === 0 && !document.querySelector('#latest').hidden);
+  await observe.evaluate(body => window.dispatchEvent(new MessageEvent('message',{
+    data:{type:'observeSnapshot',body}})), observeBody + '\nnew observation');
+  assert.equal(await observe.evaluate(() => document.querySelector('#viewport').scrollTop), 0);
+  await observe.close();
   const screen = terminal.locator('#screen');
   await feed('\x1b[38;2;31;128;205m╭─╮\x1b[0m');
   const chinese = Buffer.from('中文');

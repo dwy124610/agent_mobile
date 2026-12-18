@@ -1,3 +1,4 @@
+import { terminalChrome, terminalViewportProps } from './terminalChrome';
 import { ModelRouteHint } from './ModelRoutingScreen';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -77,6 +78,9 @@ export function TerminalWorkspaceScreen({
     action?.();
   };
   const snapshot = useAgentMobileStore((s) => s.snapshot);
+  const hostOnline = useAgentMobileStore(s => s.hostOnline);
+  const hostEpoch = useAgentMobileStore(s => s.hostEpoch);
+  const [outputReady, setOutputReady] = useState(false);
   const callRpc = useAgentMobileStore((s) => s.callRpc);
   const subscribePty = useAgentMobileStore((s) => s.subscribePtyListener);
   const queuedPrompts = useAgentMobileStore(s => s.queuedPrompts[session.sessionId]) ?? EMPTY_PROMPT_QUEUE;
@@ -85,10 +89,6 @@ export function TerminalWorkspaceScreen({
   const pendingEchoText = useAgentMobileStore((s) => s.pendingEchoText);
   const openSessionWorkspace = useAgentMobileStore((s) => s.openSessionWorkspace);
   const upsertSessionSummary = useAgentMobileStore((s) => s.upsertSessionSummary);
-  const setSessionTerminalDims = useAgentMobileStore((s) => s.setSessionTerminalDims);
-  const setSessionOffset = useAgentMobileStore((s) => s.setSessionOffset);
-  const clearSessionOffset = useAgentMobileStore((s) => s.clearSessionOffset);
-
   const simPaneOpen = useAgentMobileStore((s) => s.simPaneOpen);
   const setSimPaneOpen = useAgentMobileStore((s) => s.setSimPaneOpen);
   const simPaneLayout = useAgentMobileStore((s) => s.simPaneLayout);
@@ -166,7 +166,6 @@ export function TerminalWorkspaceScreen({
       // A reconnect response and live frames may race. Wait for a fresh replay
       // rather than feeding a broken escape or UTF-8 continuation to the screen.
       webViewReadyRef.current = false;
-      clearSessionOffset(session.sessionId);
       setWebViewReady(false);
       setWebEpoch(epoch => epoch + 1);
       return;
@@ -193,28 +192,37 @@ export function TerminalWorkspaceScreen({
       else queueTerminalChunk(chunk);
     });
 
-    const dims = measuredDimsRef.current;
-    callRpc<{ replayChunk: PtyStreamChunk }>('pty.attach', {
-      sessionId: session.sessionId, cols: dims?.cols, rows: dims?.rows,
-    }).then(({ replayChunk }) => {
-      if (disposed || !replayChunk) return;
-      initialReplayRef.current = true;
-      setSessionOffset(session.sessionId, replayChunk.endOffset);
-      queueTerminalChunk({ ...replayChunk, isSnapshotReset: true });
-      const waiting = earlyChunksRef.current;
-      earlyChunksRef.current = [];
-      for (const chunk of waiting) queueTerminalChunk(chunk);
-    }).catch(() => {
-      // host.ready will supply a reconnect replay if the first request failed.
-      if (disposed) return;
-      initialReplayRef.current = true;
-      const waiting = earlyChunksRef.current;
-      earlyChunksRef.current = [];
-      for (const chunk of waiting) queueTerminalChunk(chunk);
-    });
-
     return () => { disposed = true; unsub(); };
   }, [session.sessionId, webEpoch]);
+
+  useEffect(() => {
+    setOutputReady(false);
+    initialReplayRef.current = false;
+    earlyChunksRef.current = [];
+    if (!hostOnline) return;
+    let disposed = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    async function attach(attempt = 0) {
+      try {
+        const dims = measuredDimsRef.current;
+        const { replayChunk } = await callRpc<{ replayChunk: PtyStreamChunk }>('pty.attach', {
+          sessionId: session.sessionId, lastKnownOffset: deliveredOffsetRef.current,
+          cols: dims?.cols, rows: dims?.rows,
+        });
+        if (disposed || !replayChunk) return;
+        queueTerminalChunk(replayChunk);
+        initialReplayRef.current = true;
+        const waiting = earlyChunksRef.current;
+        earlyChunksRef.current = [];
+        for (const chunk of waiting) queueTerminalChunk(chunk);
+        setOutputReady(true);
+      } catch {
+        if (!disposed && attempt < 2) retry = setTimeout(() => { void attach(attempt + 1); }, 650 * (attempt + 1));
+      }
+    }
+    void attach();
+    return () => { disposed = true; clearTimeout(retry); };
+  }, [session.sessionId, webEpoch, hostOnline, hostEpoch, callRpc]);
 
   useEffect(() => {
     webViewReadyRef.current = webViewReady;
@@ -251,6 +259,7 @@ export function TerminalWorkspaceScreen({
   }, [webViewReady, palette.id]);
 
   const handleSendText = (forceNow = false) => {
+    if (!hostOnline) return;
     const trimmed = inputText;
     if (!trimmed.trim()) return;
     haptic.light();
@@ -273,6 +282,7 @@ export function TerminalWorkspaceScreen({
   };
 
   const handleSendRawKey = (seq: string) => {
+    if (!hostOnline) return;
     callRpc('pty.key', { sessionId: session.sessionId, sequence: seq }).catch(() => {});
   };
 
@@ -590,6 +600,11 @@ export function TerminalWorkspaceScreen({
       {/* 第 2 层（分屏态）：贴靠在终端上方的远程手机模拟器面板 */}
       {simPaneOpen && simPaneLayout === 'split' && renderSimulatorDock()}
 
+      {(!hostOnline || !outputReady) && <Text testID="terminal-connection-state"
+        style={{ ...TYPOGRAPHY.caption, color: ui.textSecondary, paddingHorizontal: 12, paddingBottom: 4 }}>
+        {hostOnline ? '正在恢复终端输出…' : '连接中断 · 保留上次画面，恢复后继续'}
+      </Text>}
+
       {/* 第 3 层：高保真离线 TrueColor 终端 TUI 主视口 */}
       <View style={[styles.terminalWrap, { backgroundColor: palette.bg }]}>
         <RNWebView
@@ -599,12 +614,7 @@ export function TerminalWorkspaceScreen({
           originWhitelist={['*']}
           source={webSource}
           style={{ flex: 1, backgroundColor: palette.bg }}
-          scrollEnabled={false}
-          bounces={false}
-          overScrollMode="never"
-          automaticallyAdjustContentInsets={false}
-          contentInsetAdjustmentBehavior="never"
-          showsVerticalScrollIndicator={true}
+          {...terminalViewportProps}
           keyboardDisplayRequiresUserAction={false}
           onLoadStart={() => {
             if (loadFallbackTimerRef.current) clearTimeout(loadFallbackTimerRef.current);
@@ -620,8 +630,7 @@ export function TerminalWorkspaceScreen({
             measuredDimsRef.current = null;
             webViewReadyRef.current = false;
             setWebViewReady(false);
-            clearSessionOffset(session.sessionId);
-            setWebEpoch(epoch => epoch + 1);
+                  setWebEpoch(epoch => epoch + 1);
           }}
           onMessage={(ev: WebViewMessageEvent) => {
             try {
@@ -636,7 +645,6 @@ export function TerminalWorkspaceScreen({
               if (msg.type === 'ready' && msg.cols && msg.rows) {
                 if (loadFallbackTimerRef.current) clearTimeout(loadFallbackTimerRef.current);
                 measuredDimsRef.current = { cols: msg.cols, rows: msg.rows };
-                setSessionTerminalDims(session.sessionId, msg.cols, msg.rows);
                 setWebViewReady(true);
                 if (msg.cols !== session.cols || msg.rows !== session.rows) {
                   callRpc('pty.resize', {
@@ -656,7 +664,6 @@ export function TerminalWorkspaceScreen({
                 Keyboard.dismiss();
               } else if (msg.type === 'resize' && msg.cols && msg.rows) {
                 measuredDimsRef.current = { cols: msg.cols, rows: msg.rows };
-                setSessionTerminalDims(session.sessionId, msg.cols, msg.rows);
                 callRpc('pty.resize', {
                   sessionId: session.sessionId,
                   cols: msg.cols,
@@ -844,14 +851,9 @@ export function TerminalWorkspaceScreen({
 }
 
 const createStyles = (ui: UiColors) => StyleSheet.create({
-  root: { flex: 1, backgroundColor: ui.bg },
-  topBar: { minHeight: 48, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 6, backgroundColor: ui.surface },
-  icon: { width: 44, height: 46, justifyContent: 'center', alignItems: 'center' },
-  sessionSwitcher: { flex: 1, flexDirection: 'row', alignItems: 'center' },
-  topTitle: { color: ui.text, fontSize: 16, fontWeight: '600', flex: 1 },
+  ...terminalChrome(ui),
   tools: { maxHeight: '82%', backgroundColor: ui.surface, borderTopLeftRadius: 22, borderTopRightRadius: 22, paddingHorizontal: 20, paddingTop: 4 },
   tool: { minHeight: 52, paddingVertical: 10, justifyContent: 'center', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth, borderColor: ui.border },
-  terminalWrap: { flex: 1, position: 'relative' },
 
   // 内嵌手机模拟器样式（上下分屏 & 悬浮小窗）
   simSplitContainer: {

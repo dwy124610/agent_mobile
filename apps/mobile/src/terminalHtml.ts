@@ -7,12 +7,16 @@ import { TERMINAL_THEMES, type TerminalPalette } from './palettes';
  * - 支持 DEC Mode 2026 (?2026h ... ?2026l) 同步重绘原子提交，彻底消除 TUI 状态栏与 Spinner 闪烁；
  * - 支持 Box-Drawing 无缝圆角框线对齐、CJK 双宽字符计算、双指捏合无级缩放字号、150ms 防抖自适应 cols×rows 计算，以及可选直通键盘模式。
  */
-export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSize = 12.5): string {
+export function buildOfflineTerminalHtml(
+  palette: TerminalPalette, initialFontSize = 12.5, mode: 'interactive' | 'observe' = 'interactive',
+): string {
+  const readOnly = mode === 'observe';
   const paletteJson = JSON.stringify(palette);
   return `<!DOCTYPE html>
 <html>
 <head>
 <meta charset="UTF-8" />
+${readOnly ? `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; connect-src 'none'">` : ''}
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -41,6 +45,7 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
     user-select: text;
     -webkit-user-select: text;
   }
+  ${readOnly ? "#grid { white-space: pre-wrap; overflow-wrap: anywhere; }" : ""}
   #readerView {
     display: none;
     white-space: pre-wrap;
@@ -68,7 +73,7 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
 </head>
 <body>
   <div id="measure">MMMMMMMMMM</div>
-  <input id="rawInput" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" />
+  ${readOnly ? '' : '<input id="rawInput" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" />'}
   <div id="viewport">
     <div id="screen"><div id="scrollback"></div><div id="grid"></div></div>
     <div id="readerView"></div>
@@ -76,6 +81,7 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
 <button id="latest" type="button" hidden>回到底部</button>
 <script>
 (function() {
+  const readOnly = ${readOnly};
   const palettes = ${JSON.stringify(TERMINAL_THEMES)};
   let PAL = ${paletteJson};
   const ansi = PAL.ansi.map((_, i) => 'var(--ansi-' + i + ')');
@@ -102,8 +108,20 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
   const latestButton = document.getElementById('latest');
   const nearLatest = () => viewportEl.scrollHeight - viewportEl.scrollTop - viewportEl.clientHeight <= 3;
   const updateLatestButton = () => { latestButton.hidden = nearLatest(); };
-  viewportEl.addEventListener('scroll', updateLatestButton, { passive: true });
+  let desktopSnapshot = '';
+  let desktopFollow = true;
+  let desktopSavedY = 0;
+  let desktopPaint = 0;
+  let desktopApplying = false;
+  viewportEl.addEventListener('scroll', () => {
+    if (readOnly && desktopSnapshot && !desktopApplying) {
+      desktopFollow = nearLatest();
+      desktopSavedY = viewportEl.scrollTop;
+    }
+    updateLatestButton();
+  }, { passive: true });
   latestButton.addEventListener('click', () => {
+    if (readOnly) desktopFollow = true;
     viewportEl.scrollTop = viewportEl.scrollHeight;
     updateLatestButton();
   });
@@ -119,6 +137,7 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
   let lastCursorCol = -1;
 
   function postRN(msg) {
+    if (readOnly && msg.type !== 'ready' && msg.type !== 'switchSession') return;
     if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
       window.ReactNativeWebView.postMessage(JSON.stringify(msg));
     }
@@ -622,8 +641,23 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
     return html;
   }
 
+  function renderDesktopSnapshot() {
+    if (desktopPaint) cancelAnimationFrame(desktopPaint);
+    desktopApplying = true;
+    gridEl.textContent = desktopSnapshot;
+    if (desktopSnapshot) viewportEl.scrollTop = desktopFollow ? viewportEl.scrollHeight : desktopSavedY;
+    updateLatestButton();
+    desktopPaint = requestAnimationFrame(() => {
+      desktopPaint = 0;
+      if (desktopSnapshot && desktopFollow) viewportEl.scrollTop = viewportEl.scrollHeight;
+      desktopApplying = false;
+      updateLatestButton();
+    });
+  }
+
   function flushRender() {
     renderPending = false;
+    if (readOnly) { renderDesktopSnapshot(); return; }
     const buf = activeBuf();
     const wasAtBottom = nearLatest();
     if (!inSyncFrame) preserveRepaintHistory();
@@ -730,6 +764,11 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
     const availH = Math.max(80, viewportEl.clientHeight - 12);
     const nextCols = Math.max(28, Math.min(220, Math.floor(availW / cw)));
     const nextRows = Math.max(10, Math.min(120, Math.floor(availH / ch)));
+    if (readOnly) {
+      updateLatestButton();
+      if (!readyReported) { readyReported = true; postRN({ type: 'ready' }); }
+      return;
+    }
     const changed = nextCols !== cols || nextRows !== rows;
     if (changed) {
       followResize = followResize || nearBottom;
@@ -830,7 +869,7 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
   }, { passive: true });
 
   // 直通全键盘模式 (用于通用终端 vim / htop)
-  rawInputEl.addEventListener('keydown', (e) => {
+  rawInputEl?.addEventListener('keydown', (e) => {
     if (!rawKeyboardEnabled) return;
     const map = {
       Enter: '\\r', Backspace: '\\x7f', Tab: '\\t', Escape: '\\x1b',
@@ -849,7 +888,7 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
       postRN({ type: 'rawKey', sequence: map[e.key] });
     }
   });
-  rawInputEl.addEventListener('input', () => {
+  rawInputEl?.addEventListener('input', () => {
     if (!rawKeyboardEnabled) { rawInputEl.value = ''; return; }
     const val = rawInputEl.value;
     rawInputEl.value = '';
@@ -893,6 +932,16 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
   }
 
   function handleHostCommand(cmd) {
+    if (!cmd || typeof cmd !== 'object') return;
+    if (readOnly) {
+      if (cmd.type === 'observeSnapshot' && typeof cmd.body === 'string') {
+        desktopSnapshot = cmd.body.slice(0, 32000);
+        renderDesktopSnapshot();
+      } else if (cmd.type === 'setPalette' && Object.prototype.hasOwnProperty.call(palettes, cmd.id)) {
+        applyPalette(palettes[cmd.id]);
+      }
+      return; // Cannot feed PTY bytes, enable input, resize a host, or ACK.
+    }
     if (cmd.type === 'ptyChunk') {
       if (cmd.isSnapshotReset) resetTerminal();
       if (cmd.dataBase64) {
@@ -931,6 +980,10 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
     }
   }
 
+  if (readOnly) {
+    document.addEventListener('paste', event => event.preventDefault());
+    document.addEventListener('drop', event => event.preventDefault());
+  }
   window.addEventListener('message', (ev) => {
     try { handleHostCommand(typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data); } catch {}
   });

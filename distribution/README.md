@@ -3,7 +3,7 @@
 在 macOS / Linux 上运行本机脚本管理页和手机终端宿主。需要 Node.js 20+、npm 及可选平台依赖。安装时无需全局安装 Bun。
 
 ```sh
-npm install -g ./agent-mobile-host-1.0.15.tgz
+npm install -g ./agent-mobile-host-1.0.16.tgz
 am start
 ```
 

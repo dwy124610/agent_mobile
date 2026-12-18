@@ -203,7 +203,7 @@ function MainShell() {
   const [addingHost, setAddingHost] = useState(false);
   const [showHostSwitcher, setShowHostSwitcher] = useState(false);
   const [observationTarget, setObservationTarget] = useState<{
-    hostId: string; initialPane: string; paneIds: string[];
+    hostId: string; agentId: string; initialPane: string; paneIds: string[];
   } | null>(null);
   const closeObservation = useCallback(() => setObservationTarget(null), []);
   const observing = observationTarget !== null && observationTarget.hostId === activeHostId;
@@ -432,7 +432,7 @@ function MainShell() {
           expandedSections={sessionSections}
           onToggleSection={toggleSessionSection}
           onObserveExternal={(initialPane, paneIds) => {
-            if (activeHostId) setObservationTarget({ hostId: activeHostId, initialPane, paneIds });
+            if (activeHostId) setObservationTarget({ hostId: activeHostId, agentId: activeAgentProfile.id, initialPane, paneIds });
           }}
           onRequestHandoff={(s) => setHandoffTarget(s)}
           onOpenPipeline={openPipeline}
@@ -464,7 +464,7 @@ function MainShell() {
       <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
       {observing ? (
         <DesktopObservationScreen
-          initialPane={observationTarget!.initialPane} paneIds={observationTarget!.paneIds}
+          initialPane={observationTarget!.initialPane} paneIds={observationTarget!.paneIds} agentId={observationTarget!.agentId}
           onClose={closeObservation}
         />
       ) : openedSession ? (

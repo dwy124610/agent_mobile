@@ -76,6 +76,8 @@ export class AgentMobileHostDaemon {
   private relayAuthed = false;
   private reconnectTimer?: ReturnType<typeof setTimeout>;
   private relayPingTimer?: ReturnType<typeof setInterval>;
+  private relayHandshakeTimer?: ReturnType<typeof setTimeout>;
+  private relayPingToken?: number;
   private relayPongTimer?: ReturnType<typeof setTimeout>;
   private snapshotDebounceTimer?: ReturnType<typeof setTimeout>;
   private reconnectAttempts = 0;
@@ -256,6 +258,9 @@ export class AgentMobileHostDaemon {
   }
 
   private clearRelayKeepalive() {
+    clearTimeout(this.relayHandshakeTimer);
+    this.relayHandshakeTimer = undefined;
+    this.relayPingToken = undefined;
     if (this.relayPingTimer) {
       clearInterval(this.relayPingTimer);
       this.relayPingTimer = undefined;
@@ -273,17 +278,11 @@ export class AgentMobileHostDaemon {
         this.clearRelayKeepalive();
         return;
       }
-      this.sendControlRaw({ type: 'relay.ping', ts: Date.now() });
-      if (this.relayPongTimer) clearTimeout(this.relayPongTimer);
-      this.relayPongTimer = setTimeout(() => {
-        if (this.ws === ws) {
-          try {
-            ws.close(4000, 'keepalive_timeout');
-          } catch {
-            // ignore
-          }
-        }
-      }, 12_000);
+      if (this.relayPingToken !== undefined) return;
+      const ts = Date.now();
+      this.relayPingToken = ts;
+      this.sendControlRaw({ type: 'relay.ping', ts });
+      this.relayPongTimer = setTimeout(() => this.dropRelay(ws), 10_000);
     }, 20_000);
   }
 
@@ -306,6 +305,17 @@ export class AgentMobileHostDaemon {
     this.onlineMobileIds.clear();
   }
 
+  private dropRelay(ws: WebSocket): void {
+    if (this.ws !== ws) return;
+    this.ws = undefined;
+    try { ws.close(4000, 'retry_transport'); } catch { /* already gone */ }
+    this.resetRelayState();
+    if (this.stopped) return;
+    const delay = Math.min(4000, 500 * Math.pow(2, this.reconnectAttempts)) + Math.floor(Math.random() * 260);
+    this.reconnectAttempts = Math.min(this.reconnectAttempts + 1, 4);
+    this.reconnectTimer = setTimeout(() => this.connectRelay(), delay);
+  }
+
   private connectRelay(): void {
     if (this.stopped) return;
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
@@ -315,13 +325,10 @@ export class AgentMobileHostDaemon {
     const wsUrl = `${ep.wsBase}/ws/host/${this.state.hostId}`;
     const ws = new WebSocket(wsUrl);
     this.ws = ws;
+    this.relayHandshakeTimer = setTimeout(() => this.dropRelay(ws), 10_000);
 
     ws.onmessage = (ev) => {
       if (this.ws !== ws || this.stopped || typeof ev.data !== 'string') return;
-      if (this.relayPongTimer) {
-        clearTimeout(this.relayPongTimer);
-        this.relayPongTimer = undefined;
-      }
       let parsedJson: unknown;
       try {
         parsedJson = JSON.parse(ev.data);
@@ -361,6 +368,11 @@ export class AgentMobileHostDaemon {
           break;
         }
         case 'relay.pong': {
+          if (ctrl.ts === this.relayPingToken) {
+            clearTimeout(this.relayPongTimer);
+            this.relayPongTimer = undefined;
+            this.relayPingToken = undefined;
+          }
           break;
         }
         case 'pair.otpRegistered': {
@@ -397,15 +409,7 @@ export class AgentMobileHostDaemon {
       }
     };
 
-    ws.onclose = () => {
-      if (this.ws !== ws) return;
-      this.resetRelayState();
-      if (!this.stopped) {
-        const delayMs = Math.min(4000, 500 * Math.pow(2, this.reconnectAttempts));
-        this.reconnectAttempts = Math.min(this.reconnectAttempts + 1, 4);
-        this.reconnectTimer = setTimeout(() => this.connectRelay(), delayMs);
-      }
-    };
+    ws.onclose = () => this.dropRelay(ws);
 
     ws.onerror = () => {
       // onclose handles reconnect
@@ -731,6 +735,32 @@ export class AgentMobileHostDaemon {
         case 'observe.list':
           result = await this.desktopObservation.listForMobile(mobileId);
           break;
+
+        case 'observe.refresh': {
+          const { agentId, ids } = p as { agentId: 'claude' | 'codex'; ids: string[] };
+          const scope = this.channels.get(mobileId);
+          const authorized = () => Boolean(scope && scope === this.channels.get(mobileId) && this.sessionKeys.has(mobileId));
+          if (!this.desktopObservation.enabled) {
+            result = await this.desktopObservation.listForMobile(mobileId);
+            break;
+          }
+          const baseline = await this.ptyMgr.getActiveSessionRefs(agentId);
+          const pids = new Map<string, Set<number>>();
+          const history = await scanHistoricalSessionsAsync(agentId, {
+            limit: 25, excludeResumeIds: baseline.resumeIds, excludePids: baseline.pids, observationPids: pids,
+          });
+          const requested = new Set(ids);
+          const bound = await this.desktopObservation.bindHistory(history, pids, mobileId, agentId, authorized, requested);
+          if (!authorized()) {
+            result = { status: 'unavailable', panes: [] };
+            break;
+          }
+          const listing = await this.desktopObservation.listForMobile(mobileId);
+          result = listing.status === 'ready' && bound.some(row => row.observationBlock === 'unavailable') &&
+            listing.panes.length === 0 ? { status: 'unavailable', panes: [] } :
+            { ...listing, panes: listing.panes.filter(pane => requested.has(pane.id)) };
+          break;
+        }
 
         case 'observe.frame': {
           const { id, knownRevision } = p as { id: string; knownRevision?: string };

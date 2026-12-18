@@ -172,3 +172,30 @@ test('paired mobile sees only its exact binding, with no read after revoke, mism
   expect((await obs.bindHistory([history], pids))[0]?.observationBlock).toBe('disabled');
   expect(calls).toEqual(['term_match']);
 });
+
+
+test('a reconnect revalidates the same conversation but never opens a replacement in the same pane', async () => {
+  let resume = 'session-old';
+  let reads = 0;
+  const owner = 'mobile';
+  const history = (resumeId: string) => ({ resumeId, agentId: 'claude', externallyActive: true,
+    title: 'same title', cwd: '/fixture', updatedAt: '2026-12-18', resumeArgs: [] });
+  const obs = new DesktopObservation(() => true, async args => {
+    if (args[1] === 'list') return listed(pane('term_same', { agentIdentity: 'claude' }));
+    reads++;
+    return frame('term_same');
+  }, async () => new Map([[3, 'term_same']]), async grant => grant.resumeId === resume);
+  const id = (await obs.bindHistory([history(resume)], new Map([[resume, new Set([3])]]), owner, 'claude'))[0]!.observationId!;
+  obs.clearMobiles();
+  expect(await obs.frameForMobile(owner, id)).toEqual({ status: 'unavailable' });
+  await obs.bindHistory([history(resume)], new Map([[resume, new Set([3])]]), owner, 'claude', () => true, new Set([id]));
+  expect((await obs.frameForMobile(owner, id)).status).toBe('frame');
+  obs.clearMobiles();
+  resume = 'session-other';
+  const replacement = (await obs.bindHistory([history(resume)], new Map([[resume, new Set([3])]]), owner, 'claude',
+    () => true, new Set([id])))[0]!.observationId;
+  expect(replacement).not.toBe(id);
+  expect(await obs.frameForMobile(owner, id)).toEqual({ status: 'unavailable' });
+  expect((await obs.listForMobile(owner)).panes).toEqual([]);
+  expect(reads).toBe(1);
+});

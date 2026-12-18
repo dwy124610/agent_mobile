@@ -107,6 +107,10 @@ const desktopObservationDigest = z.string().regex(/^[a-f0-9]{64}$/);
 
 export const rpcParamsSchemas = {
   'observe.list': z.object({}).strict(),
+  'observe.refresh': z.object({
+    agentId: z.enum(['claude','codex']),
+    ids: z.array(desktopObservationDigest).min(1).max(26),
+  }).strict(),
   'observe.frame': z.object({
     id: desktopObservationDigest,
     knownRevision: desktopObservationDigest.optional(),

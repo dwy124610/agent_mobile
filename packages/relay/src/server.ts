@@ -35,6 +35,7 @@ interface PendingClaim {
 
 interface RelayRoom {
   host?: RelaySocket;
+  authorizationsReady: boolean;
   authorizedDevices: Map<string, string>; // mobileId -> authHash
   onlineMobiles: Map<string, RelaySocket>;
   pendingClaims: Map<string, PendingClaim>;
@@ -112,12 +113,14 @@ export function startAgentMobileRelay({
         return;
       }
       const room: RelayRoom = rooms.get(hostId) ?? {
+        authorizationsReady: false,
         authorizedDevices: new Map(),
         onlineMobiles: new Map(),
         pendingClaims: new Map(),
       };
       const prevHost = room.host;
       room.host = socket;
+      room.authorizationsReady = false;
       room.activeOtp = undefined;
       for (const pending of room.pendingClaims.values()) pending.finish();
       socket.data.room = room;
@@ -125,17 +128,18 @@ export function startAgentMobileRelay({
       clearTimeout(socket.data.authTimer);
       prevHost?.close(1000, 'host_replaced');
       sendPacket(socket, { type: 'relay.authenticated' });
-      for (const [mobileId, mobSock] of room.onlineMobiles) {
-        sendPacket(mobSock, { type: 'host.presence', online: true });
-        sendPacket(socket, { type: 'mobile.presence', mobileId, online: true });
-      }
+      for (const mobile of room.onlineMobiles.values()) sendPacket(mobile, { type: 'host.presence', online: false });
       return;
     }
 
     const parsed = mobileAuthSchema.safeParse(rawMsg);
     const room = rooms.get(hostId);
-    if (!parsed.success || !room) {
+    if (!parsed.success) {
       socket.close(1008, 'mobile_auth_failed');
+      return;
+    }
+    if (!room || !room.authorizationsReady) {
+      socket.close(1013, 'host_not_ready');
       return;
     }
     const { mobileId, accessToken } = parsed.data;
@@ -317,10 +321,10 @@ export function startAgentMobileRelay({
         const envParsed = envelopeSchema.safeParse(msg);
         if (envParsed.success) {
           const env = envParsed.data;
-          if (role === 'host' && env.senderId === hostId) {
+          if (role === 'host' && room.authorizationsReady && env.senderId === hostId) {
             const targetMob = room.onlineMobiles.get(env.targetId);
             if (targetMob) forwardEncryptedFrame(targetMob, env);
-          } else if (role === 'mobile' && env.senderId === mobileId && env.targetId === hostId && room.host) {
+          } else if (role === 'mobile' && room.authorizationsReady && env.senderId === mobileId && env.targetId === hostId && room.host) {
             forwardEncryptedFrame(room.host, env);
           }
           return;
@@ -337,6 +341,13 @@ export function startAgentMobileRelay({
               if (nextDevices.get(id) !== oldHash) revokeMobile(room, id);
             }
             room.authorizedDevices = nextDevices;
+            const becameReady = !room.authorizationsReady;
+            room.authorizationsReady = true;
+            if (becameReady) for (const [mobileId, mobSock] of room.onlineMobiles) {
+              if (!nextDevices.has(mobileId)) continue;
+              sendPacket(mobSock, { type: 'host.presence', online: true });
+              sendPacket(socket, { type: 'mobile.presence', mobileId, online: true });
+            }
             break;
           }
           case 'mobile.revoke':

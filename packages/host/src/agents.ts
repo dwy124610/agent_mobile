@@ -486,7 +486,7 @@ export function parseLsofLockHolders(output: string): Array<{ pid: number; fileN
   return holders;
 }
 
-async function listLockHoldersAsync(
+export async function listLockHoldersAsync(
   dir: string,
   targetPids?: number[],
 ): Promise<Array<{ pid: number; fileName: string }>> {

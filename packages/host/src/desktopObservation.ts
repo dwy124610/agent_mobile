@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import type { DesktopObservationFrame, DesktopObservationList, HistoricalSessionEntry, ObservationBlock } from '@agent-mobile/protocol';
-import { resolveExecutableOnHost } from './agents';
+import { listLockHoldersAsync, resolveExecutableOnHost } from './agents';
 
 const execFileAsync = promisify(execFile);
 const legacyPermissionPath = (dir: string) => join(dir, 'allow-desktop-observation');
@@ -74,7 +74,7 @@ export function setDesktopObservationAllowed(configDir: string, enabled: boolean
   if (!enabled) rmSync(legacyPermissionPath(configDir), { force: true });
 }
 
-interface Pane { id: string; handle: string; title: string; agentId?: string }
+interface Pane { id: string; handle: string; title: string; agentId?: string; incarnationId?: string }
 type RunOrca = (args: string[]) => Promise<unknown>;
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 
@@ -117,12 +117,20 @@ async function readLocalProcessHandles(pids: number[]): Promise<Map<number, stri
   return handles;
 }
 
-type PaneGrant = { pids: number[]; agentId: string; resumeId: string; expiresAt: number };
-type VerifyPaneGrant = (grant: PaneGrant) => boolean;
-const verifyLocalPaneGrant: VerifyPaneGrant = (grant) => {
+type PaneGrant = { paneId: string; pids: number[]; agentId: string; resumeId: string; expiresAt: number };
+type VerifyPaneGrant = (grant: PaneGrant) => boolean | Promise<boolean>;
+const verifyLocalPaneGrant: VerifyPaneGrant = async (grant) => {
+  if (grant.agentId === 'codex') {
+    const holders = await listLockHoldersAsync(join(homedir(), '.codex', 'thread-writer-locks'), grant.pids);
+    // Startup arguments are insufficient after a Codex session switch.
+    return grant.pids.every(pid => {
+      const items = holders.filter(holder => holder.pid === pid);
+      return items.length === 1 && items[0]!.fileName === grant.resumeId + '.lock';
+    });
+  }
   // Claude can resume a different conversation without replacing the terminal
   // or its PID. Re-read only the provider's exact PID record before screen reads.
-  if (grant.agentId !== 'claude') return true;
+  if (grant.agentId !== 'claude') return false;
   for (const pid of grant.pids) {
     try {
       const meta = JSON.parse(readFileSync(join(homedir(), '.claude', 'sessions', pid + '.json'), 'utf8')) as {
@@ -152,7 +160,7 @@ export class DesktopObservation {
   get enabled(): boolean { return this.isAllowed() && Boolean(this.run); }
 
   async bindHistory(history: HistoricalSessionEntry[], pids: Map<string, Set<number>>, owner?: string,
-    agentId?: string, stillAuthorized: () => boolean = () => true): Promise<HistoricalSessionEntry[]> {
+    agentId?: string, stillAuthorized: () => boolean = () => true, requestedIds?: ReadonlySet<string>): Promise<HistoricalSessionEntry[]> {
     const denied = (h: HistoricalSessionEntry, observationBlock: ObservationBlock) => {
       if (!h.externallyActive) return h;
       const { agentActivity: _activity, observationId: _id, ...rest } = h;
@@ -177,7 +185,7 @@ export class DesktopObservation {
       if (!this.isAllowed() || !stillAuthorized()) return history.map(h => denied(h, 'disabled'));
       const collected = new Map<string, PaneGrant>();
       const assigned = new Map<string, Set<string>>();
-      const result = history.map(h => {
+      const result = await Promise.all(history.map(async h => {
         if (!h.externallyActive) return h;
         const tracked = [...(pids.get(h.resumeId) ?? [])];
         if (!tracked.length || tracked.some(pid => !handles.has(pid))) return denied(h, 'no_process');
@@ -185,20 +193,25 @@ export class DesktopObservation {
         if (matched.size !== 1) return denied(h, 'ambiguous');
         const matching = panes.filter(p => matched.has(p.handle) && p.agentId === h.agentId);
         if (matching.length !== 1) return denied(h, matching.length ? 'ambiguous' : 'no_local_pane');
-        const id = matching[0]!.id;
-        const grant = { pids: tracked, agentId: h.agentId, resumeId: h.resumeId, expiresAt: Date.now() + 32_000 };
-        if (owner && !this.verifyGrant(grant)) return denied(h, 'no_process');
+        const pane = matching[0]!;
+        if (owner && !pane.incarnationId) return denied(h, 'unavailable');
+        const id = owner ? digest(JSON.stringify([pane.id, h.agentId, h.resumeId])) : pane.id;
+        const grant = { paneId: pane.id, pids: tracked.sort((a,b) => a-b), agentId: h.agentId, resumeId: h.resumeId, expiresAt: Date.now() + 32_000 };
+        if (owner && !(await this.verifyGrant(grant))) return denied(h, 'no_process');
         collected.set(id, grant);
-        const claims = assigned.get(id) ?? new Set<string>();
+        const claims = assigned.get(pane.id) ?? new Set<string>();
         claims.add(h.resumeId);
-        assigned.set(id, claims);
+        assigned.set(pane.id, claims);
         return { ...h, observationId: id };
-      });
-      for (const [id, claims] of assigned) if (claims.size > 1) collected.delete(id);
+      }));
+      if (!stillAuthorized() || !this.isAllowed()) return history.map(h => denied(h, 'disabled'));
+      for (const [id, grant] of collected) {
+        if ((assigned.get(grant.paneId)?.size ?? 0) > 1) collected.delete(id);
+      }
       if (owner) {
         const merged = this.grants.get(owner) ?? new Map();
         for (const [id, grant] of merged) if (grant.agentId === agentId) merged.delete(id);
-        for (const [id, grant] of collected) merged.set(id, grant);
+        for (const [id, grant] of collected) if (!requestedIds || requestedIds.has(id)) merged.set(id, grant);
         this.grants.set(owner, new Map([...merged].slice(-maxPanes)));
       }
       return result.map(h => h.observationId && !collected.has(h.observationId) ? denied(h, 'ambiguous') : h);
@@ -212,14 +225,24 @@ export class DesktopObservation {
     const grants = this.grants.get(owner);
     if (!grants || (requestedId && !grants.has(requestedId))) return [];
     const filtered = [...grants].filter(([id, grant]) => (!requestedId || requestedId === id) &&
-      grant.expiresAt > Date.now() && this.verifyGrant(grant));
+      grant.expiresAt > Date.now());
     if (!filtered.length) return [];
     const [panes, bindings] = await Promise.all([
       this.listPanes(), this.resolveProcessHandles([...new Set(filtered.flatMap(([, grant]) => grant.pids))].slice(0, 60)),
     ]);
-    if (!this.enabled || grants !== this.grants.get(owner)) return [];
-    return panes.filter(p => filtered.some(([id, grant]) => id === p.id && p.agentId === grant.agentId &&
-      grant.pids.length > 0 && grant.pids.every(pid => bindings.get(pid) === p.handle)));
+    if (!this.enabled) return [];
+    const proven = await Promise.all(filtered.map(async ([id, grant]) => [id, await this.verifyGrant(grant)] as const));
+    if (!this.enabled) return [];
+    const eligible = new Map(proven);
+    return filtered.flatMap(([id, grant]) => {
+      const live = this.grants.get(owner)?.get(id);
+      if (!live || live.paneId !== grant.paneId || live.resumeId !== grant.resumeId ||
+          live.agentId !== grant.agentId || live.pids.join(',') !== grant.pids.join(',') ||
+          live.expiresAt <= Date.now() || !eligible.get(id)) return [];
+      const p = panes.find(p => p.id === grant.paneId && p.agentId === grant.agentId &&
+        grant.pids.length > 0 && grant.pids.every(pid => bindings.get(pid) === p.handle));
+      return p ? [{ ...p, id }] : [];
+    });
   }
 
   async listForMobile(owner: string): Promise<DesktopObservationList> {
@@ -239,8 +262,12 @@ export class DesktopObservation {
       const pane = (await this.permittedPanes(owner, id))[0];
       if (!pane || !grant) return { status: 'unavailable' };
       // Re-check after the asynchronous screen read as well.
-      return this.frame(id, knownRevision, () => this.grants.get(owner)?.get(id) === grant &&
-        grant.expiresAt > Date.now() && this.verifyGrant(grant));
+      return this.frame(grant.paneId, knownRevision, () => {
+        const current = this.grants.get(owner)?.get(id);
+        return Boolean(current && current.paneId === grant.paneId && current.agentId === grant.agentId &&
+          current.resumeId === grant.resumeId && current.pids.join(',') === grant.pids.join(',') &&
+          current.expiresAt > Date.now());
+      }, () => this.verifyGrant(grant), id);
     } catch { return { status: 'unavailable' }; }
   }
 
@@ -256,6 +283,7 @@ export class DesktopObservation {
             .map(p => ({
               id: digest(JSON.stringify([p.handle, p.incarnationId])),
               handle: p.handle,
+              incarnationId: p.incarnationId,
               agentId: p.agentIdentity,
               title: (p.paneTitle?.trim() || p.title?.trim() || '终端').slice(0, 100),
             }));
@@ -277,14 +305,14 @@ export class DesktopObservation {
     }
   }
 
-  async frame(id: string, knownRevision?: string, permitted = () => true): Promise<DesktopObservationFrame> {
+  async frame(id: string, knownRevision?: string, permitted = () => true, verifyAfter?: () => boolean | Promise<boolean>, captureId = id): Promise<DesktopObservationFrame> {
     if (!this.isAllowed() || !this.run || !permitted()) return { status: 'unavailable' };
     try {
       // Refresh the live local inventory. IDs from another host, closed or replaced panes
       // cannot reach a screen read; the phone never supplies an Orca terminal handle.
       const pane = (await this.listPanes()).find(p => p.id === id);
       if (!pane || !this.isAllowed() || !permitted()) return { status: 'unavailable' };
-      let read = this.reads.get(id);
+      let read = this.reads.get(captureId);
       if (!read) {
         if (this.reads.size >= 4) return { status: 'unavailable' };
         read = this.run([
@@ -296,10 +324,11 @@ export class DesktopObservation {
           // No CLI draft, hidden history or ANSI side effects are returned.
           return screen.tail.join('\n').slice(0, maxChars)
             .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '');
-        }).finally(() => { this.reads.delete(id); });
-        this.reads.set(id, read);
+        }).finally(() => { this.reads.delete(captureId); });
+        this.reads.set(captureId, read);
       }
       const body = await read;
+      if (verifyAfter && (!(await this.listPanes()).some(p => p.id === id) || !(await verifyAfter()))) return { status: 'unavailable' };
       if (!this.isAllowed() || !permitted()) return { status: 'unavailable' };
       const revision = digest(body);
       return revision === knownRevision ? { status: 'unchanged' } : { status: 'frame', revision, body };

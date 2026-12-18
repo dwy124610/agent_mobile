@@ -69,6 +69,7 @@ export interface MobileAppState {
   activeHostId: string | null;
   relayConnected: boolean;
   hostOnline: boolean;
+  hostEpoch: number;
   rttMs: number | null;
   lastConnectionError: string | null;
   snapshot: HostSystemSnapshot | null;
@@ -107,9 +108,6 @@ export interface MobileAppState {
   switchActiveHost: (hostId: string) => void;
   retryConnection: () => void;
   handleAppForeground: () => void;
-  setSessionTerminalDims: (sessionId: string, cols: number, rows: number) => void;
-  setSessionOffset: (sessionId: string, offset: number) => void;
-  clearSessionOffset: (sessionId: string) => void;
   upsertSessionSummary: (session: TerminalSessionSummary) => void;
   unbindCurrentHost: () => Promise<void>;
   setActiveTab: (tab: ActiveBottomTab) => void;
@@ -142,16 +140,13 @@ let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let pingTimer: ReturnType<typeof setInterval> | null = null;
 const pendingRpcs = new Map<string, PendingRpc>();
 const ptyListeners = new Map<string, Set<PtyChunkListener>>();
-const sessionTerminalDims = new Map<string, { cols: number; rows: number }>();
-// Keep byte offsets off Zustand state so 60Hz PTY streaming never triggers React re-renders
-const sessionOffsetsMap = new Map<string, number>();
 const inflightHistory = new Map<string, Promise<void>>();
 const lastHistoryFetchAt = new Map<string, number>();
 const lastUsageFetchAt = new Map<string, number>();
 const inflightUsage = new Map<string, Promise<UsageAnalyticsOverview | null>>();
 let usageRequestSeq = 0;
 let reconnectAttempts = 0;
-let foregroundProbeInFlight = false;
+
 
 function isValidThemeMode(value: unknown): value is AppThemeMode {
   return value === 'system' || value === 'light' || value === 'dark';
@@ -172,6 +167,51 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
   let claiming = false;
   let channel: { channelId: string; seq: number } | undefined;
   const alertGate = new SessionAlertGate();
+  let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
+  let pongTimer: ReturnType<typeof setTimeout> | undefined;
+  let pingNonce = 0;
+  let outstandingPing: number | undefined;
+  let authDenials = 0;
+  let retryPaused = false;
+  function probeRelay(ws: WebSocket) {
+    if (activeSocket !== ws || ws.readyState !== WebSocket.OPEN || !get().relayConnected ||
+        AppState.currentState !== 'active') return;
+    if (outstandingPing !== undefined) return;
+    const ts = ++pingNonce;
+    outstandingPing = ts;
+    pongTimer = setTimeout(() => {
+      if (activeSocket !== ws || outstandingPing !== ts) return;
+      if (AppState.currentState !== 'active') { outstandingPing = undefined; return; }
+      connectActiveHostSocket();
+    }, 5000);
+    try { ws.send(JSON.stringify({ type: 'relay.ping', ts })); }
+    catch { connectActiveHostSocket(); }
+  }
+  let hostProbe: { socket: WebSocket; scope: object } | undefined;
+  let missedHostProbes = 0;
+  let probeTick = 0;
+  function probeHost(ws: WebSocket, foreground = false) {
+    const scope = channel;
+    if (!scope || !get().hostOnline || AppState.currentState !== 'active') return;
+    if (hostProbe?.socket === ws && hostProbe.scope === scope) return;
+    const probe = { socket: ws, scope };
+    hostProbe = probe;
+    const t0 = Date.now();
+    get().callRpc('host.ping', { clientSentAt: t0 }).then(() => {
+      if (activeSocket !== ws || channel !== scope) return;
+      missedHostProbes = 0;
+      set(s => ({ rttMs: Date.now() - t0, hostEpoch: s.hostEpoch + (foreground ? 1 : 0) }));
+    }).catch(() => {
+      if (activeSocket !== ws || channel !== scope || AppState.currentState !== 'active') return;
+      if (++missedHostProbes >= 2 || foreground) connectActiveHostSocket();
+    }).finally(() => { if (hostProbe === probe) hostProbe = undefined; });
+  }
+  function retryProfile() {
+    retryPaused = false;
+    authDenials = 0;
+    reconnectAttempts = 0;
+  }
+
   let readyAt = 0;
   function addSessionAlerts(alerts: SessionAlert[]) {
     if (!get().sessionAlertsEnabled || !alerts.length || AppState.currentState !== 'active') return;
@@ -179,7 +219,7 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
   }
 
   function resetHostView() {
-    sessionOffsetsMap.clear();
+    retryProfile();
     inflightHistory.clear();
     lastHistoryFetchAt.clear();
     lastUsageFetchAt.clear();
@@ -195,6 +235,11 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
   }
 
   function clearConnectionTimers() {
+    clearTimeout(handshakeTimer);
+    clearTimeout(pongTimer);
+    outstandingPing = undefined;
+    missedHostProbes = 0;
+    probeTick = 0;
     if (reconnectTimer) {
       clearTimeout(reconnectTimer);
       reconnectTimer = null;
@@ -266,10 +311,14 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
       return;
     }
     activeSocket = ws;
+    handshakeTimer = setTimeout(() => {
+      if (activeSocket !== ws || get().relayConnected) return;
+      if (AppState.currentState === 'active') connectActiveHostSocket();
+    }, 10_000);
 
     ws.onerror = () => {
       if (activeSocket !== ws) return;
-      set({ lastConnectionError: `无法连接 ${ep.displayHost}` });
+      set({ lastConnectionError: '连接暂时不可用，请检查网络。' });
     };
 
     ws.onmessage = (ev) => {
@@ -300,7 +349,7 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
               clearTimeout(waiter.timer);
               pendingRpcs.delete(frame.id);
               if (frame.ok) waiter.resolve(frame.result);
-              else waiter.reject(new Error(frame.error?.message ?? 'RPC 调用失败'));
+              else waiter.reject(Object.assign(new Error(frame.error?.message ?? 'RPC 调用失败'), { code: frame.error?.code }));
             }
             return;
           }
@@ -319,22 +368,24 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
       const ctrl = ctrlParsed.data;
       if (ctrl.type === 'relay.authenticated') {
         clearConnectionTimers();
-        reconnectAttempts = 0;
+        retryProfile();
         set({ relayConnected: true, lastConnectionError: null });
-        const measureRtt = () => {
-          const t0 = Date.now();
-          get()
-            .callRpc('host.ping', { clientSentAt: t0 })
-            .then(() => set({ rttMs: Date.now() - t0 }))
-            .catch(() => {});
-        };
-        pingTimer = setInterval(measureRtt, 12_000);
+        pingTimer = setInterval(() => {
+          probeRelay(ws);
+          if (++probeTick % 2 === 0) probeHost(ws);
+        }, 8000);
+        probeRelay(ws);
       } else if (ctrl.type === 'relay.pong') {
+        if (ctrl.ts === outstandingPing) {
+          clearTimeout(pongTimer);
+          outstandingPing = undefined;
+        }
         return;
       } else if (ctrl.type === 'host.presence') {
         if (!ctrl.online) {
           channel = undefined;
-          set({ hostOnline: false });
+          rejectAllPendingRpcs('电脑暂时未连接');
+          set({ hostOnline: false, rttMs: null, pendingEchoText: null });
         }
       } else if (ctrl.type === 'device.revoked') {
         clearConnectionTimers();
@@ -349,14 +400,22 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
       }
     };
 
-    ws.onclose = () => {
+    ws.onclose = (event) => {
       if (activeSocket !== ws) return;
       activeSocket = null;
       channel = undefined;
       clearConnectionTimers();
-      set({ relayConnected: false, hostOnline: false });
+      set({ relayConnected: false, hostOnline: false, rttMs: null, pendingEchoText: null });
       rejectAllPendingRpcs('连接已断开');
-      const delayMs = Math.min(2500, 600 * Math.pow(2, reconnectAttempts));
+      const denied = event.code === 1008 && event.reason === 'mobile_unauthorized';
+      authDenials = denied ? authDenials + 1 : 0;
+      if (authDenials >= 2) {
+        retryPaused = true;
+        set({ lastConnectionError: '电脑不再授权此配对。确认授权后可手动重试。' });
+        return;
+      }
+      if (AppState.currentState !== 'active') return;
+      const delayMs = Math.min(4500, 600 * Math.pow(2, reconnectAttempts)) + Math.floor(Math.random() * 260);
       reconnectAttempts = Math.min(reconnectAttempts + 1, 3);
       reconnectTimer = setTimeout(() => connectActiveHostSocket(), delayMs);
     };
@@ -386,7 +445,6 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
 
   function dispatchPtyChunk(chunk: PtyStreamChunk) {
     if (!chunk) return;
-    sessionOffsetsMap.set(chunk.sessionId, chunk.endOffset);
     if (chunk.echoAckId && get().pendingEchoText !== null) {
       set({ pendingEchoText: null });
     }
@@ -401,30 +459,17 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
       channel = { channelId: frame.data.channelId, seq: 0 };
       readyAt = Date.now();
       alertGate.reset();
-      set({ hostOnline: true, lastConnectionError: null });
+      rejectAllPendingRpcs('电脑连接已更新');
+      set(s => ({ hostOnline: true, hostEpoch: s.hostEpoch + 1, lastConnectionError: null }));
       const pingT0 = Date.now();
       get()
         .callRpc('host.ping', { clientSentAt: pingT0 })
         .then(() => set({ rttMs: Date.now() - pingT0 }))
         .catch(() => {});
       if (get().simPaneOpen) get().setSimPaneOpen(true);
-      const sessionId = get().openedSessionId;
-      if (sessionId) {
-        const dims = sessionTerminalDims.get(sessionId);
-        get()
-          .callRpc<{ replayChunk: PtyStreamChunk }>('pty.attach', {
-            sessionId,
-            lastKnownOffset: sessionOffsetsMap.get(sessionId),
-            cols: dims?.cols,
-            rows: dims?.rows,
-          })
-          .then(({ replayChunk }) => dispatchPtyChunk(replayChunk))
-          .catch(() => {});
-      } else {
-        const curTab = get().activeTab;
-        if (curTab.kind === 'agent' && curTab.agentId) {
-          void get().loadHistoryForAgent(curTab.agentId, true);
-        }
+      const curTab = get().activeTab;
+      if (!get().openedSessionId && curTab.kind === 'agent' && curTab.agentId) {
+        void get().loadHistoryForAgent(curTab.agentId, true);
       }
       return;
     }
@@ -514,6 +559,7 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
     activeHostId: null,
     relayConnected: false,
     hostOnline: false,
+    hostEpoch: 0,
     rttMs: null,
     lastConnectionError: null,
     snapshot: null,
@@ -616,19 +662,8 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
     },
 
     retryConnection: () => {
+      retryProfile();
       connectActiveHostSocket();
-    },
-
-    setSessionTerminalDims: (sessionId, cols, rows) => {
-      sessionTerminalDims.set(sessionId, { cols, rows });
-    },
-
-    setSessionOffset: (sessionId, offset) => {
-      sessionOffsetsMap.set(sessionId, offset);
-    },
-
-    clearSessionOffset: (sessionId) => {
-      sessionOffsetsMap.delete(sessionId);
     },
 
     upsertSessionSummary: (session) => {
@@ -645,38 +680,18 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
     },
 
     handleAppForeground: () => {
-      const { activeHostId, pairedHosts } = get();
-      if (!activeHostId || !pairedHosts.some((h) => h.hostId === activeHostId)) return;
-
-      if (!activeSocket || activeSocket.readyState !== WebSocket.OPEN || !channel) {
+      const { activeHostId, pairedHosts, relayConnected } = get();
+      if (retryPaused || !activeHostId || !pairedHosts.some(h => h.hostId === activeHostId)) return;
+      const ws = activeSocket;
+      if (!ws || ws.readyState !== WebSocket.OPEN || !relayConnected) {
         connectActiveHostSocket();
         return;
       }
-
-      if (foregroundProbeInFlight) return;
-      foregroundProbeInFlight = true;
-      const t0 = Date.now();
-      const probeSocket = activeSocket;
-      const timeout = new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('foreground_ping_timeout')), 3500),
-      );
-      Promise.race([get().callRpc('host.ping', { clientSentAt: t0 }), timeout])
-        .then(() => {
-          if (activeSocket !== probeSocket) return;
-          set({ rttMs: Date.now() - t0 });
-          const tab = get().activeTab;
-          if (tab.kind === 'agent' && tab.agentId) {
-            void get().loadHistoryForAgent(tab.agentId, true);
-          }
-        })
-        .catch(() => {
-          if (activeSocket === probeSocket || !activeSocket) {
-            connectActiveHostSocket();
-          }
-        })
-        .finally(() => {
-          foregroundProbeInFlight = false;
-        });
+      // A suspended phone may retain an OPEN flag after losing the path.
+      clearTimeout(pongTimer);
+      outstandingPing = undefined;
+      probeRelay(ws);
+      probeHost(ws, true);
     },
 
     unbindCurrentHost: async () => {
@@ -725,7 +740,8 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
             pendingRpcs.delete(id);
             reject(new Error(`请求超时: ${method}`));
           },
-          method === 'usage.getAnalytics' || method === 'quota.refresh' ? 90_000 : 12_000,
+          method === 'usage.getAnalytics' || method === 'quota.refresh' ? 90_000 :
+            method === 'host.ping' ? 4200 : method === 'observe.frame' ? 6500 : 12_000,
         );
         pendingRpcs.set(id, {
           resolve: (v) => resolve(v as T),
