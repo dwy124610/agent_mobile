@@ -48,6 +48,7 @@ import {
 } from '../sessionFormat';
 import { AppIcon } from './AppIcons';
 import { ChoiceSheet } from './ChoiceSheet';
+import { CollapsibleSessionSection, type SessionSectionKey } from './CollapsibleSessionSection';
 import { DirectoryTreePicker } from './DirectoryTreePicker';
 import { PipelineSheet } from './PipelineSheet';
 import { PressableScale, PulseDot, Sheet } from './motion';
@@ -55,11 +56,15 @@ import { PressableScale, PulseDot, Sheet } from './motion';
 export function AgentSessionsScreen({
   agent,
   pageHeader,
+  expandedSections,
+  onToggleSection,
   onObserveExternal,
   onRequestHandoff,
 }: {
   agent: AgentProfileConfig;
   pageHeader?: React.ReactNode;
+  expandedSections: Record<SessionSectionKey, boolean>;
+  onToggleSection: (key: SessionSectionKey) => void;
   onObserveExternal: (initialPane: string, paneIds: string[]) => void;
   onRequestHandoff: (session: TerminalSessionSummary) => void;
 }) {
@@ -372,11 +377,8 @@ export function AgentSessionsScreen({
           );
         })}
 
-        <View style={styles.sectionHeaderRow}>
-          <Text style={styles.sectionHeader}>活跃会话</Text>
-          <Text style={styles.sectionCount}>{activeSessions.length}</Text>
-        </View>
-
+        <CollapsibleSessionSection id="phone" title="手机端运行中" count={activeSessions.length}
+          expanded={expandedSections.phone} onToggle={() => onToggleSection('phone')}>
         {activeSessions.length === 0 ? (
           <View style={styles.compactEmptyCard}>
             <View style={[styles.rowCenter, { flex: 1 }]}>
@@ -521,17 +523,15 @@ export function AgentSessionsScreen({
           })
         )}
 
-        {externalActiveSessions.length > 0 && (
-          <>
-            <View style={[styles.sectionHeaderRow, { marginTop: SPACING.lg }]}>
-              <View style={styles.rowCenter}>
-                <PulseDot color={ui.success} size={7} active />
-                <Text style={styles.sectionHeader}>电脑端运行中</Text>
-              </View>
-              <Text style={[styles.sectionCount, { backgroundColor: ui.successSoft, color: ui.success }]}>
-                {externalActiveSessions.length}
-              </Text>
+        </CollapsibleSessionSection>
+
+        <CollapsibleSessionSection id="desktop" title="电脑端运行中" count={externalActiveSessions.length}
+          expanded={expandedSections.desktop} onToggle={() => onToggleSection('desktop')} separated>
+          {externalActiveSessions.length === 0 ? (
+            <View style={styles.emptyHistoryBox}>
+              <Text style={styles.compactEmptyText}>暂无电脑端运行中的会话</Text>
             </View>
+          ) : (
             <View style={[styles.groupedCard, { borderWidth: 1, borderColor: ui.success }]}>
               {externalActiveSessions.map((h, idx) => {
                 const displayTitle = formatReadableSessionTitle(h.title, h.cwd, agent.shortLabel);
@@ -597,15 +597,12 @@ export function AgentSessionsScreen({
                 );
               })}
             </View>
-          </>
-        )}
+          )}
+        </CollapsibleSessionSection>
 
         {agent.supportsResumeHistory && (
-          <>
-            <View style={[styles.sectionHeaderRow, { marginTop: SPACING.lg }]}>
-              <Text style={styles.sectionHeader}>历史会话</Text>
-              <Text style={styles.sectionCount}>{pastHistorySessions.length}</Text>
-            </View>
+          <CollapsibleSessionSection id="history" title="历史会话" count={pastHistorySessions.length}
+            expanded={expandedSections.history} onToggle={() => onToggleSection('history')} separated>
             {!historyLoaded && historyLoading ? (
               <View style={styles.emptyHistoryBox}>
                 <View style={styles.rowCenter}>
@@ -665,7 +662,7 @@ export function AgentSessionsScreen({
                 })}
               </View>
             )}
-          </>
+          </CollapsibleSessionSection>
         )}
       </Animated.ScrollView>
 
@@ -973,22 +970,6 @@ const createStyles = (ui: UiColors) =>
     newBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
     scroll: { flex: 1 },
     scrollContent: { padding: SPACING.lg, paddingBottom: 32 },
-    sectionHeaderRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      marginBottom: SPACING.sm,
-    },
-    sectionHeader: { ...TYPOGRAPHY.sectionTitle, color: ui.text },
-    sectionCount: {
-      ...TYPOGRAPHY.caption,
-      color: ui.textMuted,
-      backgroundColor: ui.surfaceElevated,
-      paddingHorizontal: 8,
-      paddingVertical: 2,
-      borderRadius: RADIUS.pill,
-      overflow: 'hidden',
-    },
     pipelineCard: {
       backgroundColor: ui.primarySoft,
       borderRadius: RADIUS.md,

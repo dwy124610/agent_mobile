@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   AppState,
   Keyboard,
+  Platform,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -16,12 +17,19 @@ import Animated, {
   FadeIn,
   SlideInRight,
   ZoomIn,
+  interpolate,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withSequence,
+  withSpring,
 } from 'react-native-reanimated';
 import { SafeAreaProvider, initialWindowMetrics } from 'react-native-safe-area-context';
 import type { TerminalSessionSummary } from '@agent-mobile/protocol';
 import { AgentSessionsScreen } from './src/components/AgentSessionsScreen';
 import { AppIcon } from './src/components/AppIcons';
 import { ChoiceSheet } from './src/components/ChoiceSheet';
+import type { SessionSectionKey } from './src/components/CollapsibleSessionSection';
 import { DesktopObservationScreen } from './src/components/DesktopObservationScreen';
 import { ConfigScreen } from './src/components/ConfigScreen';
 import { ErrorBoundary } from './src/components/ErrorBoundary';
@@ -36,7 +44,7 @@ import { ShellSessionsScreen } from './src/components/ShellSessionsScreen';
 import { TerminalWorkspaceScreen } from './src/components/TerminalWorkspaceScreen';
 import { PressableScale, PulseDot } from './src/components/motion';
 import { useStableSafeAreaInsets } from './src/layoutHooks';
-import { enterFade, enterUp, haptic } from './src/motion';
+import { SPRING, enterFade, enterUp, haptic } from './src/motion';
 import { useAgentMobileStore } from './src/store';
 import {
   RADIUS,
@@ -54,6 +62,97 @@ const tabs = [
   { kind: 'quota', icon: 'quota', label: '额度' },
   { kind: 'config', icon: 'settings', label: '设置' },
 ] as const;
+
+function TabButton({
+  tab,
+  selected,
+  waiting,
+  ui,
+  styles,
+  onPress,
+}: {
+  tab: (typeof tabs)[number];
+  selected: boolean;
+  waiting: number;
+  ui: UiColors;
+  styles: ReturnType<typeof createStyles>;
+  onPress: () => void;
+}) {
+  const reduced = useReducedMotion();
+  const progress = useSharedValue(selected ? 1 : 0);
+  const iconScale = useSharedValue(1);
+  const prevSelected = useRef(selected);
+
+  useEffect(() => {
+    if (reduced) {
+      progress.value = selected ? 1 : 0;
+      iconScale.value = 1;
+    } else {
+      progress.value = withSpring(selected ? 1 : 0, SPRING.snappy);
+      if (selected && !prevSelected.current) {
+        iconScale.value = withSequence(
+          withSpring(1.14, SPRING.bouncy),
+          withSpring(1, SPRING.snappy),
+        );
+      }
+    }
+    prevSelected.current = selected;
+  }, [selected, reduced, progress, iconScale]);
+
+  const pillAnimStyle = useAnimatedStyle(() => {
+    'worklet';
+    return {
+      opacity: progress.value,
+      transform: [{ scaleX: interpolate(progress.value, [0, 1], [0.6, 1]) }],
+    };
+  });
+
+  const iconAnimStyle = useAnimatedStyle(() => {
+    'worklet';
+    return {
+      transform: [{ scale: iconScale.value }],
+    };
+  });
+
+  const color = selected ? ui.accentText : ui.textMuted;
+
+  return (
+    <PressableScale
+      accessibilityRole="tab"
+      accessibilityState={{ selected }}
+      accessibilityLabel={tab.label}
+      testID={'tab-' + tab.kind}
+      style={styles.tabItem}
+      scaleTo={0.94}
+      activeOpacity={0.85}
+      onPress={onPress}
+    >
+      <View style={styles.tabContent}>
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.tabActivePill,
+            { backgroundColor: ui.tabActiveBg },
+            pillAnimStyle,
+          ]}
+        />
+        <View style={styles.tabIconWrap}>
+          <Animated.View style={iconAnimStyle}>
+            <AppIcon name={tab.icon} color={color} size={24} strokeWidth={selected ? 2.1 : 1.8} />
+          </Animated.View>
+          {tab.kind === 'agent' && waiting > 0 && (
+            <Animated.View entering={ZoomIn.springify()} style={styles.waitingBadge}>
+              <Text style={styles.waitingBadgeText}>{waiting > 99 ? '99+' : waiting}</Text>
+            </Animated.View>
+          )}
+        </View>
+        <Text style={[styles.tabText, { color, fontWeight: selected ? '700' : '500' }]}>
+          {tab.label}
+        </Text>
+      </View>
+    </PressableScale>
+  );
+}
 
 function MainShell() {
   const { ui, isDark } = useAppTheme();
@@ -79,6 +178,19 @@ function MainShell() {
     ],
     [safeShellStyle, insets.bottom],
   );
+  const bottomBarSafeStyle = useMemo(
+    () => [
+      styles.bottomBar,
+      {
+        paddingBottom:
+          Platform.OS === 'ios'
+            ? Math.max(8, insets.bottom - 14)
+            : Math.max(8, insets.bottom),
+      },
+    ],
+    [styles.bottomBar, insets.bottom],
+  );
+
   const initialized = useAgentMobileStore((s) => s.initialized);
   const bootstrap = useAgentMobileStore((s) => s.bootstrapFromStorage);
   const pairedHosts = useAgentMobileStore((s) => s.pairedHosts);
@@ -100,9 +212,14 @@ function MainShell() {
   const [unlocked, setUnlocked] = useState(false);
   const [authenticating, setAuthenticating] = useState(false);
   const [lastAgent, setLastAgent] = useState('');
+  const [sessionSections, setSessionSections] = useState<Record<SessionSectionKey, boolean>>({
+    phone: true, desktop: true, history: true,
+  });
+  const toggleSessionSection = useCallback((key: SessionSectionKey) => {
+    setSessionSections(previous => ({ ...previous, [key]: !previous[key] }));
+  }, []);
   const [addingHost, setAddingHost] = useState(false);
   const [showHostSwitcher, setShowHostSwitcher] = useState(false);
-  const [showNavigation, setShowNavigation] = useState(false);
   const [observationTarget, setObservationTarget] = useState<{
     hostId: string; initialPane: string; paneIds: string[];
   } | null>(null);
@@ -214,6 +331,7 @@ function MainShell() {
   const currentHost = pairedHosts.find((h) => h.hostId === activeHostId) ?? pairedHosts[0]!;
   const openedSession = snapshot?.sessions.find((s) => s.sessionId === openedSessionId) ?? null;
   const enabledAgents = (snapshot?.agents ?? []).filter(a => a.enabledInTabBar).sort((a, b) => a.sortOrder - b.sortOrder);
+  const waiting = (snapshot?.sessions ?? []).filter(s => s.status === 'waiting_input').length;
   const activeAgentProfile =
     activeTab.kind === 'agent'
       ? enabledAgents.find((a) => a.id === activeTab.agentId) ?? enabledAgents[0]
@@ -229,8 +347,6 @@ function MainShell() {
       : relayConnected
         ? '等待主机'
         : '重连中';
-
-  const openMenu = () => { Keyboard.dismiss(); setShowNavigation(true); };
 
   const scrollingHeader = (
           <View testID="scrolling-top-header" style={styles.topHeader}>
@@ -248,13 +364,6 @@ function MainShell() {
             </PressableScale>
 
             <View style={styles.headerRight}>
-              <PressableScale
-                testID="navigation-menu" accessibilityRole="button" accessibilityLabel="打开菜单"
-                style={styles.iconActionBtn}
-                onPress={openMenu}
-              >
-                <AppIcon name="more" size={20} color={ui.textSecondary} />
-              </PressableScale>
               <View style={[styles.statusBadge, { backgroundColor: ui.surfaceElevated }]}>
                 <Text style={[styles.statusBadgeText, { color: statusColor }]}>{statusText}</Text>
               </View>
@@ -318,6 +427,8 @@ function MainShell() {
           key={activeAgentProfile.id}
           agent={activeAgentProfile}
           pageHeader={scrollingHeader}
+          expandedSections={sessionSections}
+          onToggleSection={toggleSessionSection}
           onObserveExternal={(initialPane, paneIds) => {
             if (activeHostId) setObservationTarget({ hostId: activeHostId, initialPane, paneIds });
           }}
@@ -345,7 +456,7 @@ function MainShell() {
   };
 
   return (
-    <View style={safeRootStyle}>
+    <View style={openedSession || observing ? safeRootStyle : safeShellStyle}>
       <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
       {observing ? (
         <DesktopObservationScreen
@@ -381,30 +492,32 @@ function MainShell() {
           >
             <ErrorBoundary key={currentHost.hostId + activeTab.kind} ui={ui}>{renderMainBody()}</ErrorBoundary>
           </Animated.View>
-          <View style={styles.menuFooter}>
-            <PressableScale testID="bottom-navigation-menu" accessibilityRole="button" accessibilityLabel="底部菜单"
-              style={styles.menuFooterButton} scaleTo={0.96} onPress={openMenu}>
-              <AppIcon name="more" size={19} color={ui.textSecondary} />
-              <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.text }]}>菜单</Text>
-            </PressableScale>
+          <View testID="main-bottom-tab-bar" style={bottomBarSafeStyle} accessibilityRole="tablist">
+            {tabs.map(tab => {
+              const selected = activeTab.kind === tab.kind;
+              return (
+                <TabButton
+                  key={tab.kind}
+                  tab={tab}
+                  selected={selected}
+                  waiting={tab.kind === 'agent' ? waiting : 0}
+                  ui={ui}
+                  styles={styles}
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    if (activeTab.kind !== tab.kind) {
+                      haptic.selection();
+                    }
+                    if (tab.kind !== 'agent') return setActiveTab({ kind: tab.kind });
+                    const next = enabledAgents.find(a => a.id === lastAgent) ?? enabledAgents[0];
+                    setActiveTab({ kind: 'agent', agentId: next?.id ?? '' });
+                  }}
+                />
+              );
+            })}
           </View>
         </Animated.View>
       )}
-
-      <ChoiceSheet title="菜单" testID="navigation-choice-sheet" visible={showNavigation}
-        onClose={() => setShowNavigation(false)}
-        choices={tabs.map(page => ({
-          id: 'menu-' + page.kind,
-          label: page.label,
-          icon: page.icon,
-          selected: activeTab.kind === page.kind,
-          onPress: () => {
-            setShowNavigation(false);
-            if (page.kind !== 'agent') setActiveTab({ kind: page.kind });
-            else setActiveTab({ kind: 'agent', agentId: (enabledAgents.find(a => a.id === lastAgent) ?? enabledAgents[0])?.id ?? '' });
-          },
-        }))}
-      />
 
       <HandoffModal sourceSession={handoffTarget} onClose={() => setHandoffTarget(null)} />
       <SkillExtractModal session={skillTarget} onClose={() => setSkillTarget(null)} />
@@ -566,22 +679,51 @@ const createStyles = (ui: UiColors) =>
       justifyContent: 'center',
     },
     textAction: { minHeight: 48, justifyContent: 'center', paddingHorizontal: 16 },
-    menuFooter: {
-      alignItems: 'flex-end',
-      backgroundColor: ui.bg,
-      paddingHorizontal: SPACING.lg,
-      paddingTop: SPACING.xs,
+    bottomBar: {
+      backgroundColor: ui.tabBarBg,
       borderTopWidth: StyleSheet.hairlineWidth,
-      borderTopColor: ui.border,
-    },
-    menuFooterButton: {
+      borderTopColor: ui.borderStrong,
       flexDirection: 'row',
+      paddingTop: 5,
+    },
+    tabItem: { flex: 1, minHeight: 48, alignItems: 'center', justifyContent: 'center' },
+    tabContent: {
+      position: 'relative',
       alignItems: 'center',
       justifyContent: 'center',
-      gap: SPACING.sm,
-      paddingHorizontal: SPACING.md,
-      minHeight: 44,
-      borderRadius: RADIUS.pill,
-      backgroundColor: ui.surfaceElevated,
+      gap: 1,
+      paddingHorizontal: 10,
+      paddingVertical: 3,
+      borderRadius: 16,
     },
+    tabIconWrap: {
+      width: 26,
+      height: 26,
+      borderRadius: 13,
+      alignItems: 'center',
+      justifyContent: 'center',
+      position: 'relative',
+    },
+    tabActivePill: {
+      position: 'absolute',
+      top: 0,
+      right: 0,
+      bottom: 0,
+      left: 0,
+      borderRadius: 16,
+    },
+    tabText: { fontSize: 12 },
+    waitingBadge: {
+      position: 'absolute',
+      top: -2,
+      right: -5,
+      backgroundColor: ui.warning,
+      borderRadius: 8,
+      minWidth: 16,
+      height: 16,
+      paddingHorizontal: 4,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    waitingBadgeText: { color: ui.onWarning, fontSize: 10, fontWeight: '800' },
   });
