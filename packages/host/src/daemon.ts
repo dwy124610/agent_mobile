@@ -1,3 +1,4 @@
+import { AgyModelCatalog, noCatalog } from './modelRouting';
 import { isBuiltinShellSnippet, pipelineTemplateSchema, sameShellSnippet } from '@agent-mobile/protocol';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { freemem, totalmem } from 'node:os';
@@ -13,6 +14,7 @@ import {
   migrateRelayEndpoint,
   otpHashFromClaimToken,
   peerPayloadSchema,
+  planModelArguments,
   randomId,
   randomSecret,
   relayAccessHashFromToken,
@@ -93,6 +95,7 @@ export class AgentMobileHostDaemon {
     string,
     { resolve: (expiresAt: string) => void; reject: (err: Error) => void }
   >();
+  private readonly agyModelCatalog = new AgyModelCatalog();
   private webDashboard?: { port: number; stop: () => Promise<void> };
 
   constructor(opts: HostDaemonOptions = {}) {
@@ -739,6 +742,17 @@ export class AgentMobileHostDaemon {
           result = this.buildSnapshot();
           break;
 
+        case 'host.modelRoutes':
+          result = await this.ptyMgr.listModelRoutes();
+          break;
+
+        case 'agent.modelCatalog': {
+          const agy = this.state.agents.find(a => a.id === 'agy');
+          result = agy?.isBuiltin && agy.command === 'agy' && agy.resolvedBinaryPath
+            ? await this.agyModelCatalog.get(agy.resolvedBinaryPath) : noCatalog;
+          break;
+        }
+
         case 'host.ping': {
           const { clientSentAt } = p as { clientSentAt: number };
           result = { clientSentAt, hostTime: Date.now() };
@@ -844,6 +858,17 @@ export class AgentMobileHostDaemon {
             rows: number;
           };
           const profile = this.state.agents.find((a) => a.id === args.agentId);
+          if (args.agentId === 'agy' && !args.customCommand && profile?.isBuiltin && profile.command === 'agy') {
+            const plan = planModelArguments(args.agentId, args.launchArgs ?? profile.defaultArgs, args.model, profile.defaultModel);
+            if (plan.invalid) throw new Error('模型编号无效，请重新选择模型。');
+            if (plan.model.configured) {
+              const catalog = profile.resolvedBinaryPath ? await this.agyModelCatalog.get(profile.resolvedBinaryPath) : noCatalog;
+              if (catalog.status !== 'available') throw new Error('暂时无法获取 Antigravity 模型列表，请重试或清除额外设置后跟随默认。');
+              if (!catalog.choices.some(item => item.id === plan.model.configured)) {
+                throw new Error('Antigravity 当前不提供所选模型。请选择本机列表中的模型。');
+              }
+            }
+          }
           const created = this.ptyMgr.createSession({
             agentProfile: profile,
             ...args,

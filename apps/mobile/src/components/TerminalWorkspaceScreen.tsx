@@ -1,3 +1,4 @@
+import { ModelRouteHint } from './ModelRoutingScreen';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
@@ -553,6 +554,11 @@ export function TerminalWorkspaceScreen({
           <AppIcon name="more" color={ui.text} size={23} />
         </PressableScale>
       </View>
+      {session.agentId !== 'shell' && session.modelLaunch && (
+        <View style={{ paddingHorizontal: 12 }}>
+          <ModelRouteHint agentId={session.agentId} model={session.modelLaunch} compact />
+        </View>
+      )}
       <Sheet
         variant="bottom"
         visible={showTools}

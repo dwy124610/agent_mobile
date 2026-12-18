@@ -1,3 +1,5 @@
+import { modelCatalogSchema, planModelArguments, withoutModelOptions, type ModelCatalog } from '@agent-mobile/protocol';
+import { ModelRouteHint } from './ModelRoutingScreen';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -75,6 +77,7 @@ export function AgentSessionsScreen({
   onObserveExternal,
   onRequestHandoff,
   onOpenPipeline,
+  onOpenModelRouting,
 }: {
   agent: AgentProfileConfig;
   pageHeader?: React.ReactNode;
@@ -83,6 +86,7 @@ export function AgentSessionsScreen({
   onObserveExternal: (initialPane: string, paneIds: string[]) => void;
   onRequestHandoff: (session: TerminalSessionSummary) => void;
   onOpenPipeline: (cwd: string) => void;
+  onOpenModelRouting: () => void;
 }) {
   const { ui } = useAppTheme();
   const { fontScale, width } = useWindowDimensions();
@@ -115,9 +119,11 @@ export function AgentSessionsScreen({
   const [selectedLaunchPresetId, setSelectedLaunchPresetId] = useState<string>(() =>
     detectLaunchPresetId(agent.id, agent.defaultArgs ?? [], agent.defaultLaunchPreset),
   );
-  const [selectedModel, setSelectedModel] = useState<string>(agent.defaultModel ?? '');
+  const [selectedModel, setSelectedModel] = useState<string>('');
   const [launchDropdownOpen, setLaunchDropdownOpen] = useState(false);
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
+  const [agyCatalog, setAgyCatalog] = useState<ModelCatalog>();
+  const dynamicModels = agent.id === 'agy' && agent.isBuiltin && agent.command === 'agy';
   const [initialPrompt, setInitialPrompt] = useState('');
 
   // Fetch active agent history on mount / tab switch / reconnect without storming all agents on every snapshot revision
@@ -185,7 +191,25 @@ export function AgentSessionsScreen({
   };
 
   const launchPresets = useMemo(() => getLaunchPresetsForAgent(agent.id), [agent.id]);
-  const modelPresets = useMemo(() => getModelPresetsForAgent(agent.id), [agent.id]);
+  const modelPresets = useMemo(() => dynamicModels
+    ? [{ id: 'default', label: '跟随默认模型', value: '' },
+        ...(agyCatalog?.choices ?? []).map(m => ({ id: m.id, label: m.label, value: m.id }))]
+    : getModelPresetsForAgent(agent.id), [agent.id, agyCatalog, dynamicModels]);
+  const selectedPlan = planModelArguments(agent.id, selectedLaunchArgs, selectedModel, agent.defaultModel);
+  const namedModel = (id?: string) => modelPresets.find(m => m.value === id)?.label ?? formatModelLabel(agent.id, id);
+  const modelButtonLabel = selectedModel.trim() ? namedModel(selectedPlan.model.configured ?? selectedModel.trim())
+    : selectedPlan.model.configured ? `跟随设置 · ${namedModel(selectedPlan.model.configured)}` : '跟随默认模型';
+
+  useEffect(() => {
+    if (!showCreateModal || !hostOnline || !dynamicModels) return;
+    let closed = false;
+    setAgyCatalog(undefined);
+    void callRpc('agent.modelCatalog', { agentId: 'agy' }).then(result => {
+      const parsed = modelCatalogSchema.safeParse(result);
+      if (!closed) setAgyCatalog(parsed.success ? parsed.data : { status: 'unavailable', choices: [] });
+    }).catch(() => { if (!closed) setAgyCatalog({ status: 'unavailable', choices: [] }); });
+    return () => { closed = true; };
+  }, [showCreateModal, hostOnline, dynamicModels, callRpc]);
 
   const openNewSessionSheet = () => {
     Keyboard.dismiss();
@@ -196,7 +220,7 @@ export function AgentSessionsScreen({
     setSelectedLaunchPresetId(
       detectLaunchPresetId(agent.id, agent.defaultArgs ?? [], agent.defaultLaunchPreset),
     );
-    setSelectedModel(agent.defaultModel ?? '');
+    setSelectedModel('');
     setLaunchDropdownOpen(false);
     setModelDropdownOpen(false);
     setShowCreateModal(true);
@@ -209,6 +233,7 @@ export function AgentSessionsScreen({
 
   const handleCreateSession = async () => {
     if (launching.current) return;
+    if (selectedPlan.invalid) { Alert.alert('模型编号无效', '请重新选择模型。'); return; }
     Keyboard.dismiss();
     launching.current = true;
     setLaunchingKey('create');
@@ -298,9 +323,10 @@ export function AgentSessionsScreen({
 
   const [showAgentPicker, setShowAgentPicker] = useState(false);
   const activePipelines = (snapshot?.activePipelines ?? []).filter((p) => p.status !== 'completed');
+  const visibleLaunchArgs = withoutModelOptions(selectedLaunchArgs);
   const selectedLaunchLabel =
     launchPresets.find((p) => p.id === selectedLaunchPresetId)?.label ??
-    (selectedLaunchArgs.length > 0 ? `自定义 (${selectedLaunchArgs.join(' ')})` : '标准模式');
+    (visibleLaunchArgs.length > 0 ? `自定义 (${visibleLaunchArgs.join(' ')})` : '标准模式');
 
   return (
     <View style={styles.root}>
@@ -329,6 +355,14 @@ export function AgentSessionsScreen({
             <View style={styles.rowCenter}>
               <PressableScale
                 style={styles.outlineBtn}
+                onPress={onOpenModelRouting}
+                accessibilityRole="button"
+                testID="agent-open-model-routing"
+              >
+                <Text style={styles.outlineBtnText}>模型路由</Text>
+              </PressableScale>
+              <PressableScale
+                style={styles.outlineBtn}
                 activeOpacity={0.78}
                 onPress={openPipeline}
                 testID="agent-open-pipeline"
@@ -340,6 +374,7 @@ export function AgentSessionsScreen({
                 style={[styles.newBtn, { backgroundColor: ui.primary }]}
                 activeOpacity={0.85}
                 onPress={openNewSessionSheet}
+                testID="agent-open-create"
               >
                 <AppIcon name="plus" size={15} color="#FFFFFF" />
                 <Text style={styles.newBtnText}>新建</Text>
@@ -418,6 +453,7 @@ export function AgentSessionsScreen({
               style={[styles.compactNewBtn, { backgroundColor: ui.primary }]}
               activeOpacity={0.85}
               onPress={openNewSessionSheet}
+              testID="agent-open-create"
             >
               <AppIcon name="plus" size={14} color="#FFFFFF" />
               <Text style={styles.newBtnText}>新建 {agent.shortLabel}</Text>
@@ -506,6 +542,7 @@ export function AgentSessionsScreen({
                     )}
                   </View>
 
+                  <ModelRouteHint agentId={sess.agentId} model={sess.modelLaunch} compact />
                   {!!(sess.pendingApproval?.summary || sess.lastLinePreview) && (
                     <Text style={styles.previewMono} numberOfLines={2}>
                       {cleanTerminalPreview(sess.pendingApproval?.summary || sess.lastLinePreview)}
@@ -726,6 +763,7 @@ export function AgentSessionsScreen({
       {/* 新建会话抽屉 */}
       <Sheet
         variant="bottom"
+        backdrop="quiet"
         visible={showCreateModal}
         onClose={() => setShowCreateModal(false)}
         contentStyle={[styles.modalSheet, { paddingBottom: Math.max(SPACING.xl, insets.bottom) }]}
@@ -738,12 +776,83 @@ export function AgentSessionsScreen({
         </View>
 
         <ScrollView
+          testID="new-session-fields"
           style={{ maxHeight: 490 }}
           showsVerticalScrollIndicator={false}
           keyboardDismissMode="on-drag"
           keyboardShouldPersistTaps="handled"
         >
           <Pressable accessible={false} onPress={Keyboard.dismiss}>
+            <Text style={styles.fieldLabel}>启动时请求的模型</Text>
+            <PressableScale
+              style={styles.dropdownTrigger}
+              testID="create-model-picker"
+              onPress={() => {
+                Keyboard.dismiss();
+                setModelDropdownOpen((v) => !v);
+                setLaunchDropdownOpen(false);
+              }}
+            >
+              <Text style={styles.dropdownTriggerText} numberOfLines={1}>
+                {modelButtonLabel}
+              </Text>
+              <AppIcon
+                name={modelDropdownOpen ? 'chevronDown' : 'chevronRight'}
+                size={15}
+                color={ui.textMuted}
+              />
+            </PressableScale>
+            {modelDropdownOpen && (
+              <View style={styles.dropdownMenu}>
+                {dynamicModels && agyCatalog?.status === 'unavailable' && <Text style={styles.previewMono}>
+                  无法获取这台电脑的模型列表。请重试，或在未配置模型时跟随默认。
+                </Text>}
+                {dynamicModels && !agyCatalog && <ActivityIndicator color={ui.primary} />}
+                {modelPresets.map((m) => {
+                  const active = selectedModel === m.value;
+                  return (
+                    <PressableScale
+                      key={m.id}
+                      testID={`create-model-option-${m.id}`}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      style={[styles.dropdownItem, active && { backgroundColor: ui.primarySoft }]}
+                      onPress={() => {
+                        setSelectedModel(m.value);
+                        setModelDropdownOpen(false);
+                        haptic.selection();
+                      }}
+                    >
+                      <Text
+                        style={[
+                          styles.dropdownItemTitle,
+                          active && { color: ui.accentText, fontWeight: '700' },
+                        ]}
+                      >
+                        {m.label}
+                      </Text>
+                      {active && <AppIcon name="check" size={15} color={ui.accentText} />}
+                    </PressableScale>
+                  );
+                })}
+                {!dynamicModels && <TextInput
+                  style={[styles.modalInput, { marginTop: 6, minHeight: 38, paddingVertical: 6 }]}
+                  value={selectedModel}
+                  onChangeText={setSelectedModel}
+                  placeholder="或输入自定义模型名"
+                  placeholderTextColor={ui.textMuted}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />}
+              </View>
+            )}
+
+            <Text style={[styles.sessionTimeText, { marginTop: 6 }]}>
+              {selectedModel.trim() && selectedPlan.model.requested && dynamicModels
+                ? `请求编号：${selectedPlan.model.requested}。实际模型以运行记录为准。`
+                : '这是启动配置，不代表服务实际用了这个模型。'}
+            </Text>
+
             <Text style={styles.fieldLabel}>工作目录</Text>
             <DirectoryTreePicker value={cwdInput} onChange={setCwdInput} maxHeight={210} />
 
@@ -834,62 +943,6 @@ export function AgentSessionsScreen({
               </View>
             )}
 
-            <Text style={styles.fieldLabel}>模型选择</Text>
-            <PressableScale
-              style={styles.dropdownTrigger}
-              onPress={() => {
-                Keyboard.dismiss();
-                setModelDropdownOpen((v) => !v);
-                setLaunchDropdownOpen(false);
-              }}
-            >
-              <Text style={styles.dropdownTriggerText} numberOfLines={1}>
-                {formatModelLabel(agent.id, selectedModel)}
-              </Text>
-              <AppIcon
-                name={modelDropdownOpen ? 'chevronDown' : 'chevronRight'}
-                size={15}
-                color={ui.textMuted}
-              />
-            </PressableScale>
-            {modelDropdownOpen && (
-              <View style={styles.dropdownMenu}>
-                {modelPresets.map((m) => {
-                  const active = selectedModel === m.value;
-                  return (
-                    <PressableScale
-                      key={m.id}
-                      style={[styles.dropdownItem, active && { backgroundColor: ui.primarySoft }]}
-                      onPress={() => {
-                        setSelectedModel(m.value);
-                        setModelDropdownOpen(false);
-                        haptic.selection();
-                      }}
-                    >
-                      <Text
-                        style={[
-                          styles.dropdownItemTitle,
-                          active && { color: ui.accentText, fontWeight: '700' },
-                        ]}
-                      >
-                        {m.label}
-                      </Text>
-                      {active && <AppIcon name="check" size={15} color={ui.accentText} />}
-                    </PressableScale>
-                  );
-                })}
-                <TextInput
-                  style={[styles.modalInput, { marginTop: 6, minHeight: 38, paddingVertical: 6 }]}
-                  value={selectedModel}
-                  onChangeText={setSelectedModel}
-                  placeholder="或输入自定义模型名"
-                  placeholderTextColor={ui.textMuted}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                />
-              </View>
-            )}
-
             <View style={[styles.rowBetween, { marginTop: SPACING.md }]}>
               <Text style={styles.switchLabel}>使用独立 Git Worktree</Text>
               <Switch value={useWorktree} onValueChange={setUseWorktree} />
@@ -931,6 +984,7 @@ export function AgentSessionsScreen({
             style={[styles.confirmBtn, { backgroundColor: ui.primary }]}
             disabled={launchingKey === 'create'}
             onPress={handleCreateSession}
+            testID="agent-create-confirm"
           >
             {launchingKey === 'create' ? (
               <ActivityIndicator size="small" color="#FFFFFF" />

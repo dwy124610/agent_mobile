@@ -3,7 +3,9 @@ import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { randomId } from '@agent-mobile/protocol';
+import { planModelArguments, randomId, type ModelRoutes } from '@agent-mobile/protocol';
+import { createHash } from 'node:crypto';
+import { readClaudeModelSample } from './modelRouting';
 
 const execFileAsync = promisify(execFile);
 import type {
@@ -26,6 +28,9 @@ import {
 
 interface ManagedSession {
   summary: TerminalSessionSummary;
+  routeProject?: string;
+  claudeConfig?: string;
+  confirmedClaudeSession?: string;
   proc: ReturnType<typeof Bun.spawn>;
   ring: ByteOffsetRingBuffer;
   coalescer: PtyFrameCoalescer;
@@ -92,6 +97,8 @@ export class PtySessionManager {
   private readonly callbacks: PtyManagerCallbacks;
   private readonly sessions = new Map<string, ManagedSession>();
   private readonly tmuxBin: string | undefined;
+  private modelRefresh?: Promise<void>;
+  private modelRefreshedAt = 0;
   private rssTimer?: ReturnType<typeof setInterval>;
 
   constructor(
@@ -107,6 +114,7 @@ export class PtySessionManager {
     this.tmuxBin = resolveExecutableOnHost('tmux');
     this.rssTimer = setInterval(() => {
       void this.refreshMemoryMetricsAsync();
+      void this.refreshModelRoutes();
     }, 10_000);
   }
 
@@ -170,6 +178,58 @@ export class PtySessionManager {
     );
   }
 
+  async listModelRoutes(): Promise<ModelRoutes> {
+    await this.refreshModelRoutes();
+    const active = Array.from(this.sessions.values()).filter(row =>
+      row.summary.agentId !== 'shell' && row.summary.status !== 'exited');
+    const routes = active.slice(0, 80).map(row => {
+      const project = row.routeProject ?? row.summary.cwd;
+      const raw = project === homedir() ? '主目录' : basename(project);
+      const label = raw.replace(/[\\/\u0000-\u001f\u007f]/g, '').trim().slice(0, 64);
+      return {
+        sessionId: row.summary.sessionId, agentId: row.summary.agentId,
+        projectKey: createHash('sha256').update(this.hostId + '\0' + project).digest('hex').slice(0, 24),
+        projectLabel: label && !/(?:\d{1,3}\.){3}\d{1,3}|^(?:sk[-_]|gh[pousr]_|ya29\.)|^[a-z0-9_+-]{32,}$/i.test(label) ? label : '未命名项目',
+        model: row.summary.modelLaunch,
+      };
+    });
+    return { routes, omitted: Math.max(0, active.length - routes.length) };
+  }
+
+  private refreshModelRoutes(): Promise<void> {
+    if (this.modelRefresh) return this.modelRefresh;
+    if (Date.now() - this.modelRefreshedAt < 2400) return Promise.resolve();
+    const pending = (async () => {
+      let changed = false;
+      for (const row of Array.from(this.sessions.values()).slice(-80)) {
+        const summary = row.summary;
+        if (!row.claudeConfig || !summary.modelLaunch || summary.status === 'exited') continue;
+        let pid: number | undefined = row.proc.pid;
+        if (summary.tmuxSessionName && this.tmuxBin) {
+          try {
+            const { stdout } = await execFileAsync(this.tmuxBin, [
+              'list-panes', '-t', '=' + summary.tmuxSessionName, '-F', '#{pane_pid}',
+            ], { encoding: 'utf8', timeout: 700, maxBuffer: 8192 });
+            pid = /^\d+$/.test(stdout.trim()) ? Number(stdout.trim()) : undefined;
+          } catch { pid = undefined; }
+        }
+        const sample = pid ? readClaudeModelSample(row.claudeConfig, pid, summary.cwd, Date.parse(summary.startedAt)) : undefined;
+        const prior = summary.modelLaunch.confirmed;
+        const stillSame = sample?.sessionId && row.confirmedClaudeSession === sample.sessionId;
+        const confirmed = !stillSame ? sample?.confirmed :
+          sample?.confirmed && sample.confirmed.observedAt >= (prior?.observedAt ?? 0) ? sample.confirmed : prior;
+        row.confirmedClaudeSession = sample?.sessionId;
+        if (prior?.id !== confirmed?.id || prior?.observedAt !== confirmed?.observedAt) {
+          summary.modelLaunch = { ...summary.modelLaunch, confirmed };
+          changed = true;
+        }
+      }
+      if (changed) this.callbacks.onSessionListChanged();
+    })().finally(() => { this.modelRefreshedAt = Date.now(); this.modelRefresh = undefined; });
+    this.modelRefresh = pending;
+    return pending;
+  }
+
   getSession(sessionId: string): ManagedSession | undefined {
     return this.sessions.get(sessionId);
   }
@@ -195,15 +255,20 @@ export class PtySessionManager {
     rows: number;
     resumeToken?: string;
   }): TerminalSessionSummary {
+    const commandArgs = [...(opts.launchArgs ?? opts.agentProfile?.defaultArgs ?? []), ...(opts.extraArgs ?? [])];
+    const modelPlan = opts.customCommand || opts.agentId === 'shell' ? undefined :
+      planModelArguments(opts.agentId, commandArgs, opts.model, opts.agentProfile?.defaultModel);
+    if (modelPlan?.invalid) throw new Error('模型编号无效，请重新选择模型。');
     let targetCwd = resolve(opts.cwd.replace(/^~(?=$|\/)/, homedir()));
     if (!existsSync(targetCwd)) {
       targetCwd = homedir();
     }
 
+    const routeProject = runGitSafe(targetCwd, ['rev-parse', '--show-toplevel']) || targetCwd;
     let isWorktree = false;
     if (opts.worktreeBranch && opts.worktreeBranch.trim()) {
       const branch = opts.worktreeBranch.trim().replace(/[^A-Za-z0-9._/-]/g, '-');
-      const repoRoot = runGitSafe(targetCwd, ['rev-parse', '--show-toplevel']);
+      const repoRoot = routeProject === targetCwd ? runGitSafe(targetCwd, ['rev-parse', '--show-toplevel']) : routeProject;
       if (repoRoot) {
         const wtParent = join(dirname(repoRoot), `${basename(repoRoot)}-worktrees`);
         mkdirSync(wtParent, { recursive: true });
@@ -253,21 +318,10 @@ export class PtySessionManager {
         resolveExecutableOnHost(opts.agentProfile.command) ??
         opts.agentProfile.command;
       executable = resolvedBin;
-      const baseArgs = opts.launchArgs !== undefined ? [...opts.launchArgs] : [...opts.agentProfile.defaultArgs];
-      cmdArgs = [...baseArgs, ...(opts.extraArgs ?? [])];
-      const resolvedModel = (opts.model !== undefined ? opts.model : opts.agentProfile.defaultModel)?.trim();
-      if (resolvedModel && !cmdArgs.some((a) => a === '--model' || a === '-m' || a.startsWith('--model='))) {
-        const modelFlag = opts.agentId === 'codex' || opts.agentId === 'opencode' ? '-m' : '--model';
-        cmdArgs.push(modelFlag, resolvedModel);
-      }
+      cmdArgs = modelPlan?.args ?? commandArgs;
     } else {
       executable = resolveExecutableOnHost(opts.agentId) ?? opts.agentId;
-      cmdArgs = [...(opts.launchArgs ?? []), ...(opts.extraArgs ?? [])];
-      const resolvedModel = opts.model?.trim();
-      if (resolvedModel && !cmdArgs.some((a) => a === '--model' || a === '-m' || a.startsWith('--model='))) {
-        const modelFlag = opts.agentId === 'codex' || opts.agentId === 'opencode' ? '-m' : '--model';
-        cmdArgs.push(modelFlag, resolvedModel);
-      }
+      cmdArgs = modelPlan?.args ?? commandArgs;
     }
 
     const { slot, env: accountEnv } = this.accountMgr.resolveSlotForSession(
@@ -355,6 +409,7 @@ export class PtySessionManager {
       startedAt: nowIso,
       updatedAt: nowIso,
       resumeToken: opts.resumeToken,
+      modelLaunch: modelPlan?.model,
     };
 
     const coalescer = new PtyFrameCoalescer((merged) => {
@@ -375,6 +430,10 @@ export class PtySessionManager {
 
     const managed: ManagedSession = {
       summary,
+      routeProject,
+      claudeConfig: opts.agentId === 'claude' && opts.agentProfile?.isBuiltin &&
+        opts.agentProfile.command === 'claude' && !opts.customCommand
+        ? resolve(targetCwd, childEnv.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')) : undefined,
       proc,
       ring,
       coalescer,

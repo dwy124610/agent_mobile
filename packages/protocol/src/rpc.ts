@@ -112,6 +112,8 @@ export const rpcParamsSchemas = {
     knownRevision: desktopObservationDigest.optional(),
   }).strict(),
   'host.getSnapshot': z.object({}),
+  'host.modelRoutes': z.object({}).strict(),
+  'agent.modelCatalog': z.object({ agentId: z.literal('agy') }).strict(),
   'host.ping': z.object({ clientSentAt: z.number() }),
   'config.saveAgents': z.object({ agents: z.array(agentProfileConfigSchema) }),
   'config.saveSnippets': z.object({ snippets: z.array(shellSnippetSchema) }),

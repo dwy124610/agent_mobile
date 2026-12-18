@@ -9,7 +9,7 @@
 需要 Node.js 20+ 和 npm。支持 macOS / Linux 的 x64、arm64。请通过项目维护者提供的安装页下载安装包、核对 SHA-256，并在下载目录运行：
 
 ```sh
-npm install -g ./agent-mobile-host-1.0.14.tgz && am start
+npm install -g ./agent-mobile-host-1.0.15.tgz && am start
 ```
 
 安装包由项目安装页分发，npm 会按平台安装固定版本的 Bun，无需预装 Bun。尚未发布到 npm 公共注册表。
@@ -40,6 +40,12 @@ npm install -g ./agent-mobile-host-1.0.14.tgz && am start
 在「终端 → 快捷命令 → 管理」长按左侧手柄拖动排序，也可以添加或删除自定义命令。保存后顺序保留；管理不会运行命令，内置命令只能排序。
 
 在会话页的「编排」或「设置 → 多 Agent 编排模板」进入全屏编排。任务目标是本次要完成的事；步骤里可选择插入任务目标。保存模板会返回原页面，不会启动任务。
+
+### 模型路由
+
+在「会话 → 模型路由」查看这台电脑由 Agent Mobile 管理的活跃会话，按 Agent、模型和项目名分组。不显示完整工作路径、终端内容或账号凭据；旧会话或没有可信运行记录的 Agent 不猜测实际模型。实际模型仅在可从对应会话的结构化响应确认时显示，可能与请求或启动配置不同。
+
+新建 Antigravity 会话时的选择来自宿主安装的 [Antigravity CLI 模型列表](https://antigravity.google/docs/cli/reference/)，不用内置的旧型号清单。
 
 ### 只读观察电脑终端
 

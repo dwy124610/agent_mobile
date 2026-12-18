@@ -1,3 +1,4 @@
+import { modelLaunchSchema } from './modelRouting';
 import { z } from 'zod';
 
 // 1. 可配置动态 Agent 菜单配置模型
@@ -84,6 +85,7 @@ export const terminalSessionSummarySchema = z.object({
   updatedAt: z.string(),
   exitCode: z.number().int().optional(),
   resumeToken: z.string().optional(),
+  modelLaunch: modelLaunchSchema.optional(),
 });
 export type TerminalSessionSummary = z.infer<typeof terminalSessionSummarySchema>;
 

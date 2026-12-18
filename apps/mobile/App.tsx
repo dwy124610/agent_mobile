@@ -39,6 +39,7 @@ import {
   HandoffModal,
   SkillExtractModal,
 } from './src/components/HandoffAndSkillModals';
+import { ModelRoutingScreen } from './src/components/ModelRoutingScreen';
 import { PipelineScreen } from './src/components/PipelineScreen';
 import { SnippetManagerScreen } from './src/components/SnippetManagerScreen';
 import { PairingScreen } from './src/components/PairingScreen';
@@ -207,7 +208,7 @@ function MainShell() {
   const closeObservation = useCallback(() => setObservationTarget(null), []);
   const observing = observationTarget !== null && observationTarget.hostId === activeHostId;
   const [editRoute, setEditRoute] = useState<{
-    hostId: string; kind: 'snippets';
+    hostId: string; kind: 'snippets' | 'modelRouting';
   } | {
     hostId: string; kind: 'pipeline'; cwd: string;
   } | null>(null);
@@ -215,6 +216,9 @@ function MainShell() {
   const closeEdit = useCallback(() => setEditRoute(null), []);
   const openPipeline = useCallback((cwd: string) => {
     if (activeHostId) setEditRoute({ hostId: activeHostId, kind: 'pipeline', cwd });
+  }, [activeHostId]);
+  const openModelRouting = useCallback(() => {
+    if (activeHostId) setEditRoute({ hostId: activeHostId, kind: 'modelRouting' });
   }, [activeHostId]);
   const manageSnippets = useCallback(() => {
     if (activeHostId) setEditRoute({ hostId: activeHostId, kind: 'snippets' });
@@ -392,6 +396,9 @@ function MainShell() {
             <Text style={[TYPOGRAPHY.caption, { color: ui.textMuted, marginTop: SPACING.xs }]}>
               {relayConnected ? '电脑上线后会自动继续连接' : '若长时间未连接，请重试或切换主机'}
             </Text>
+            <PressableScale style={styles.textAction} testID="agent-open-model-routing" onPress={openModelRouting}>
+              <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.accentText }]}>模型路由</Text>
+            </PressableScale>
             <View style={styles.connectingActions}>
               <PressableScale
                 style={styles.retryBtn}
@@ -429,6 +436,7 @@ function MainShell() {
           }}
           onRequestHandoff={(s) => setHandoffTarget(s)}
           onOpenPipeline={openPipeline}
+          onOpenModelRouting={openModelRouting}
         />
       );
     }
@@ -530,6 +538,7 @@ function MainShell() {
         >
           {editing.kind === 'pipeline' ?
             <PipelineScreen initialCwd={editing.cwd} onClose={closeEdit} /> :
+            editing.kind === 'modelRouting' ? <ModelRoutingScreen onClose={closeEdit} /> :
             <SnippetManagerScreen onClose={closeEdit} />}
         </Animated.View>
       )}

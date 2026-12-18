@@ -159,12 +159,7 @@ const MODEL_PRESETS_BY_AGENT: Record<string, ModelPreset[]> = {
     { id: 'oc-opus', label: 'Anthropic Opus 4.6', value: 'anthropic/claude-opus-4-6' },
     { id: 'oc-gpt54', label: 'OpenAI GPT-5.4', value: 'openai/gpt-5.4' },
   ],
-  agy: [
-    { id: 'default', label: '跟随默认模型', value: '' },
-    { id: 'gemini-3-pro', label: 'Gemini 3 Pro', value: 'gemini-3-pro' },
-    { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', value: 'gemini-2.5-pro' },
-    { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6', value: 'claude-sonnet-4-6' },
-  ],
+  agy: [{ id: 'default', label: '跟随默认模型', value: '' }],
   grok: [
     { id: 'default', label: '跟随默认模型', value: '' },
     { id: 'grok-4', label: 'Grok 4', value: 'grok-4' },
