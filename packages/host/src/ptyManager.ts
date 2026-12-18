@@ -505,7 +505,7 @@ export class PtySessionManager {
     const replayChunk = s.ring.readSince(
       sessionId,
       lastKnownOffset,
-      lastKnownOffset === undefined ? 65_536 : undefined,
+      lastKnownOffset === undefined ? 131_072 : undefined,
     );
     s.subscribers.set(mobileId, { ack: replayChunk.startOffset, sent: replayChunk.endOffset });
     return {

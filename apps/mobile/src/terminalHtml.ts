@@ -30,8 +30,7 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
     overflow-y: auto; overflow-x: hidden;
     overscroll-behavior: contain;
     padding: 6px 8px;
-    -webkit-overflow-scrolling: touch;
-    touch-action: pan-y;
+    touch-action: none;
   }
   #screen {
     white-space: pre;
@@ -51,6 +50,12 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
     padding: 4px 2px 24px 2px;
   }
   .row { height: var(--row-height, 1.18em); }
+  .g1, .g2 { display: inline-block; vertical-align: top; height: inherit; }
+  .g1 { width: var(--cell-width, 0.6em); }
+  .g2 { width: calc(var(--cell-width, 0.6em) * 2); }
+  #latest { position: absolute; z-index: 2; right: 12px; bottom: 10px; border: 0; border-radius: 15px;
+    padding: 6px 12px; background: var(--term-fg, #dde3ee); color: var(--term-bg, #151923); font: inherit; }
+
   .cur { background: ${palette.cursor}; color: ${palette.bg}; }
   #measure {
     position: absolute; visibility: hidden; top: -9999px; left: -9999px;
@@ -68,6 +73,7 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
     <div id="screen"><div id="scrollback"></div><div id="grid"></div></div>
     <div id="readerView"></div>
   </div>
+<button id="latest" type="button" hidden>回到底部</button>
 <script>
 (function() {
   const palettes = ${JSON.stringify(TERMINAL_THEMES)};
@@ -93,6 +99,14 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
   let unackedBytes = 0;
 
   const viewportEl = document.getElementById('viewport');
+  const latestButton = document.getElementById('latest');
+  const nearLatest = () => viewportEl.scrollHeight - viewportEl.scrollTop - viewportEl.clientHeight <= 3;
+  const updateLatestButton = () => { latestButton.hidden = nearLatest(); };
+  viewportEl.addEventListener('scroll', updateLatestButton, { passive: true });
+  latestButton.addEventListener('click', () => {
+    viewportEl.scrollTop = viewportEl.scrollHeight;
+    updateLatestButton();
+  });
   const screenEl = document.getElementById('screen');
   const scrollbackEl = document.getElementById('scrollback');
   const gridEl = document.getElementById('grid');
@@ -132,7 +146,9 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
       (cp >= 0xfe10 && cp <= 0xfe6f) ||
       (cp >= 0xff00 && cp <= 0xff60) ||
       (cp >= 0xffe0 && cp <= 0xffe6) ||
-      (cp >= 0x1f300 && cp <= 0x1faff)
+      (cp >= 0x1f1e6 && cp <= 0x1f1ff) ||
+      (cp >= 0x1f300 && cp <= 0x1faff) ||
+      (cp >= 0x20000 && cp <= 0x3fffd)
     ) return 2;
     return 1;
   }
@@ -161,11 +177,18 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
   }
 
   let mainBuf = createBuffer(cols, rows, true);
-  let altBuf = createBuffer(cols, rows, false);
+  let altBuf = createBuffer(cols, rows, true);
   let useAlt = false;
   let attr = { fg: null, bg: null, b: 0, u: 0, inv: 0 };
   let escState = 'normal';
   let escBuf = '';
+  let controlString = '';
+  let controlEscaped = false;
+  let decLineDrawing = false;
+  const decGraphics = { j:'┘', k:'┐', l:'┌', m:'└', n:'┼', q:'─', t:'├', u:'┤', v:'┴', w:'┬', x:'│' };
+  let lastGlyph;
+  const zeroWidth = glyph => /[\\p{Mark}\\u200c\\u200d\\ufeff]/u.test(glyph) ||
+    (glyph.codePointAt(0) >= 0x1f3fb && glyph.codePointAt(0) <= 0x1f3ff);
 
   function activeBuf() { return useAlt ? altBuf : mainBuf; }
 
@@ -174,7 +197,7 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
     const adapt = (buf) => {
       // Keep the shell prompt in view when the keyboard opens. Rows above it
       // move to scrollback and can be pulled back when the viewport grows.
-      if (buf.scrollback) {
+      if (buf === mainBuf && buf.scrollback) {
         const shift = Math.max(0, buf.cy + 1 - newRows);
         if (shift) {
           buf.scrollback.push(...buf.grid.splice(0, shift));
@@ -282,7 +305,10 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
     const buf = activeBuf();
     const priv = seq.startsWith('?');
     const body = priv ? seq.slice(1) : seq;
-    const parts = body.length ? body.split(';').map((x) => parseInt(x || '0', 10)) : [];
+    if (body.length > 128) return;
+    const normalized = finalChar === 'm'
+      ? body.replace(/(38|48|58):2::/g, '$1;2;').replace(/:/g, ';') : body;
+    const parts = normalized.length ? normalized.split(';').map((x) => parseInt(x || '0', 10)) : [];
     const n1 = parts[0] || 1;
     const n2 = parts[1] || 1;
 
@@ -293,14 +319,16 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
           if (code === 1049 || code === 47 || code === 1047) {
             if (on && !useAlt) {
               mainBuf.savedCx = mainBuf.cx; mainBuf.savedCy = mainBuf.cy;
-              altBuf = createBuffer(cols, rows, false);
+              altBuf = createBuffer(cols, rows, true);
               useAlt = true;
               fullDomRebuild = true;
+              followResize = true;
             } else if (!on && useAlt) {
               useAlt = false;
               mainBuf.cx = Math.min(mainBuf.savedCx, cols - 1);
               mainBuf.cy = Math.min(mainBuf.savedCy, rows - 1);
               fullDomRebuild = true;
+              followResize = true;
             }
           } else if (code === 2026) {
             inSyncFrame = on;
@@ -354,7 +382,7 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
         break;
       }
       case 'L': {
-        for (let i = 0; i < n1; i++) {
+        for (let i = 0; i < Math.min(rows, n1); i++) {
           buf.grid.splice(buf.scrollBottom, 1);
           buf.grid.splice(buf.cy, 0, makeEmptyRow(cols));
         }
@@ -362,7 +390,7 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
         break;
       }
       case 'M': {
-        for (let i = 0; i < n1; i++) {
+        for (let i = 0; i < Math.min(rows, n1); i++) {
           buf.grid.splice(buf.cy, 1);
           buf.grid.splice(buf.scrollBottom, 0, makeEmptyRow(cols));
         }
@@ -375,8 +403,19 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
         buf.cx = 0; buf.cy = 0;
         break;
       }
-      case 'S': for (let i = 0; i < n1; i++) scrollUp(buf); break;
-      case 'T': for (let i = 0; i < n1; i++) scrollDown(buf); break;
+      case '@': case 'P': case 'X': {
+        const row = buf.grid[buf.cy];
+        if (!row) break;
+        const count = Math.min(cols - buf.cx, Math.max(1, n1));
+        const blanks = makeEmptyRow(count);
+        if (finalChar === '@') { row.splice(buf.cx, 0, ...blanks); row.length = cols; }
+        else if (finalChar === 'P') { row.splice(buf.cx, count); row.push(...blanks); }
+        else row.splice(buf.cx, count, ...blanks);
+        row._dirty = true;
+        break;
+      }
+      case 'S': for (let i = 0; i < Math.min(rows, n1); i++) scrollUp(buf); break;
+      case 'T': for (let i = 0; i < Math.min(rows, n1); i++) scrollDown(buf); break;
       case 's': buf.savedCx = buf.cx; buf.savedCy = buf.cy; break;
       case 'u': buf.cx = buf.savedCx; buf.cy = buf.savedCy; break;
     }
@@ -391,40 +430,79 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
       if (cp > 0xffff) i++;
       const glyph = String.fromCodePoint(cp);
 
+      if (controlString) {
+        if (cp === 0x9c || (controlString === 'osc' && cp === 7) ||
+            (controlEscaped && cp === 0x5c) || cp === 0x18 || cp === 0x1a) {
+          controlString = '';
+          controlEscaped = false;
+        } else controlEscaped = cp === 0x1b;
+        continue;
+      }
+      if (escState === 'charset') {
+        decLineDrawing = ch === '0';
+        escState = 'normal';
+        continue;
+      }
       if (escState === 'esc') {
         if (ch === '[') { escState = 'csi'; escBuf = ''; }
-        else if (ch === ']') { escState = 'osc'; escBuf = ''; }
+        else if (ch === ']' || 'PX^_'.includes(ch)) {
+          controlString = ch === ']' ? 'osc' : 'other';
+          escState = 'normal';
+        }
+        else if (ch === '(' || ch === ')') { escState = 'charset'; }
+        else if (cp >= 0x20 && cp <= 0x2f) { escState = 'escIntermediate'; }
         else if (ch === 'M') {
           if (buf.cy === buf.scrollTop) scrollDown(buf);
           else if (buf.cy > 0) buf.cy--;
+          escState = 'normal';
+        } else if (ch === 'D' || ch === 'E') {
+          if (ch === 'E') buf.cx = 0;
+          lineFeed(buf);
           escState = 'normal';
         } else if (ch === '7') { buf.savedCx = buf.cx; buf.savedCy = buf.cy; escState = 'normal'; }
         else if (ch === '8') { buf.cx = buf.savedCx; buf.cy = buf.savedCy; escState = 'normal'; }
         else { escState = 'normal'; }
         continue;
       }
+      if (escState === 'escIntermediate') {
+        if (cp < 0x20 || cp >= 0x30) escState = 'normal';
+        continue;
+      }
       if (escState === 'csi') {
-        if (cp >= 0x40 && cp <= 0x7e) {
+        if (cp === 0x1b) { escState = 'esc'; }
+        else if (cp === 0x18 || cp === 0x1a) { escState = 'normal'; }
+        else if (cp >= 0x40 && cp <= 0x7e) {
           handleCsi(escBuf, ch);
           escState = 'normal';
-        } else {
+        } else if (escBuf.length <= 128 && cp >= 0x20) {
           escBuf += ch;
         }
         continue;
       }
-      if (escState === 'osc') {
-        if (ch === '\\x07') escState = 'normal';
-        else if (ch === '\\x1b' && str[i + 1] === '\\\\') { i++; escState = 'normal'; }
+
+      if (cp === 0x1b) { escState = 'esc'; continue; }
+      if (cp === 0x9b) { escState = 'csi'; escBuf = ''; continue; }
+      if (cp === 0x9d || cp === 0x90 || cp === 0x98 || cp === 0x9e || cp === 0x9f) {
+        controlString = cp === 0x9d ? 'osc' : 'other';
         continue;
       }
+      if (cp === 13) { buf.cx = 0; lastGlyph = undefined; continue; }
+      if (cp === 10 || cp === 11 || cp === 12) { lineFeed(buf); lastGlyph = undefined; continue; }
+      if (cp === 8) { if (buf.cx > 0) buf.cx--; lastGlyph = undefined; continue; }
+      if (cp === 9) { buf.cx = Math.min(cols - 1, (Math.floor(buf.cx / 8) + 1) * 8); lastGlyph = undefined; continue; }
+      if (cp < 32 || (cp >= 0x7f && cp <= 0x9f)) continue;
 
-      if (ch === '\\x1b') { escState = 'esc'; continue; }
-      if (ch === '\\r') { buf.cx = 0; continue; }
-      if (ch === '\\n' || ch === '\\x0b' || ch === '\\x0c') { lineFeed(buf); continue; }
-      if (ch === '\\x08') { if (buf.cx > 0) buf.cx--; continue; }
-      if (ch === '\\t') { buf.cx = Math.min(cols - 1, (Math.floor(buf.cx / 8) + 1) * 8); continue; }
-      if (cp < 32) continue;
-
+      const textGlyph = decLineDrawing && decGraphics[glyph] ? decGraphics[glyph] : glyph;
+      const join = lastGlyph && lastGlyph.buf === buf && lastGlyph.row === buf.grid[buf.cy] &&
+        (zeroWidth(glyph) || lastGlyph.cell.ch.endsWith(String.fromCodePoint(0x200d)) ||
+          (cp >= 0x1f1e6 && cp <= 0x1f1ff && Array.from(lastGlyph.cell.ch).length === 1 &&
+            lastGlyph.cell.ch.codePointAt(0) >= 0x1f1e6 && lastGlyph.cell.ch.codePointAt(0) <= 0x1f1ff));
+      if (join) {
+        lastGlyph.cell.ch += glyph;
+        lastGlyph.row._dirty = true;
+        continue;
+      }
+      if (zeroWidth(glyph)) continue;
       const w = charWidth(cp);
       if (buf.cx + w > cols) {
         buf.cx = 0;
@@ -432,10 +510,19 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
       }
       const row = buf.grid[buf.cy];
       if (row) {
-        row[buf.cx] = { ch: glyph, fg: attr.fg, bg: attr.bg, b: attr.b, u: attr.u, inv: attr.inv, widePad: false };
+        const blank = () => makeEmptyRow(1)[0];
+        const clearWideAt = (index) => {
+          if (row[index]?.widePad && index > 0) row[index - 1] = blank();
+          if (row[index + 1]?.widePad) row[index + 1] = blank();
+        };
+        clearWideAt(buf.cx);
+        if (w === 2) clearWideAt(buf.cx + 1);
+        const cell = { ch: textGlyph, fg: attr.fg, bg: attr.bg, b: attr.b, u: attr.u, inv: attr.inv, widePad: false, w };
+        row[buf.cx] = cell;
         if (w === 2 && buf.cx + 1 < cols) {
-          row[buf.cx + 1] = { ch: '', fg: attr.fg, bg: attr.bg, b: attr.b, u: attr.u, inv: attr.inv, widePad: true };
+          row[buf.cx + 1] = { ch: '', fg: null, bg: null, b: 0, u: 0, inv: 0, widePad: true };
         }
+        lastGlyph = { buf, row, cell };
         row._dirty = true;
       }
       buf.cx += w;
@@ -470,7 +557,11 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
         }
         curStyle = st;
       }
-      spanText += cell.ch || ' ';
+      if (cell.ch && (cell.w === 2 || cell.ch.length > 1 || cell.ch.codePointAt(0) > 0x7e)) {
+        if (spanText) html += curStyle ? '<span style="' + curStyle + '">' + escapeHtml(spanText) + '</span>' : escapeHtml(spanText);
+        spanText = '';
+        html += '<span class="g' + (cell.w === 2 ? '2' : '1') + '" style="' + curStyle + '">' + escapeHtml(cell.ch) + '</span>';
+      } else spanText += cell.ch || ' ';
     }
     if (spanText) {
       html += curStyle ? '<span style="' + curStyle + '">' + escapeHtml(spanText) + '</span>' : escapeHtml(spanText);
@@ -481,7 +572,7 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
   function flushRender() {
     renderPending = false;
     const buf = activeBuf();
-    const wasAtBottom = viewportEl.scrollHeight - viewportEl.scrollTop - viewportEl.clientHeight < 42;
+    const wasAtBottom = nearLatest();
 
     if (readerMode) {
       const allRows = (buf.scrollback || []).concat(buf.grid);
@@ -490,7 +581,7 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
     } else {
       if (fullDomRebuild || gridEl.childElementCount !== buf.grid.length) {
         fullDomRebuild = false;
-        if (buf.scrollback && !useAlt) {
+        if (buf.scrollback) {
           const sb = buf.scrollback;
           const start = Math.max(0, sb.length - 400);
           const sbParts = [];
@@ -513,7 +604,7 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
         lastCursorRow = buf.cy;
         lastCursorCol = buf.cx;
       } else {
-        if (buf.pendingScrollback && buf.pendingScrollback.length > 0 && !useAlt) {
+        if (buf.pendingScrollback && buf.pendingScrollback.length > 0) {
           const batch = buf.pendingScrollback;
           buf.pendingScrollback = [];
           const frag = document.createDocumentFragment();
@@ -546,10 +637,11 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
         lastCursorCol = buf.cx;
       }
     }
-    if (wasAtBottom || followResize || useAlt) {
+    if (wasAtBottom || followResize) {
       viewportEl.scrollTop = viewportEl.scrollHeight;
     }
     followResize = false;
+    updateLatestButton();
   }
 
   function scheduleRender() {
@@ -579,6 +671,7 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
     screenEl.style.lineHeight = ch + 'px';
     const rect = measureEl.getBoundingClientRect();
     const cw = (rect.width / 10) || (fontSize * 0.6);
+    screenEl.style.setProperty('--cell-width', cw + 'px');
     const availW = Math.max(120, viewportEl.clientWidth - 16);
     const availH = Math.max(80, viewportEl.clientHeight - 12);
     const nextCols = Math.max(28, Math.min(220, Math.floor(availW / cw)));
@@ -613,56 +706,72 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
   let tapStartX = 0;
   let tapStartY = 0;
   let tapStartTime = 0;
-  let tapMoved = false;
+  let axis = '';
+  let startScroll = 0;
   let singleTouch = false;
+  let glide = 0;
+  let moveTs = 0;
+  let lastY = 0;
+  let velocity = 0;
+  const stopGlide = () => { if (glide) cancelAnimationFrame(glide); glide = 0; };
   viewportEl.addEventListener('touchstart', (e) => {
+    stopGlide();
     singleTouch = e.touches.length === 1;
     if (e.touches.length === 2) {
-      tapMoved = true;
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      pinchStartDist = Math.hypot(dx, dy);
+      axis = 'pinch';
+      pinchStartDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX,
+        e.touches[0].clientY - e.touches[1].clientY);
       pinchStartSize = fontSize;
-    } else if (e.touches.length === 1) {
+    } else if (singleTouch) {
       tapStartX = e.touches[0].clientX;
-      tapStartY = e.touches[0].clientY;
-      tapStartTime = Date.now();
-      tapMoved = false;
+      lastY = tapStartY = e.touches[0].clientY;
+      moveTs = tapStartTime = Date.now();
+      startScroll = viewportEl.scrollTop;
+      velocity = 0;
+      axis = '';
     }
   }, { passive: true });
   viewportEl.addEventListener('touchmove', (e) => {
-    if (e.touches.length === 1 && !tapMoved) {
-      const dx = e.touches[0].clientX - tapStartX;
-      const dy = e.touches[0].clientY - tapStartY;
-      if (Math.hypot(dx, dy) > 8) tapMoved = true;
-    }
-    if (e.touches.length === 2 && pinchStartDist > 10) {
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      const ratio = Math.hypot(dx, dy) / pinchStartDist;
-      const next = Math.round(Math.min(18, Math.max(9, pinchStartSize * ratio)) * 2) / 2;
-      if (next !== fontSize) {
-        fontSize = next;
-        measureAndFit(false);
+    if (e.touches.length === 1 && singleTouch) {
+      const x = e.touches[0].clientX, y = e.touches[0].clientY;
+      const dx = x - tapStartX, dy = y - tapStartY;
+      if (!axis && Math.hypot(dx, dy) > 8) axis = Math.abs(dx) > Math.abs(dy) * 1.45 ? 'x' : 'y';
+      if (axis === 'y') {
+        const now = Date.now();
+        velocity = Math.max(-52, Math.min(52, (lastY - y) * 16 / Math.max(8, now - moveTs)));
+        lastY = y;
+        moveTs = now;
+        viewportEl.scrollTop = startScroll - dy;
+        if (e.cancelable) e.preventDefault();
       }
+    } else if (e.touches.length === 2 && pinchStartDist > 10) {
+      const dist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX,
+        e.touches[0].clientY - e.touches[1].clientY);
+      const next = Math.round(Math.min(18, Math.max(9, pinchStartSize * dist / pinchStartDist)) * 2) / 2;
+      if (next !== fontSize) { fontSize = next; measureAndFit(false); }
+      if (e.cancelable) e.preventDefault();
     }
-  }, { passive: true });
-  viewportEl.addEventListener('touchcancel', () => { singleTouch = false; }, { passive: true });
+  }, { passive: false });
+  viewportEl.addEventListener('touchcancel', () => { singleTouch = false; stopGlide(); }, { passive: true });
   viewportEl.addEventListener('touchend', (e) => {
-    if (singleTouch && e.changedTouches.length === 1 && !rawKeyboardEnabled) {
-      const dx = e.changedTouches[0].clientX - tapStartX;
-      const dy = e.changedTouches[0].clientY - tapStartY;
-      const sel = window.getSelection ? window.getSelection().toString() : '';
-      if (!sel && Math.abs(dx) >= 56 && Math.abs(dx) > Math.abs(dy) * 1.6) {
-        singleTouch = false;
-        postRN({ type: 'switchSession', direction: dx < 0 ? 1 : -1 });
-        return;
-      }
-    }
+    if (!singleTouch || e.changedTouches.length !== 1) return;
     singleTouch = false;
-    if (!tapMoved && e.changedTouches.length === 1 && !rawKeyboardEnabled && Date.now() - tapStartTime < 350) {
-      const sel = window.getSelection ? window.getSelection().toString() : '';
-      if (!sel) postRN({ type: 'tapViewport' });
+    const dx = e.changedTouches[0].clientX - tapStartX;
+    const dy = e.changedTouches[0].clientY - tapStartY;
+    const selected = window.getSelection && window.getSelection().toString();
+    if (!selected && axis === 'x' && !rawKeyboardEnabled && Math.abs(dx) >= 56 && Math.abs(dx) > Math.abs(dy) * 1.6) {
+      postRN({ type: 'switchSession', direction: dx < 0 ? 1 : -1 });
+    } else if (axis === 'y' && Date.now() - moveTs < 70) {
+      const tick = () => {
+        const before = viewportEl.scrollTop;
+        viewportEl.scrollTop += velocity;
+        velocity *= 0.86;
+        if (Math.abs(velocity) >= 1 && before !== viewportEl.scrollTop) glide = requestAnimationFrame(tick);
+        else glide = 0;
+      };
+      glide = requestAnimationFrame(tick);
+    } else if (!axis && !selected && !rawKeyboardEnabled && Date.now() - tapStartTime < 350) {
+      postRN({ type: 'tapViewport' });
     }
   }, { passive: true });
 
@@ -708,10 +817,14 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
     decoder = new TextDecoder('utf-8');
     escState = 'normal';
     escBuf = '';
+    controlString = '';
+    controlEscaped = false;
+    decLineDrawing = false;
+    lastGlyph = undefined;
     attr = { fg: null, bg: null, b: 0, u: 0, inv: 0 };
     inSyncFrame = false;
     mainBuf = createBuffer(cols, rows, true);
-    altBuf = createBuffer(cols, rows, false);
+    altBuf = createBuffer(cols, rows, true);
     useAlt = false;
     fullDomRebuild = true;
     flushRender();

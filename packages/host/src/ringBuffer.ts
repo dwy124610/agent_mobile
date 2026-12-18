@@ -1,3 +1,4 @@
+import { cleanTerminalPreview, stripTerminalControls } from '@agent-mobile/protocol';
 import type { PendingApprovalPrompt, PtyStreamChunk } from '@agent-mobile/protocol';
 
 const DEFAULT_RING_CAPACITY = 262_144; // 256 KiB 字节偏移环形缓冲
@@ -60,11 +61,11 @@ export class ByteOffsetRingBuffer {
         lastKnownOffset === undefined && maxInitialBytes && maxInitialBytes > 0
           ? Math.min(this.length, maxInitialBytes)
           : this.length;
-      const startIndex = this.length - cap;
+      const startIndex = this.utf8Start(this.length - cap);
       const slice = this.buffer.subarray(startIndex, this.length);
       return {
         sessionId,
-        startOffset: latest - cap,
+        startOffset: earliest + startIndex,
         endOffset: latest,
         isSnapshotReset: lastKnownOffset !== undefined && lastKnownOffset < earliest,
         dataBase64: Buffer.from(slice).toString('base64'),
@@ -81,32 +82,24 @@ export class ByteOffsetRingBuffer {
     };
   }
 
+  private utf8Start(index: number): number {
+    // A replay starts a fresh decoder; never begin on the trailing bytes of a character.
+    while (index < this.length && (this.buffer[index]! & 0xc0) === 0x80) index++;
+    return index;
+  }
+
   tailCleanText(maxBytes = 16_384): string {
     const take = Math.min(this.length, maxBytes);
     if (take === 0) return '';
     const raw = new TextDecoder('utf-8', { fatal: false }).decode(
-      this.buffer.subarray(this.length - take, this.length),
+      this.buffer.subarray(this.utf8Start(this.length - take), this.length),
     );
-    return stripAnsiControlCodes(raw);
+    return stripAnsiControlCodes(raw.replace(/\uFFFD$/, ''));
   }
 }
 
-export function stripAnsiControlCodes(input: string): string {
-  return input
-    .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
-    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
-    .replace(/\x1b[@-_]/g, '')
-    .replace(/\r/g, '');
-}
-
-export function extractLastPreviewLine(cleanText: string): string {
-  const lines = cleanText
-    .split('\n')
-    .map((l) => l.replace(/[╭╮╰╯│─━┏┓┗┛┃]+/g, ' ').trim())
-    .filter((l) => l.length >= 2);
-  const last = lines[lines.length - 1] ?? '';
-  return last.length > 96 ? `${last.slice(0, 93)}...` : last;
-}
+export const stripAnsiControlCodes = stripTerminalControls;
+export const extractLastPreviewLine = cleanTerminalPreview;
 
 const APPROVAL_PATTERNS: Array<{
   regex: RegExp;

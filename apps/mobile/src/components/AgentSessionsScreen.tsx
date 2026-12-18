@@ -16,6 +16,7 @@ import Animated, {
   FadeOut,
   LinearTransition,
 } from 'react-native-reanimated';
+import { cleanTerminalPreview } from '@agent-mobile/protocol';
 import type {
   AgentAccountSlot,
   AgentProfileConfig,
@@ -472,7 +473,7 @@ export function AgentSessionsScreen({
 
                   {!!(sess.pendingApproval?.summary || sess.lastLinePreview) && (
                     <Text style={styles.previewMono} numberOfLines={2}>
-                      {sess.pendingApproval ? sess.pendingApproval.summary : sess.lastLinePreview}
+                      {cleanTerminalPreview(sess.pendingApproval?.summary || sess.lastLinePreview)}
                     </Text>
                   )}
 

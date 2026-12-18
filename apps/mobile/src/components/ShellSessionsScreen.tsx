@@ -14,6 +14,7 @@ import Animated, {
   FadeOut,
   LinearTransition,
 } from 'react-native-reanimated';
+import { cleanTerminalPreview } from '@agent-mobile/protocol';
 import type { ShellSnippetItem, TerminalSessionSummary } from '@agent-mobile/protocol';
 import { enterUp, haptic } from '../motion';
 import { useAgentMobileStore } from '../store';
@@ -330,7 +331,7 @@ export function ShellSessionsScreen() {
                   <Text style={styles.shellTime}>{formatLocalDateTime(sess.updatedAt)}</Text>
                 </View>
                 <Text style={styles.shellPreview} numberOfLines={2}>
-                  {sess.lastLinePreview || '…'}
+                  {cleanTerminalPreview(sess.lastLinePreview) || '…'}
                 </Text>
               </PressableScale>
             </Animated.View>

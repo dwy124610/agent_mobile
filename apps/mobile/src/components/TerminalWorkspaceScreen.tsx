@@ -22,6 +22,7 @@ type TerminalWebViewHandle = { reload: () => void; postMessage: (data: string) =
 const RNWebView = WebView as unknown as React.ComponentType<
   WebViewProps & { ref?: React.Ref<TerminalWebViewHandle> }
 >;
+import { trimTerminalReplayPrefix } from '@agent-mobile/protocol';
 import type {
   AgentAccountSlot,
   PtyStreamChunk,
@@ -30,7 +31,7 @@ import type {
 } from '@agent-mobile/protocol';
 import { enterUp, haptic } from '../motion';
 import { EMPTY_PROMPT_QUEUE, useAgentMobileStore } from '../store';
-import { useIosKeyboardPadding, useStableSafeAreaInsets } from '../layoutHooks';
+import { useStableSafeAreaInsets, useTerminalKeyboardMotion } from '../layoutHooks';
 import { formatReadableSessionTitle } from '../sessionFormat';
 import { buildOfflineTerminalHtml } from '../terminalHtml';
 import { useAppTheme, type UiColors, resolveTerminalPalette, MONO_FONT, TYPOGRAPHY } from '../theme';
@@ -65,7 +66,7 @@ export function TerminalWorkspaceScreen({
 }) {
   const { ui, isDark } = useAppTheme();
   const insets = useStableSafeAreaInsets();
-  const keyboardPadding = useIosKeyboardPadding(insets.bottom);
+  const keyboardMotion = useTerminalKeyboardMotion(insets.bottom);
   const styles = useMemo(() => createStyles(ui), [ui]);
   const [showTools, setShowTools] = useState(false);
   const nextTool = useRef<(() => void) | null>(null);
@@ -107,6 +108,10 @@ export function TerminalWorkspaceScreen({
   const loadFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const webViewReadyRef = useRef(false);
   const pendingChunksRef = useRef<PtyStreamChunk[]>([]);
+  const [webEpoch, setWebEpoch] = useState(0);
+  const initialReplayRef = useRef(false);
+  const earlyChunksRef = useRef<PtyStreamChunk[]>([]);
+  const deliveredOffsetRef = useRef<number | undefined>(undefined);
   const [webViewReady, setWebViewReady] = useState(false);
   const [inputText, setInputText] = useState('');
   const [readerMode, setReaderMode] = useState(false);
@@ -142,12 +147,30 @@ export function TerminalWorkspaceScreen({
     webViewRef.current?.postMessage(JSON.stringify(payload));
   };
 
-  const deliverChunkToTerminal = (chunk: PtyStreamChunk) => {
-    if (!chunk) return;
+  const queueTerminalChunk = (chunk: PtyStreamChunk) => {
     if (!webViewReadyRef.current) {
       pendingChunksRef.current.push(chunk);
       return;
     }
+    postTerminalChunk(chunk);
+  };
+  const postTerminalChunk = (chunk: PtyStreamChunk) => {
+    const last = deliveredOffsetRef.current;
+    if (last !== undefined && !chunk.isSnapshotReset && chunk.endOffset <= last) return;
+    if (last !== undefined && !chunk.isSnapshotReset && chunk.startOffset < last) {
+      // Duplicate replay overlap must not be decoded twice. Retain only new bytes.
+      chunk = { ...chunk, startOffset: last, dataBase64: trimTerminalReplayPrefix(chunk.dataBase64, last - chunk.startOffset) };
+    }
+    if (last !== undefined && !chunk.isSnapshotReset && chunk.startOffset > last && chunk.dataBase64) {
+      // A reconnect response and live frames may race. Wait for a fresh replay
+      // rather than feeding a broken escape or UTF-8 continuation to the screen.
+      webViewReadyRef.current = false;
+      clearSessionOffset(session.sessionId);
+      setWebViewReady(false);
+      setWebEpoch(epoch => epoch + 1);
+      return;
+    }
+    deliveredOffsetRef.current = chunk.endOffset;
     postToTerminal({
       type: 'ptyChunk',
       isSnapshotReset: chunk.isSnapshotReset,
@@ -156,50 +179,49 @@ export function TerminalWorkspaceScreen({
     });
   };
 
-  // Start pty.attach and stream subscription immediately on mount in parallel with WKWebView boot
   useEffect(() => {
     let disposed = false;
     pendingChunksRef.current = [];
+    earlyChunksRef.current = [];
+    initialReplayRef.current = false;
+    deliveredOffsetRef.current = undefined;
 
     const unsub = subscribePty(session.sessionId, (chunk: PtyStreamChunk) => {
-      if (!disposed) deliverChunkToTerminal(chunk);
+      if (disposed) return;
+      if (!initialReplayRef.current) earlyChunksRef.current.push(chunk);
+      else queueTerminalChunk(chunk);
     });
 
     const dims = measuredDimsRef.current;
     callRpc<{ replayChunk: PtyStreamChunk }>('pty.attach', {
-      sessionId: session.sessionId,
-      cols: dims?.cols,
-      rows: dims?.rows,
-    })
-      .then(({ replayChunk }) => {
-        if (disposed || !replayChunk) return;
-        setSessionOffset(session.sessionId, replayChunk.endOffset);
-        if (replayChunk.dataBase64) deliverChunkToTerminal(replayChunk);
-      })
-      .catch(() => {});
+      sessionId: session.sessionId, cols: dims?.cols, rows: dims?.rows,
+    }).then(({ replayChunk }) => {
+      if (disposed || !replayChunk) return;
+      initialReplayRef.current = true;
+      setSessionOffset(session.sessionId, replayChunk.endOffset);
+      queueTerminalChunk({ ...replayChunk, isSnapshotReset: true });
+      const waiting = earlyChunksRef.current;
+      earlyChunksRef.current = [];
+      for (const chunk of waiting) queueTerminalChunk(chunk);
+    }).catch(() => {
+      // host.ready will supply a reconnect replay if the first request failed.
+      if (disposed) return;
+      initialReplayRef.current = true;
+      const waiting = earlyChunksRef.current;
+      earlyChunksRef.current = [];
+      for (const chunk of waiting) queueTerminalChunk(chunk);
+    });
 
-    return () => {
-      disposed = true;
-      pendingChunksRef.current = [];
-      unsub();
-    };
-  }, [session.sessionId]);
+    return () => { disposed = true; unsub(); };
+  }, [session.sessionId, webEpoch]);
 
   useEffect(() => {
     webViewReadyRef.current = webViewReady;
     if (!webViewReady) return;
-    postToTerminal({ type: 'reset' });
     const queued = pendingChunksRef.current;
     pendingChunksRef.current = [];
-    for (const chunk of queued) {
-      postToTerminal({
-        type: 'ptyChunk',
-        isSnapshotReset: chunk.isSnapshotReset,
-        dataBase64: chunk.dataBase64,
-        endOffset: chunk.endOffset,
-      });
-    }
-  }, [webViewReady]);
+    for (const chunk of queued) postTerminalChunk(chunk);
+  }, [webViewReady, webEpoch]);
 
   useEffect(() => {
     return () => {
@@ -500,7 +522,7 @@ export function TerminalWorkspaceScreen({
   );
 
   return (
-    <View style={[styles.root, { paddingBottom: keyboardPadding }]}>
+    <Animated.View style={[styles.root, keyboardMotion.layout]}>
       <View style={styles.topBar}>
         <PressableScale
           accessibilityLabel="返回列表"
@@ -565,11 +587,13 @@ export function TerminalWorkspaceScreen({
       {/* 第 3 层：高保真离线 TrueColor 终端 TUI 主视口 */}
       <View style={[styles.terminalWrap, { backgroundColor: palette.bg }]}>
         <RNWebView
+          key={webEpoch}
           ref={webViewRef}
+          testID="terminal-detail"
           originWhitelist={['*']}
           source={webSource}
           style={{ flex: 1, backgroundColor: palette.bg }}
-          scrollEnabled={true}
+          scrollEnabled={false}
           bounces={false}
           overScrollMode="never"
           automaticallyAdjustContentInsets={false}
@@ -591,7 +615,7 @@ export function TerminalWorkspaceScreen({
             webViewReadyRef.current = false;
             setWebViewReady(false);
             clearSessionOffset(session.sessionId);
-            webViewRef.current?.reload();
+            setWebEpoch(epoch => epoch + 1);
           }}
           onMessage={(ev: WebViewMessageEvent) => {
             try {
@@ -772,13 +796,15 @@ export function TerminalWorkspaceScreen({
       </View>
 
       {/* 中文输入由原生 TextInput 处理。 */}
-      <View style={styles.composerBar}>
+      <Animated.View testID="terminal-composer" style={[styles.composerBar, keyboardMotion.composer]}>
         <PressableScale accessibilityLabel="添加文件" style={styles.attachBtn} onPress={handleUploadFileToPath}>
           <AppIcon name="plus" color={ui.text} size={21} />
         </PressableScale>
 
         <TextInput
           ref={composerInputRef}
+          onFocus={keyboardMotion.onComposerFocus}
+          testID="terminal-input"
           style={styles.composerInput}
           value={inputText}
           onChangeText={setInputText}
@@ -806,8 +832,8 @@ export function TerminalWorkspaceScreen({
             {session.status === 'working' && session.agentId !== 'shell' ? '排队' : '发送'}
           </Text>
         </PressableScale>
-      </View>
-    </View>
+      </Animated.View>
+    </Animated.View>
   );
 }
 

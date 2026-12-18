@@ -6,6 +6,7 @@ import {
   useWindowDimensions,
   type KeyboardEvent,
 } from 'react-native';
+import { Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets, type EdgeInsets } from 'react-native-safe-area-context';
 
 type Orientation = 'portrait' | 'landscape';
@@ -118,4 +119,51 @@ export function useIosKeyboardPadding(bottomSafeInset: number): number {
   }, []);
 
   return padding;
+}
+
+
+// Animate the terminal inset on the UI thread using the keyboard's duration.
+// Android already supplies resize; reduced motion avoids adding a transition.
+export function useTerminalKeyboardMotion(bottomSafeInset: number) {
+  const { height } = useWindowDimensions();
+  const reduceMotion = useReducedMotion();
+  const inset = useSharedValue(0);
+  const composerRise = useSharedValue(0);
+  const metrics = useRef({ height, bottomSafeInset });
+  metrics.current = { height, bottomSafeInset };
+  useEffect(() => {
+    const apply = (target: number, duration: number) => {
+      if (reduceMotion || duration <= 0) inset.value = target;
+      else inset.value = withTiming(target, {
+        duration, easing: Easing.bezier(0.25, 0.1, 0.25, 1),
+      });
+    };
+    const animate = (e: KeyboardEvent) => {
+      if (Platform.OS !== 'ios') return;
+      const y = e.endCoordinates.screenY;
+      const m = metrics.current;
+      const overlap = AppState.currentState === 'active' && Number.isFinite(y) && y > 0
+        ? Math.max(0, m.height - y - m.bottomSafeInset) : 0;
+      apply(overlap, e.duration);
+    };
+    const willChange = Keyboard.addListener('keyboardWillChangeFrame', animate);
+    const willShow = Keyboard.addListener('keyboardWillShow', animate);
+    const willHide = Keyboard.addListener('keyboardWillHide', e => apply(0, e.duration));
+    const didHide = Keyboard.addListener('keyboardDidHide', () => { inset.value = 0; });
+    const app = AppState.addEventListener('change', state => {
+      if (state !== 'active' || !Keyboard.isVisible()) inset.value = 0;
+    });
+    return () => { willChange.remove(); willShow.remove(); willHide.remove(); didHide.remove(); app.remove(); };
+  }, [inset, reduceMotion]);
+  const layout = useAnimatedStyle(() => ({ paddingBottom: inset.value }));
+  const composer = useAnimatedStyle(() => ({
+    transform: [{ translateY: composerRise.value }],
+  }));
+  const onComposerFocus = () => {
+    if (reduceMotion) return;
+    // A short rise softens the first frame while the keyboard pushes the bar up.
+    composerRise.value = 10;
+    composerRise.value = withTiming(0, { duration: 220, easing: Easing.out(Easing.cubic) });
+  };
+  return { layout, composer, onComposerFocus };
 }

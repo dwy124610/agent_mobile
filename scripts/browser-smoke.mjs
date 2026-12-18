@@ -160,6 +160,35 @@ try {
     { type: 'switchSession', direction: -1 },
   ]);
   await cdp.detach();
+  const history = Array.from({ length: 155 }, (_, n) => '满屏历史-' + n);
+  await feed('\x1b[?1049h\x1b[H' + history.join('\r\n'));
+  await terminal.waitForFunction(() => document.querySelector('#viewport').scrollTop > 700);
+  const replayCdp = await terminal.context().newCDPSession(terminal);
+  const slide = async (a, b) => {
+    await replayCdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 180, y: a }] });
+    for (let n = 1; n <= 7; n++) await replayCdp.send('Input.dispatchTouchEvent', {
+      type: 'touchMove', touchPoints: [{ x: 180, y: Math.round(a + (b - a) * n / 7) }],
+    });
+    await replayCdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  };
+  await slide(140, 440);
+  await terminal.locator('#latest').waitFor({ state: 'visible' });
+  await terminal.waitForFunction(() => {
+    const v = document.querySelector('#viewport');
+    return v.scrollHeight - v.clientHeight - v.scrollTop > 150;
+  });
+  await feed('\r\n\x1b]8;;bad-link\x1b');
+  await feed('\\\x1b[38:2::250:50:42m╭─╮兼容 👩🏽‍💻 e\u0301\x1bP');
+  await feed('bad-secret\x1b');
+  await feed('\\\x1b[0m');
+  const rendered = await screen.textContent();
+  assert.match(rendered, /╭─╮兼容 👩🏽‍💻 é/);
+  assert.doesNotMatch(rendered, /bad-link|bad-secret|�/);
+  assert.match(await screen.innerHTML(), /color:rgb\(250,50,42\)/);
+  assert.ok(await terminal.locator('#latest').isVisible(), 'new output must not jump away from existing history');
+  await terminal.locator('#latest').click();
+  await terminal.locator('#latest').waitFor({ state: 'hidden' });
+  await replayCdp.detach();
   const install = await browser.newPage();
   install.on('pageerror', (err) => errors.push(err.message));
   const site = normalizeRelayEndpoints(DEFAULT_RELAY_DOMAIN).httpBase;
