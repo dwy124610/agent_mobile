@@ -167,6 +167,7 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
       grid,
       scrollback: keepScrollback ? [] : null,
       pendingScrollback: keepScrollback ? [] : null,
+      explicitScroll: 0,
       cx: 0,
       cy: 0,
       savedCx: 0,
@@ -238,15 +239,62 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
     scheduleRender();
   }
 
+  function saveHistoryRows(buf, batch) {
+    if (!buf.scrollback || !batch.length) return;
+    buf.scrollback.push(...batch);
+    if (buf.scrollback.length > 2500) buf.scrollback.splice(0, buf.scrollback.length - 2500);
+    if (buf.pendingScrollback) buf.pendingScrollback.push(...batch);
+  }
+
+  // Full-screen agents often paint at fixed coordinates instead of scrolling
+  // the PTY. When a stable run of old rows can be located higher in two frames,
+  // retain the rows that actually left the viewport. Do not stack spinners,
+  // redraws, headers or unrelated frames, or infer history from timing alone.
+  let repaintFrame = null;
+  const rowSignature = row => row.map(cell => cell.widePad ? '' : cell.ch).join('').trim();
+  function preserveRepaintHistory(synchronized = false) {
+    // The bounded attach replay can start after DECSET 1049; a synchronized
+    // repaint still supplies an explicit frame boundary in the main buffer.
+    if (!useAlt && !synchronized) return;
+    const buf = activeBuf();
+    const keys = buf.grid.map(rowSignature);
+    const prior = repaintFrame;
+    if (prior && prior.keys.length === keys.length && prior.cols === cols &&
+        prior.explicitScroll === buf.explicitScroll && !prior.keys.every((key, i) => key === keys[i])) {
+      let head = 0;
+      while (head < Math.min(10, keys.length - 5) && prior.keys[head] === keys[head]) head++;
+      let chosen = 0;
+      let score = 0;
+      let tie = false;
+      for (let shift = 1; shift <= Math.min(32, keys.length - head - 5); shift++) {
+        let contiguous = 0;
+        const distinct = new Set();
+        for (let i = head; i + shift < keys.length && keys[i] === prior.keys[i + shift]; i++) {
+          contiguous++;
+          if (keys[i]) distinct.add(keys[i]);
+        }
+        if (contiguous < 5 || distinct.size < 4) continue;
+        if (contiguous > score) { chosen = shift; score = contiguous; tie = false; }
+        else if (contiguous === score) tie = true;
+      }
+      if (chosen && !tie && prior.keys.slice(head, head + chosen).some(Boolean)) {
+        saveHistoryRows(buf, prior.rows.slice(head, head + chosen));
+      }
+    }
+    // Copy only once per stable frame. Subsequent ANSI writes must not mutate
+    // any of the rows later restored into history.
+    repaintFrame = prior && prior.cols === cols && prior.keys.length === keys.length && prior.explicitScroll === buf.explicitScroll &&
+      prior.keys.every((key, i) => key === keys[i])
+      ? prior
+      : { keys, cols, explicitScroll: buf.explicitScroll, rows: buf.grid.map(row => row.map(cell => ({ ...cell }))) };
+  }
+
   function scrollUp(buf) {
     const top = buf.scrollTop;
     const bot = Math.min(buf.scrollBottom, rows - 1);
     const removed = buf.grid.splice(top, 1)[0];
-    if (buf.scrollback && top === 0 && removed) {
-      buf.scrollback.push(removed);
-      if (buf.scrollback.length > 2500) buf.scrollback.shift();
-      if (buf.pendingScrollback) buf.pendingScrollback.push(removed);
-    }
+    buf.explicitScroll++;
+    if (top === 0 && removed) saveHistoryRows(buf, [removed]);
     buf.grid.splice(bot, 0, makeEmptyRow(cols));
     for (let r = top; r <= bot; r++) {
       if (buf.grid[r]) buf.grid[r]._dirty = true;
@@ -320,11 +368,13 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
             if (on && !useAlt) {
               mainBuf.savedCx = mainBuf.cx; mainBuf.savedCy = mainBuf.cy;
               altBuf = createBuffer(cols, rows, true);
+              repaintFrame = null;
               useAlt = true;
               fullDomRebuild = true;
               followResize = true;
             } else if (!on && useAlt) {
               useAlt = false;
+              repaintFrame = null;
               mainBuf.cx = Math.min(mainBuf.savedCx, cols - 1);
               mainBuf.cy = Math.min(mainBuf.savedCy, rows - 1);
               fullDomRebuild = true;
@@ -332,7 +382,7 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
             }
           } else if (code === 2026) {
             inSyncFrame = on;
-            if (!on) scheduleRender();
+            if (!on) { preserveRepaintHistory(true); scheduleRender(); }
           }
         }
       }
@@ -357,6 +407,7 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
           for (let r = 0; r < rows; r++) buf.grid[r] = makeEmptyRow(cols);
           if (mode === 3 && buf.scrollback) {
             buf.scrollback = [];
+            repaintFrame = null;
             if (buf.pendingScrollback) buf.pendingScrollback = [];
             fullDomRebuild = true;
           }
@@ -391,7 +442,9 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
       }
       case 'M': {
         for (let i = 0; i < Math.min(rows, n1); i++) {
-          buf.grid.splice(buf.cy, 1);
+          const [removed] = buf.grid.splice(buf.cy, 1);
+          buf.explicitScroll++;
+          if (removed && buf.cy === buf.scrollTop && buf.scrollTop === 0) saveHistoryRows(buf, [removed]);
           buf.grid.splice(buf.scrollBottom, 0, makeEmptyRow(cols));
         }
         for (let r = buf.cy; r <= buf.scrollBottom; r++) if (buf.grid[r]) buf.grid[r]._dirty = true;
@@ -573,6 +626,7 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
     renderPending = false;
     const buf = activeBuf();
     const wasAtBottom = nearLatest();
+    if (!inSyncFrame) preserveRepaintHistory();
 
     if (readerMode) {
       const allRows = (buf.scrollback || []).concat(buf.grid);
@@ -823,6 +877,7 @@ export function buildOfflineTerminalHtml(palette: TerminalPalette, initialFontSi
     lastGlyph = undefined;
     attr = { fg: null, bg: null, b: 0, u: 0, inv: 0 };
     inSyncFrame = false;
+    repaintFrame = null;
     mainBuf = createBuffer(cols, rows, true);
     altBuf = createBuffer(cols, rows, true);
     useAlt = false;

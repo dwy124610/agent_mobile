@@ -31,7 +31,7 @@ import { AppIcon } from './AppIcons';
 import { DirectoryTreeSheet } from './DirectoryTreePicker';
 import { PressableScale } from './motion';
 
-export function ShellSessionsScreen() {
+export function ShellSessionsScreen({ pageHeader }: { pageHeader?: React.ReactNode }) {
   const { ui } = useAppTheme();
   const styles = useMemo(() => createStyles(ui), [ui]);
 
@@ -158,6 +158,7 @@ export function ShellSessionsScreen() {
           />
         }
       >
+        {pageHeader}
         <Pressable accessible={false} onPress={Keyboard.dismiss}>
         <Text style={styles.pageTitle}>终端</Text>
         <View style={styles.card}>

@@ -9,7 +9,7 @@
 需要 Node.js 20+ 和 npm。支持 macOS / Linux 的 x64、arm64。请通过项目维护者提供的安装页下载安装包、核对 SHA-256，并在下载目录运行：
 
 ```sh
-npm install -g ./agent-mobile-host-1.0.8.tgz && am start
+npm install -g ./agent-mobile-host-1.0.9.tgz && am start
 ```
 
 安装包由项目安装页分发，npm 会按平台安装固定版本的 Bun，无需预装 Bun。尚未发布到 npm 公共注册表。
@@ -37,7 +37,7 @@ npm install -g ./agent-mobile-host-1.0.8.tgz && am start
 
 ### 只读观察电脑终端
 
-在运行宿主的 Mac 上打开 Orca，并在升级宿主后运行 `am observe enable`。在已配对的手机端点顶部「观察」，在同一画面向左或向右滑动，切换已打开的本地 Orca 终端。手机只接收当前终端画面的文字，不新建、接管、调整或向终端输入，也不读取未提交的编辑框和滚动历史。暂不支持普通 macOS 终端、Orca 的远程 SSH 终端或离线会话。
+在运行宿主的 Mac 上打开 Orca，并在升级宿主后运行 `am observe enable`。在手机「会话 → 电脑端运行中」点对应会话「继续」左侧的蓝色「观察」。只打开能与当前本地 Orca 窗口准确关联的会话，在观察页左右滑动可切换其他可观察的会话。手机只接收当前终端画面的文字，不新建、接管、调整或向终端输入，也不读取未提交的编辑框和滚动历史。暂不支持普通 macOS 终端、Orca 的远程 SSH 终端或离线会话。
 
 观察默认关闭，启用后对该宿主的全部现有配对设备生效。用 `am observe disable` 随时关闭，无需重启宿主；手机将在下一轮轮询时清除画面。仅给可信设备配对。
 

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
-import type { DesktopObservationFrame, DesktopObservationList } from '@agent-mobile/protocol';
+import type { DesktopObservationFrame, DesktopObservationList, HistoricalSessionEntry } from '@agent-mobile/protocol';
 import { resolveExecutableOnHost } from './agents';
 
 const execFileAsync = promisify(execFile);
@@ -24,6 +24,7 @@ const listSchema = z.object({
       connected: z.boolean(),
       orphaned: z.boolean().optional(),
       executionHostId: z.string(),
+      agentIdentity: z.string().optional(),
     })),
   }),
 });
@@ -56,7 +57,7 @@ export function setDesktopObservationAllowed(configDir: string, enabled: boolean
   }
 }
 
-interface Pane { id: string; handle: string; title: string }
+interface Pane { id: string; handle: string; title: string; agentId?: string }
 type RunOrca = (args: string[]) => Promise<unknown>;
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 
@@ -78,11 +79,59 @@ function resolveOrca(): RunOrca | undefined {
   };
 }
 
+// Process bindings are used only to resolve the actual pane of the requested live
+// provider session. No command line, environment or PID goes to the phone.
+async function readLocalProcessHandles(pids: number[]): Promise<Map<number, string>> {
+  const handles = new Map<number, string>();
+  if (process.platform !== 'darwin' || !pids.length) return handles;
+  const uid = process.getuid?.();
+  if (uid === undefined) return handles;
+  try {
+    const { stdout } = await execFileAsync('/bin/ps', [
+      'eww', '-p', pids.join(','), '-o', 'pid=,uid=,command=',
+    ], { encoding: 'utf8', timeout: 1300, maxBuffer: 1024 * 1024 });
+    for (const line of stdout.split('\n')) {
+      const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+      if (!m || Number(m[2]) !== uid || !pids.includes(Number(m[1]))) continue;
+      const fields = [...m[3]!.matchAll(/(?:^|\s)ORCA_TERMINAL_HANDLE=([A-Za-z0-9_-]{1,128})(?=\s|$)/g)];
+      if (fields.length === 1 && fields[0]?.[1]) handles.set(Number(m[1]), fields[0][1]);
+    }
+  } catch { /* No exact supported process binding. */ }
+  return handles;
+}
+
 export class DesktopObservation {
   private listing?: Promise<Pane[]>;
   private readonly reads = new Map<string, Promise<string>>();
 
-  constructor(private readonly isAllowed: () => boolean, private readonly run = resolveOrca()) {}
+  constructor(
+    private readonly isAllowed: () => boolean,
+    private readonly run = resolveOrca(),
+    private readonly resolveProcessHandles = readLocalProcessHandles,
+  ) {}
+
+  get enabled(): boolean { return this.isAllowed() && Boolean(this.run); }
+
+  async bindHistory(history: HistoricalSessionEntry[], pids: Map<string, Set<number>>): Promise<HistoricalSessionEntry[]> {
+    if (!pids.size || !this.enabled) return history;
+    try {
+      const within = history.filter(h => h.externallyActive);
+      const requested = [...new Set(within.flatMap(h => [...(pids.get(h.resumeId) ?? [])]))].slice(0, 60);
+      const [panes, handles] = await Promise.all([this.listPanes(), this.resolveProcessHandles(requested)]);
+      if (!this.enabled) return history;
+      return history.map(h => {
+        if (!h.externallyActive) return h;
+        const tracked = [...(pids.get(h.resumeId) ?? [])];
+        if (!tracked.length || tracked.some(pid => !handles.has(pid))) return h;
+        const matched = new Set(tracked.map(pid => handles.get(pid)));
+        if (matched.size !== 1) return h;
+        const matching = panes.filter(p => matched.has(p.handle) && p.agentId === h.agentId);
+        return matching.length === 1 ? { ...h, observationId: matching[0]!.id } : h;
+      });
+    } catch {
+      return history;
+    }
+  }
 
   private listPanes(): Promise<Pane[]> {
     if (!this.run || !this.isAllowed()) return Promise.resolve([]);
@@ -96,6 +145,7 @@ export class DesktopObservation {
             .map(p => ({
               id: digest(JSON.stringify([p.handle, p.incarnationId])),
               handle: p.handle,
+              agentId: p.agentIdentity,
               title: (p.paneTitle?.trim() || p.title?.trim() || '终端').slice(0, 100),
             }));
         })

@@ -92,3 +92,32 @@ test('permission is checked again before a pending response and stream fallback 
   expect(rpcParamsSchemas['observe.frame'].safeParse({ id, text: 'input' }).success).toBe(false);
   expect(rpcParamsSchemas['observe.frame'].safeParse({ id: '--inject' }).success).toBe(false);
 });
+
+test('only binds an externally active session to its exact unambiguous local pane', async () => {
+  const byPid = new Map([[11, 'term_a'], [12, 'term_b'], [13, 'term_remote']]);
+  const requested = new Map([
+    ['a', new Set([11])], ['ambiguous', new Set([11, 12])],
+    ['unresolved', new Set([11, 99])], ['other-agent', new Set([12])], ['remote', new Set([13])],
+    ['inactive', new Set([11])], ['renamed', new Set([11])],
+  ]);
+  const session = (resumeId: string, agentId = 'claude', externallyActive = true) => ({
+    resumeId, agentId, externallyActive, title: 'same-looking title', cwd: '/tmp', updatedAt: '2026-12-18T00:00:00Z', resumeArgs: [],
+  });
+  const observe = new DesktopObservation(
+    () => true,
+    async args => {
+      if (args[1] !== 'list') throw new Error('binding is metadata-only');
+      return listed(pane('term_a', { agentIdentity: 'claude' }), pane('term_b', { agentIdentity: 'claude' }),
+        pane('term_remote', { executionHostId: 'other', agentIdentity: 'claude' }));
+    },
+    async () => byPid,
+  );
+  const rows = [
+    session('a'), session('ambiguous'), session('unresolved'), session('other-agent', 'codex'),
+    session('remote'), session('inactive', 'claude', false), session('renamed'),
+  ];
+  const result = await observe.bindHistory(rows, requested);
+  const target = (await observe.list()).panes[0]?.id;
+  expect(result.map(row => row.observationId)).toEqual([target, undefined, undefined, undefined, undefined, undefined, target]);
+  expect(JSON.stringify(result)).not.toContain('term_a');
+});

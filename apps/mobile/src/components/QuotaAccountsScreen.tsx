@@ -27,7 +27,7 @@ function formatCompactTokens(n: number): string {
   return String(n);
 }
 
-export function QuotaAccountsScreen() {
+export function QuotaAccountsScreen({ pageHeader }: { pageHeader?: React.ReactNode }) {
   const { ui } = useAppTheme();
   const styles = useMemo(() => createStyles(ui), [ui]);
   const analytics = useAgentMobileStore((s) => s.usageAnalytics);
@@ -51,6 +51,7 @@ export function QuotaAccountsScreen() {
       style={styles.root}
       contentContainerStyle={styles.scrollContent}
     >
+      {pageHeader}
       <Pressable accessible={false} onPress={Keyboard.dismiss}>
         <Text style={styles.title}>额度</Text>
           <View>

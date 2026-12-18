@@ -102,9 +102,11 @@ function MainShell() {
   const [addingHost, setAddingHost] = useState(false);
   const [showHostSwitcher, setShowHostSwitcher] = useState(false);
   const [showNavigation, setShowNavigation] = useState(false);
-  const [observationHostId, setObservationHostId] = useState<string | null>(null);
-  const closeObservation = useCallback(() => setObservationHostId(null), []);
-  const observing = observationHostId !== null && observationHostId === activeHostId;
+  const [observationTarget, setObservationTarget] = useState<{
+    hostId: string; initialPane: string; paneIds: string[];
+  } | null>(null);
+  const closeObservation = useCallback(() => setObservationTarget(null), []);
+  const observing = observationTarget !== null && observationTarget.hostId === activeHostId;
   const [handoffTarget, setHandoffTarget] = useState<TerminalSessionSummary | null>(null);
   const [skillTarget, setSkillTarget] = useState<TerminalSessionSummary | null>(null);
   const [diffTarget, setDiffTarget] = useState<TerminalSessionSummary | null>(null);
@@ -227,13 +229,54 @@ function MainShell() {
         ? '等待主机'
         : '重连中';
 
+  const scrollingHeader = (
+          <View testID="scrolling-top-header" style={styles.topHeader}>
+            <PressableScale
+              accessibilityLabel="切换主机"
+              style={styles.hostSelector}
+              activeOpacity={0.78}
+              onPress={() => setShowHostSwitcher(true)}
+            >
+              <PulseDot color={statusColor} active={relayConnected && hostOnline} />
+              <Text style={styles.hostNameText} numberOfLines={1}>
+                {currentHost.hostName}
+              </Text>
+              <AppIcon name="chevronDown" size={14} color={ui.textMuted} />
+            </PressableScale>
+
+            <View style={styles.headerRight}>
+              <PressableScale
+                testID="navigation-menu" accessibilityRole="button" accessibilityLabel="打开菜单"
+                style={styles.iconActionBtn}
+                onPress={() => { Keyboard.dismiss(); setShowNavigation(true); }}
+              >
+                <AppIcon name="more" size={20} color={ui.textSecondary} />
+              </PressableScale>
+              <View style={[styles.statusBadge, { backgroundColor: ui.surfaceElevated }]}>
+                <Text style={[styles.statusBadgeText, { color: statusColor }]}>{statusText}</Text>
+              </View>
+              <PressableScale
+                style={styles.iconActionBtn}
+                accessibilityLabel="切换主题"
+                activeOpacity={0.75}
+                haptic="light"
+                onPress={toggleQuickTheme}
+              >
+                <AppIcon name={isDark ? 'sun' : 'moon'} size={18} color={ui.textSecondary} />
+              </PressableScale>
+            </View>
+          </View>
+  );
+
   const renderMainBody = () => {
     if (activeTab.kind === 'config') {
-      return <ConfigScreen onAddAnotherHost={() => setAddingHost(true)} />;
+      return <ConfigScreen pageHeader={scrollingHeader} onAddAnotherHost={() => setAddingHost(true)} />;
     }
     if (!snapshot) {
       return (
-        <View style={styles.connectingWrap}>
+        <ScrollView contentContainerStyle={{ flexGrow: 1 }} contentInsetAdjustmentBehavior="never">
+          {scrollingHeader}
+          <View style={styles.connectingWrap}>
           <Animated.View entering={enterUp(0)} style={styles.connectingCard}>
             <ActivityIndicator color={ui.primary} size="small" />
             <Text style={[TYPOGRAPHY.cardTitle, { color: ui.text, marginTop: SPACING.md }]}>
@@ -261,7 +304,8 @@ function MainShell() {
               </PressableScale>
             </View>
           </Animated.View>
-        </View>
+          </View>
+        </ScrollView>
       );
     }
 
@@ -270,22 +314,29 @@ function MainShell() {
         <AgentSessionsScreen
           key={activeAgentProfile.id}
           agent={activeAgentProfile}
+          pageHeader={scrollingHeader}
+          onObserveExternal={(initialPane, paneIds) => {
+            if (activeHostId) setObservationTarget({ hostId: activeHostId, initialPane, paneIds });
+          }}
           onRequestHandoff={(s) => setHandoffTarget(s)}
         />
       );
     }
     if (activeTab.kind === 'shell') {
-      return <ShellSessionsScreen />;
+      return <ShellSessionsScreen pageHeader={scrollingHeader} />;
     }
     if (activeTab.kind === 'quota') {
-      return <QuotaAccountsScreen />;
+      return <QuotaAccountsScreen pageHeader={scrollingHeader} />;
     }
     return (
-      <View style={[styles.root, styles.centered]}>
+      <View style={styles.root}>
+        {scrollingHeader}
+        <View style={styles.centered}>
         <Text style={[TYPOGRAPHY.cardTitle, { color: ui.text }]}>暂未启用 Agent</Text>
         <PressableScale style={styles.textAction} onPress={() => setActiveTab({ kind: 'config' })}>
           <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.accentText }]}>前往设置</Text>
         </PressableScale>
+        </View>
       </View>
     );
   };
@@ -294,7 +345,10 @@ function MainShell() {
     <View style={safeRootStyle}>
       <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
       {observing ? (
-        <DesktopObservationScreen onClose={closeObservation} />
+        <DesktopObservationScreen
+          initialPane={observationTarget!.initialPane} paneIds={observationTarget!.paneIds}
+          onClose={closeObservation}
+        />
       ) : openedSession ? (
         <Animated.View
           style={{ flex: 1 }}
@@ -317,55 +371,7 @@ function MainShell() {
         </Animated.View>
       ) : (
         <Animated.View style={{ flex: 1 }} entering={FadeIn.duration(220)}>
-          <View style={styles.topHeader}>
-            <PressableScale
-              accessibilityLabel="切换主机"
-              style={styles.hostSelector}
-              activeOpacity={0.78}
-              onPress={() => setShowHostSwitcher(true)}
-            >
-              <PulseDot color={statusColor} active={relayConnected && hostOnline} />
-              <Text style={styles.hostNameText} numberOfLines={1}>
-                {currentHost.hostName}
-              </Text>
-              <AppIcon name="chevronDown" size={14} color={ui.textMuted} />
-            </PressableScale>
 
-            <View style={styles.headerRight}>
-              <PressableScale
-                testID="observe-open"
-                accessibilityLabel="观察电脑终端"
-                accessibilityRole="button"
-                style={[styles.iconActionBtn, { flexDirection: 'row', width: 61, gap: 3 }]}
-                onPress={() => {
-                  Keyboard.dismiss();
-                  setObservationHostId(activeHostId);
-                }}
-              >
-                <AppIcon name="terminal" size={16} color={ui.textSecondary} />
-                <Text style={{ color: ui.textSecondary, fontSize: 12 }}>观察</Text>
-              </PressableScale>
-              <PressableScale
-                testID="navigation-menu" accessibilityRole="button" accessibilityLabel="打开菜单"
-                style={styles.iconActionBtn}
-                onPress={() => { Keyboard.dismiss(); setShowNavigation(true); }}
-              >
-                <AppIcon name="more" size={20} color={ui.textSecondary} />
-              </PressableScale>
-              <View style={[styles.statusBadge, { backgroundColor: ui.surfaceElevated }]}>
-                <Text style={[styles.statusBadgeText, { color: statusColor }]}>{statusText}</Text>
-              </View>
-              <PressableScale
-                style={styles.iconActionBtn}
-                accessibilityLabel="切换主题"
-                activeOpacity={0.75}
-                haptic="light"
-                onPress={toggleQuickTheme}
-              >
-                <AppIcon name={isDark ? 'sun' : 'moon'} size={18} color={ui.textSecondary} />
-              </PressableScale>
-            </View>
-          </View>
 
           <Animated.View
             key={currentHost.hostId + activeTab.kind}

@@ -3,12 +3,12 @@
     "name": "Agent Mobile",
     "slug": "agent-mobile",
     "icon": "./assets/icon.png",
-    "version": "1.0.8",
+    "version": "1.0.9",
     "scheme": "agent-mobile",
     "userInterfaceStyle": "automatic",
     "ios": {
       "bundleIdentifier": "xin.dwy520ryj.agentmobile",
-      "buildNumber": "9",
+      "buildNumber": "10",
       "supportsTablet": true,
       "infoPlist": {
         "CFBundleDisplayName": "Agent Mobile",
@@ -22,7 +22,7 @@
     },
     "android": {
       "package": "xyz.dyyrjj.agentmobile",
-      "versionCode": 9,
+      "versionCode": 10,
       "usesCleartextTraffic": true,
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {

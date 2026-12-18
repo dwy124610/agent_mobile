@@ -1074,6 +1074,14 @@ function scanGrokSessions(limit: number, home: string): HistoricalSessionEntry[]
     });
 }
 
+type ObservationPids = Map<string, Set<number>>;
+function collectObservationPid(target: ObservationPids | undefined, sessionId: string, pid: number) {
+  if (!target || !Number.isSafeInteger(pid) || pid <= 1) return;
+  const set = target.get(sessionId) ?? new Set<number>();
+  set.add(pid);
+  target.set(sessionId, set);
+}
+
 interface ClaudeActiveMeta {
   sessionId: string;
   cwd?: string;
@@ -1087,6 +1095,7 @@ function collectClaudeActiveSessions(
   excludePids: Set<number>,
   procs: Array<{ pid: number; args: string }>,
   aliveCheck: (pid: number) => boolean = isPidAlive,
+  observePids?: ObservationPids,
 ): { externalActive: Map<string, ClaudeActiveMeta>; managedSessionIds: Set<string> } {
   const externalActive = new Map<string, ClaudeActiveMeta>();
   const managedSessionIds = new Set<string>();
@@ -1120,6 +1129,7 @@ function collectClaudeActiveSessions(
           // Skip headless root-dir SDK sidecars (e.g. editor background plugins with cwd="/")
           const cwd = typeof parsed.cwd === 'string' ? parsed.cwd.trim() : undefined;
           if (parsed.entrypoint === 'sdk-ts' && (!cwd || cwd === '/')) continue;
+          collectObservationPid(observePids, sessionId, pid);
           const updatedAtMs = Math.max(
             typeof parsed.updatedAt === 'number' ? parsed.updatedAt : 0,
             typeof parsed.startedAt === 'number' ? parsed.startedAt : 0,
@@ -1152,8 +1162,9 @@ function collectClaudeActiveSessions(
     const sid = m[1]!;
     if (excludePids.has(proc.pid)) {
       managedSessionIds.add(sid);
-    } else if (!externalActive.has(sid)) {
-      externalActive.set(sid, { sessionId: sid, updatedAtMs: Date.now() });
+    } else {
+      collectObservationPid(observePids, sid, proc.pid);
+      if (!externalActive.has(sid)) externalActive.set(sid, { sessionId: sid, updatedAtMs: Date.now() });
     }
   }
 
@@ -1245,12 +1256,14 @@ function scanClaudeSessionsInternal(
   excludePids: Set<number>,
   procs: Array<{ pid: number; args: string }>,
   aliveCheck: (pid: number) => boolean,
+  observePids?: ObservationPids,
 ): HistoricalSessionEntry[] {
   const { externalActive, managedSessionIds } = collectClaudeActiveSessions(
     home,
     excludePids,
     procs,
     aliveCheck,
+    observePids,
   );
   const allExcluded = new Set<string>([...excludeResumeIds, ...managedSessionIds]);
 
@@ -1343,6 +1356,7 @@ function scanCodexSessionsInternal(
   excludePids: Set<number>,
   lockHolders: Array<{ pid: number; fileName: string }>,
   procs: Array<{ pid: number; args: string }>,
+  observePids?: ObservationPids,
 ): HistoricalSessionEntry[] {
   const managedIds = new Set<string>(excludeResumeIds);
   const externalActiveIds = new Set<string>();
@@ -1354,6 +1368,7 @@ function scanCodexSessionsInternal(
       managedIds.add(threadId);
     } else {
       externalActiveIds.add(threadId);
+      collectObservationPid(observePids, threadId, holder.pid);
     }
   }
   for (const proc of procs) {
@@ -1365,6 +1380,7 @@ function scanCodexSessionsInternal(
       managedIds.add(tid);
     } else {
       externalActiveIds.add(tid);
+      collectObservationPid(observePids, tid, proc.pid);
     }
   }
 
@@ -1488,6 +1504,7 @@ export interface ScanHistoryOptions {
   excludePids?: Set<number>;
   isPidAliveFn?: (pid: number) => boolean;
   skipProcessProbe?: boolean;
+  observationPids?: ObservationPids;
 }
 
 const lastGoodHistoryCache = new Map<string, { time: number; entries: HistoricalSessionEntry[] }>();
@@ -1509,7 +1526,7 @@ export async function scanHistoricalSessionsAsync(
   if (agentId === 'agy') {
     scanned = await scanAgySessionsAsync(limit, home, excludeResumeIds, excludePids, procs);
   } else if (agentId === 'claude') {
-    scanned = scanClaudeSessionsInternal(limit, home, excludeResumeIds, excludePids, procs, aliveCheck);
+    scanned = scanClaudeSessionsInternal(limit, home, excludeResumeIds, excludePids, procs, aliveCheck, opts.observationPids);
   } else if (agentId === 'codex') {
     const codexPids = procs
       .filter((p) => /(?:^|\/)codex(?:\s|$)/i.test(p.args))
@@ -1520,7 +1537,7 @@ export async function scanHistoricalSessionsAsync(
           join(home, '.codex', 'thread-writer-locks'),
           codexPids.length > 0 ? codexPids : undefined,
         );
-    scanned = scanCodexSessionsInternal(limit, home, excludeResumeIds, excludePids, lockHolders, procs);
+    scanned = scanCodexSessionsInternal(limit, home, excludeResumeIds, excludePids, lockHolders, procs, opts.observationPids);
   } else if (agentId === 'opencode') {
     scanned = scanOpenCodeSessions(limit, home).filter((e) => !excludeResumeIds.has(e.resumeId));
   } else if (agentId === 'grok') {

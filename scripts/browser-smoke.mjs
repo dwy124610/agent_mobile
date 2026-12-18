@@ -189,6 +189,22 @@ try {
   await terminal.locator('#latest').click();
   await terminal.locator('#latest').waitFor({ state: 'hidden' });
   await replayCdp.detach();
+  const repaint = Array.from({ length: 20 }, (_, frame) => {
+    const lines = Array.from({ length: 24 }, (_, i) =>
+      '\x1b[' + (i + 1) + ';1H\x1b[2K' + 'REPAINT-' + (i + frame + 1));
+    return '\x1b[?2026h' + lines.join('') + '\x1b[?2026l';
+  });
+  await feed('\x1b[?1049l\x1b[?1049h' + repaint.join(''));
+  const capturedRepaints = await terminal.locator('#scrollback').textContent();
+  assert.match(capturedRepaints, /REPAINT-1\s/);
+  assert.match(capturedRepaints, /REPAINT-19\s/);
+  assert.equal((capturedRepaints.match(/REPAINT-1\s/g) ?? []).length, 1);
+  // Opening a long-running session can replay a bounded suffix which lacks
+  // the alternate buffer entry marker. The synchronized viewport still scrolls.
+  await feed('\x1b[?1049l\x1b[3J\x1b[H' + repaint.join(''));
+  const boundedReplayHistory = await terminal.locator('#scrollback').textContent();
+  assert.match(boundedReplayHistory, /REPAINT-1\s/);
+  assert.equal((boundedReplayHistory.match(/REPAINT-1\s/g) ?? []).length, 1);
   const install = await browser.newPage();
   install.on('pageerror', (err) => errors.push(err.message));
   const site = normalizeRelayEndpoints(DEFAULT_RELAY_DOMAIN).httpBase;

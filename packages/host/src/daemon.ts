@@ -764,11 +764,14 @@ export class AgentMobileHostDaemon {
           let history: Awaited<ReturnType<typeof scanHistoricalSessionsAsync>> = [];
           if (includeHistory && agentId !== 'shell') {
             const { resumeIds, pids } = await this.ptyMgr.getActiveSessionRefs(agentId);
+            const observationPids = this.desktopObservation.enabled ? new Map<string, Set<number>>() : undefined;
             history = await scanHistoricalSessionsAsync(agentId, {
               limit: 25,
               excludeResumeIds: resumeIds,
               excludePids: pids,
+              observationPids,
             });
+            if (observationPids) history = await this.desktopObservation.bindHistory(history, observationPids);
           }
           result = { active, history };
           break;

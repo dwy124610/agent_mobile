@@ -53,9 +53,13 @@ import { PressableScale, PulseDot, Sheet } from './motion';
 
 export function AgentSessionsScreen({
   agent,
+  pageHeader,
+  onObserveExternal,
   onRequestHandoff,
 }: {
   agent: AgentProfileConfig;
+  pageHeader?: React.ReactNode;
+  onObserveExternal: (initialPane: string, paneIds: string[]) => void;
   onRequestHandoff: (session: TerminalSessionSummary) => void;
 }) {
   const { ui } = useAppTheme();
@@ -297,6 +301,7 @@ export function AgentSessionsScreen({
           />
         }
       >
+        {pageHeader}
         <View style={styles.pageHeader}>
           <View style={styles.headerTopRow}>
             <View style={styles.titleWrap}>
@@ -533,14 +538,12 @@ export function AgentSessionsScreen({
                 const updatedLabel = formatLocalDateTime(h.updatedAt);
                 return (
                   <Animated.View key={h.resumeId} entering={enterUp(idx)}>
-                    <PressableScale
-                      scaleTo={0.98}
+                    <View
+                      testID={'desktop-running-' + h.resumeId}
                       style={[
                         styles.historyRow,
                         idx < externalActiveSessions.length - 1 && styles.historyRowDivider,
                       ]}
-                      activeOpacity={0.75}
-                      onPress={() => confirmAndResumeExternal(h, displayTitle)}
                     >
                       <View style={styles.historyContent}>
                         <Text style={styles.historyTitle} numberOfLines={2}>
@@ -560,14 +563,35 @@ export function AgentSessionsScreen({
                           )}
                         </View>
                       </View>
-                      <View style={[styles.resumePill, { backgroundColor: ui.successSoft }]}>
-                        {launchingKey === h.resumeId ? (
-                          <ActivityIndicator size="small" color={ui.success} />
-                        ) : (
-                          <Text style={[styles.resumeLink, { color: ui.success }]}>继续</Text>
-                        )}
+                      <View style={{ flexDirection: 'row', gap: 6, flexShrink: 0 }}>
+                        <PressableScale
+                          testID={'observe-running-' + h.resumeId}
+                          accessibilityRole="button" accessibilityLabel={'只读观察 ' + displayTitle}
+                          style={[styles.resumePill, { backgroundColor: h.observationId ? ui.primarySoft : ui.surfaceElevated }]}
+                          onPress={() => {
+                            if (!h.observationId) {
+                              Alert.alert('暂不能观察此会话', '请确认宿主已升级、本地 Orca 正在显示该会话，并已用 am observe enable 开启只读观察。没有准确匹配时不会打开其他终端。');
+                              return;
+                            }
+                            Keyboard.dismiss();
+                            onObserveExternal(h.observationId, externalActiveSessions.flatMap(e => e.observationId ? [e.observationId] : []));
+                          }}>
+                          <AppIcon name="terminal" size={13} color={h.observationId ? ui.accentText : ui.textMuted} />
+                          <Text style={[styles.resumeLink, { color: h.observationId ? ui.accentText : ui.textMuted }]}>观察</Text>
+                        </PressableScale>
+                        <PressableScale
+                          testID={'continue-running-' + h.resumeId}
+                          accessibilityRole="button" accessibilityLabel={'继续 ' + displayTitle}
+                          style={[styles.resumePill, { backgroundColor: ui.successSoft }]}
+                          onPress={() => confirmAndResumeExternal(h, displayTitle)}>
+                          {launchingKey === h.resumeId ? (
+                            <ActivityIndicator size="small" color={ui.success} />
+                          ) : (
+                            <Text style={[styles.resumeLink, { color: ui.success }]}>继续</Text>
+                          )}
+                        </PressableScale>
                       </View>
-                    </PressableScale>
+                    </View>
                   </Animated.View>
                 );
               })}
@@ -1154,6 +1178,8 @@ const createStyles = (ui: UiColors) =>
       fontVariant: ['tabular-nums'],
     },
     resumePill: {
+      flexDirection: 'row',
+      gap: 3,
       backgroundColor: ui.primarySoft,
       paddingHorizontal: 12,
       minHeight: 34,

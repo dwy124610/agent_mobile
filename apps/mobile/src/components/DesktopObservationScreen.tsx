@@ -15,11 +15,15 @@ const notices: Record<Notice, string> = {
   offline: '电脑未连接，连接后自动恢复。',
   disabled: '电脑尚未开启观察。请在那台 Mac 上运行 am observe enable。',
   unavailable: '无法读取本地 Orca。请确认电脑上的 Orca 已打开，并使用最新版宿主。',
-  empty: '现在没有可观看的本地 Orca 终端。',
+  empty: '当前会话已结束、已关闭，或无法继续验证同一个终端。不会打开其他会话。',
   unsupported: '目前的电脑宿主不支持观察模式，请先更新。',
 };
 
-export function DesktopObservationScreen({ onClose }: { onClose: () => void }) {
+export function DesktopObservationScreen({ initialPane, paneIds, onClose }: {
+  initialPane: string;
+  paneIds: string[];
+  onClose: () => void;
+}) {
   const { ui, isDark } = useAppTheme();
   const { width } = useWindowDimensions();
   const callRpc = useAgentMobileStore(s => s.callRpc);
@@ -27,9 +31,9 @@ export function DesktopObservationScreen({ onClose }: { onClose: () => void }) {
   const [foreground, setForeground] = useState(AppState.currentState === 'active');
   const [notice, setNotice] = useState<Notice | null>('loading');
   const [panes, setPanes] = useState<DesktopObservationList['panes']>([]);
-  const [selected, setSelected] = useState<string>();
+  const [selected, setSelected] = useState(initialPane);
   const [display, setDisplay] = useState<{ id: string; body: string }>();
-  const index = Math.max(0, panes.findIndex(x => x.id === selected));
+  const index = panes.findIndex(x => x.id === selected);
   const pane = panes[index];
   const paneId = pane?.id;
 
@@ -52,13 +56,13 @@ export function DesktopObservationScreen({ onClose }: { onClose: () => void }) {
       try {
         const result = await callRpc<DesktopObservationList>('observe.list', {});
         if (stopped) return;
-        setPanes(result.panes);
+        const allowedPanes = paneIds.flatMap(id => result.panes.filter(p => p.id === id));
+        setPanes(allowedPanes);
         if (result.status !== 'ready') {
           setDisplay(undefined);
           setNotice(result.status);
         } else {
-          setNotice(result.panes.length ? null : 'empty');
-          setSelected(previous => result.panes.some(p => p.id === previous) ? previous : result.panes[0]?.id);
+          setNotice(allowedPanes.some(p => p.id === selected) ? null : 'empty');
         }
       } catch {
         if (stopped) return;
@@ -71,7 +75,7 @@ export function DesktopObservationScreen({ onClose }: { onClose: () => void }) {
     };
     void list();
     return () => { stopped = true; clearTimeout(timer); };
-  }, [callRpc, foreground, hostOnline]);
+  }, [callRpc, foreground, hostOnline, paneIds, selected]);
 
   useEffect(() => {
     setDisplay(undefined);
@@ -110,7 +114,7 @@ export function DesktopObservationScreen({ onClose }: { onClose: () => void }) {
     setDisplay(undefined);
     setSelected(next.id);
   };
-  const swipe = Gesture.Pan().runOnJS(true).enabled(panes.length > 1)
+  const swipe = Gesture.Pan().runOnJS(true).enabled(index >= 0 && panes.length > 1)
     .activeOffsetX([-22, 22]).failOffsetY([-20, 20])
     .onEnd(event => {
       if (Math.abs(event.translationX) >= 44) switchBy(event.translationX < 0 ? 1 : -1);
@@ -136,7 +140,7 @@ export function DesktopObservationScreen({ onClose }: { onClose: () => void }) {
           </Text>
         </View>
         <Text style={{ color: ui.textSecondary }} testID="observe-page-count">
-          {panes.length ? `${index + 1} / ${panes.length}` : ''}
+          {index >= 0 ? `${index + 1} / ${panes.length}` : ''}
         </Text>
       </View>
       <GestureDetector gesture={swipe}>
@@ -159,7 +163,7 @@ export function DesktopObservationScreen({ onClose }: { onClose: () => void }) {
           )}
         </View>
       </GestureDetector>
-      {panes.length > 1 && (
+      {index >= 0 && panes.length > 1 && (
         <View style={[styles.footer, { borderTopColor: ui.border }]}>
           <Pressable testID="observe-prev" accessibilityRole="button" accessibilityLabel="上一个终端"
             disabled={index === 0} onPress={() => switchBy(-1)} style={styles.button}>

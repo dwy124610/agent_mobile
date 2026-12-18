@@ -379,7 +379,7 @@ function DraggableAgentItem({
   );
 }
 
-export function ConfigScreen({ onAddAnotherHost }: { onAddAnotherHost: () => void }) {
+export function ConfigScreen({ pageHeader, onAddAnotherHost }: { pageHeader?: React.ReactNode; onAddAnotherHost: () => void }) {
   const { ui, mode } = useAppTheme();
   const styles = useMemo(() => createStyles(ui), [ui]);
   const [diagnostics, setDiagnostics] = useState(false);
@@ -503,6 +503,7 @@ export function ConfigScreen({ onAddAnotherHost }: { onAddAnotherHost: () => voi
       keyboardShouldPersistTaps="handled"
       scrollEnabled={scrollEnabled}
     >
+      {pageHeader}
       <Pressable accessible={false} style={{ gap: 10 }} onPress={Keyboard.dismiss}>
       <Text style={styles.title}>设置</Text>
       <Text style={styles.heading}>外观</Text>
