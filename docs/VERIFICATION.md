@@ -10,7 +10,8 @@
 | 浏览器回归 | `bun run test:browser` 通过，覆盖管理页、二维码、Agent 开关、新版直连安装页及增量脏行 DOM 离线终端 |
 | 本机实测扫描 | 实测本机活跃会话精准识别 Claude 8 个、Codex 1 个、AGY 2 个，且非阻塞异步执行 |
 | 宿主构建与实装 | `agent-mobile-host-1.0.5.tgz`（5 文件）孤立目录实装冒烟通过（`am start`、状态、授权链接、配对码与管理页 HTML）；本机全局升级至 1.0.5 并重启，保留主机身份与已配对设备，自动迁移至 `http://121.41.12.23:8790` |
-| 中继部署（`121.41.12.23:8790`） | 已在 `121.41.12.23`（Ubuntu x86_64）部署 Bun 1.4.5 运行时、`relay.js`、静态安装页与 1.0.5 压缩包（SHA-256 校验通过），`agent-mobile-relay.service` 启用并监听 `0.0.0.0:8790`，本机 `http://127.0.0.1:8790/health` 返回 `ok=true`；不影响 80/443 ERP。外网探测 `121.41.12.23:8790` 当前超时，待在阿里云 ECS 安全组放行入方向 TCP `8790` 后公网即可直通 |
+| 中继部署（`121.41.12.23:8790`） | 已在 `121.41.12.23`（Ubuntu x86_64）部署 Bun 1.4.5 运行时、`relay.js`、静态安装页与 1.0.5 压缩包（SHA-256 校验通过），`agent-mobile-relay.service` 启用并监听 `0.0.0.0:8790`，不影响 80/443 ERP；公网 `/health` 返回 `ok=true`（200），`/api/status` 返回 404 |
+| 公网链路与安装冒烟 | 本机 1.0.5 宿主已自动上线（`relayConnected: true`）；公网 URL 安装冒烟 `http://121.41.12.23:8790/releases/agent-mobile-host-1.0.5.tgz` 通过；`bun run test:public` 34 个断言全过，**从读取 PNG 到收到加密 `host.ready` 仅 `383 ms`**（较原 Cloudflare 域名 `2234~3414 ms` 提速 6~9 倍） |
 | 移动构建与 TestFlight | iOS Release 1.0.4（build 5）归档成功（`** ARCHIVE SUCCEEDED **`），`xcodebuild -exportArchive` 上传 App Store Connect 成功（`** EXPORT SUCCEEDED **`），包体已进入 TestFlight 处理流程 |
 
 本轮宿主压缩包 `agent-mobile-host-1.0.5.tgz` 的 SHA-256 为 `372a11e4bbec57df7a3a177ce9ee326415a640aa9dd8c4e3668888add8b0ef32`。
