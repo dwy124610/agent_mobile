@@ -21,6 +21,7 @@ import { SafeAreaProvider, initialWindowMetrics } from 'react-native-safe-area-c
 import type { TerminalSessionSummary } from '@agent-mobile/protocol';
 import { AgentSessionsScreen } from './src/components/AgentSessionsScreen';
 import { AppIcon } from './src/components/AppIcons';
+import { ChoiceSheet } from './src/components/ChoiceSheet';
 import { DesktopObservationScreen } from './src/components/DesktopObservationScreen';
 import { ConfigScreen } from './src/components/ConfigScreen';
 import { ErrorBoundary } from './src/components/ErrorBoundary';
@@ -33,7 +34,7 @@ import { PairingScreen } from './src/components/PairingScreen';
 import { QuotaAccountsScreen } from './src/components/QuotaAccountsScreen';
 import { ShellSessionsScreen } from './src/components/ShellSessionsScreen';
 import { TerminalWorkspaceScreen } from './src/components/TerminalWorkspaceScreen';
-import { PressableScale, PulseDot, Sheet } from './src/components/motion';
+import { PressableScale, PulseDot } from './src/components/motion';
 import { useStableSafeAreaInsets } from './src/layoutHooks';
 import { enterFade, enterUp, haptic } from './src/motion';
 import { useAgentMobileStore } from './src/store';
@@ -229,13 +230,15 @@ function MainShell() {
         ? '等待主机'
         : '重连中';
 
+  const openMenu = () => { Keyboard.dismiss(); setShowNavigation(true); };
+
   const scrollingHeader = (
           <View testID="scrolling-top-header" style={styles.topHeader}>
             <PressableScale
               accessibilityLabel="切换主机"
               style={styles.hostSelector}
               activeOpacity={0.78}
-              onPress={() => setShowHostSwitcher(true)}
+              onPress={() => { Keyboard.dismiss(); setShowHostSwitcher(true); }}
             >
               <PulseDot color={statusColor} active={relayConnected && hostOnline} />
               <Text style={styles.hostNameText} numberOfLines={1}>
@@ -248,7 +251,7 @@ function MainShell() {
               <PressableScale
                 testID="navigation-menu" accessibilityRole="button" accessibilityLabel="打开菜单"
                 style={styles.iconActionBtn}
-                onPress={() => { Keyboard.dismiss(); setShowNavigation(true); }}
+                onPress={openMenu}
               >
                 <AppIcon name="more" size={20} color={ui.textSecondary} />
               </PressableScale>
@@ -371,8 +374,6 @@ function MainShell() {
         </Animated.View>
       ) : (
         <Animated.View style={{ flex: 1 }} entering={FadeIn.duration(220)}>
-
-
           <Animated.View
             key={currentHost.hostId + activeTab.kind}
             entering={enterFade}
@@ -380,93 +381,55 @@ function MainShell() {
           >
             <ErrorBoundary key={currentHost.hostId + activeTab.kind} ui={ui}>{renderMainBody()}</ErrorBoundary>
           </Animated.View>
-
-
+          <View style={styles.menuFooter}>
+            <PressableScale testID="bottom-navigation-menu" accessibilityRole="button" accessibilityLabel="底部菜单"
+              style={styles.menuFooterButton} scaleTo={0.96} onPress={openMenu}>
+              <AppIcon name="more" size={19} color={ui.textSecondary} />
+              <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.text }]}>菜单</Text>
+            </PressableScale>
+          </View>
         </Animated.View>
       )}
 
-      <Sheet variant="center" visible={showNavigation} onClose={() => setShowNavigation(false)}
-        contentStyle={styles.switcherCard}>
-        <Text style={styles.switcherTitle}>菜单</Text>
-        {tabs.map(page => (
-          <PressableScale key={page.kind} accessibilityRole="button"
-            accessibilityState={{ selected: activeTab.kind === page.kind }}
-            testID={'menu-' + page.kind} style={styles.hostOption}
-            onPress={() => {
-              setShowNavigation(false);
-              if (page.kind !== 'agent') setActiveTab({ kind: page.kind });
-              else setActiveTab({ kind: 'agent', agentId: (enabledAgents.find(a => a.id === lastAgent) ?? enabledAgents[0])?.id ?? '' });
-            }}>
-            <View style={styles.hostOptionRow}>
-              <AppIcon name={page.icon} size={18} color={ui.textSecondary} />
-              <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.text, marginLeft: 10 }]}>{page.label}</Text>
-            </View>
-          </PressableScale>
-        ))}
-      </Sheet>
+      <ChoiceSheet title="菜单" testID="navigation-choice-sheet" visible={showNavigation}
+        onClose={() => setShowNavigation(false)}
+        choices={tabs.map(page => ({
+          id: 'menu-' + page.kind,
+          label: page.label,
+          icon: page.icon,
+          selected: activeTab.kind === page.kind,
+          onPress: () => {
+            setShowNavigation(false);
+            if (page.kind !== 'agent') setActiveTab({ kind: page.kind });
+            else setActiveTab({ kind: 'agent', agentId: (enabledAgents.find(a => a.id === lastAgent) ?? enabledAgents[0])?.id ?? '' });
+          },
+        }))}
+      />
 
       <HandoffModal sourceSession={handoffTarget} onClose={() => setHandoffTarget(null)} />
       <SkillExtractModal session={skillTarget} onClose={() => setSkillTarget(null)} />
       <GitDiffReviewModal session={diffTarget} onClose={() => setDiffTarget(null)} />
 
-      <Sheet
-        variant="center"
-        visible={showHostSwitcher}
+      <ChoiceSheet title="切换主机" testID="host-choice-sheet" visible={showHostSwitcher}
         onClose={() => setShowHostSwitcher(false)}
-        contentStyle={styles.switcherCard}
-      >
-        <View style={styles.switcherHeader}>
-          <Text style={styles.switcherTitle}>切换主机</Text>
-          <PressableScale
-            accessibilityLabel="关闭"
-            style={styles.closeIconBtn}
-            onPress={() => setShowHostSwitcher(false)}
-          >
-            <AppIcon name="close" size={18} color={ui.textMuted} />
-          </PressableScale>
-        </View>
-        <ScrollView
-          style={{ maxHeight: 350 }}
-          contentContainerStyle={{ gap: 10 }}
-          contentInsetAdjustmentBehavior="never"
-          automaticallyAdjustContentInsets={false}
-        >
-          {pairedHosts.map((h) => {
-            const selected = h.hostId === currentHost.hostId;
-            return (
-              <PressableScale
-                key={h.hostId}
-                scaleTo={0.98}
-                style={[styles.hostOption, selected && { borderColor: ui.primary, backgroundColor: ui.primarySoft }]}
-                activeOpacity={0.8}
-                onPress={() => {
-                  switchActiveHost(h.hostId);
-                  setShowHostSwitcher(false);
-                }}
-              >
-                <View style={styles.hostOptionRow}>
-                  <Text numberOfLines={1} style={[TYPOGRAPHY.bodyMedium, { color: ui.text, flex: 1 }]}>{h.hostName}</Text>
-                  {selected && <AppIcon name="check" size={16} color={ui.primary} />}
-                </View>
-                <Text style={[TYPOGRAPHY.caption, { color: ui.textMuted, marginTop: 2 }]}>
-                  {selected ? '当前主机' : '已配对'}
-                </Text>
-              </PressableScale>
-            );
-          })}
-        </ScrollView>
-        <PressableScale
-          style={styles.addHostBtn}
-          activeOpacity={0.85}
-          onPress={() => {
-            setShowHostSwitcher(false);
-            setAddingHost(true);
-          }}
-        >
-          <AppIcon name="plus" size={16} color={ui.onPrimary} />
-          <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.onPrimary }]}>绑定新主机</Text>
-        </PressableScale>
-      </Sheet>
+        choices={[
+          ...pairedHosts.map(host => ({
+            id: 'host-option-' + host.hostId,
+            label: host.hostName,
+            note: host.hostId === currentHost.hostId ? '当前主机' : '已配对',
+            icon: 'terminal' as const,
+            selected: host.hostId === currentHost.hostId,
+            onPress: () => {
+              switchActiveHost(host.hostId);
+              setShowHostSwitcher(false);
+            },
+          })),
+          {
+            id: 'add-host', label: '绑定新主机', icon: 'plus' as const,
+            onPress: () => { setShowHostSwitcher(false); setAddingHost(true); },
+          },
+        ]}
+      />
     </View>
   );
 }
@@ -603,93 +566,22 @@ const createStyles = (ui: UiColors) =>
       justifyContent: 'center',
     },
     textAction: { minHeight: 48, justifyContent: 'center', paddingHorizontal: 16 },
-    bottomBar: {
-      backgroundColor: ui.tabBarBg,
-      borderTopWidth: StyleSheet.hairlineWidth,
-      borderTopColor: ui.borderStrong,
-      flexDirection: 'row',
-      paddingTop: 5,
-    },
-    tabItem: { flex: 1, minHeight: 48, alignItems: 'center', justifyContent: 'center' },
-    tabContent: {
-      position: 'relative',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 1,
-      paddingHorizontal: 10,
-      paddingVertical: 3,
-      borderRadius: 16,
-    },
-    tabIconWrap: {
-      width: 26,
-      height: 26,
-      borderRadius: 13,
-      alignItems: 'center',
-      justifyContent: 'center',
-      position: 'relative',
-    },
-    tabActivePill: {
-      position: 'absolute',
-      top: 0,
-      right: 0,
-      bottom: 0,
-      left: 0,
-      borderRadius: 16,
-    },
-    tabText: { fontSize: 12 },
-    waitingBadge: {
-      position: 'absolute',
-      top: -2,
-      right: -5,
-      backgroundColor: ui.warning,
-      borderRadius: 8,
-      minWidth: 16,
-      height: 16,
-      paddingHorizontal: 4,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    waitingBadgeText: { color: ui.onWarning, fontSize: 10, fontWeight: '800' },
-    switcherCard: {
-      backgroundColor: ui.surface,
-      borderRadius: RADIUS.xl,
-      padding: SPACING.xl,
-      gap: SPACING.md,
-      ...cardElevation(ui),
-    },
-    switcherHeader: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-    },
-    switcherTitle: { ...TYPOGRAPHY.cardTitle, color: ui.text },
-    closeIconBtn: {
-      width: 44,
-      height: 44,
-      borderRadius: 16,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    hostOption: {
+    menuFooter: {
+      alignItems: 'flex-end',
       backgroundColor: ui.bg,
-      borderColor: ui.border,
-      borderWidth: 1,
-      borderRadius: RADIUS.md,
-      padding: SPACING.md,
+      paddingHorizontal: SPACING.lg,
+      paddingTop: SPACING.xs,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: ui.border,
     },
-    hostOptionRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-    },
-    addHostBtn: {
-      backgroundColor: ui.primary,
-      borderRadius: RADIUS.md,
-      height: 46,
+    menuFooterButton: {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'center',
-      gap: 6,
-      marginTop: SPACING.xs,
+      gap: SPACING.sm,
+      paddingHorizontal: SPACING.md,
+      minHeight: 44,
+      borderRadius: RADIUS.pill,
+      backgroundColor: ui.surfaceElevated,
     },
   });

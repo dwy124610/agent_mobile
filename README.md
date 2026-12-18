@@ -9,7 +9,7 @@
 需要 Node.js 20+ 和 npm。支持 macOS / Linux 的 x64、arm64。请通过项目维护者提供的安装页下载安装包、核对 SHA-256，并在下载目录运行：
 
 ```sh
-npm install -g ./agent-mobile-host-1.0.9.tgz && am start
+npm install -g ./agent-mobile-host-1.0.10.tgz && am start
 ```
 
 安装包由项目安装页分发，npm 会按平台安装固定版本的 Bun，无需预装 Bun。尚未发布到 npm 公共注册表。

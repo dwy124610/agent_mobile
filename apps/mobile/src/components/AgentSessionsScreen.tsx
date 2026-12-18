@@ -47,6 +47,7 @@ import {
   formatReadableSessionTitle,
 } from '../sessionFormat';
 import { AppIcon } from './AppIcons';
+import { ChoiceSheet } from './ChoiceSheet';
 import { DirectoryTreePicker } from './DirectoryTreePicker';
 import { PipelineSheet } from './PipelineSheet';
 import { PressableScale, PulseDot, Sheet } from './motion';
@@ -329,7 +330,7 @@ export function AgentSessionsScreen({
 
           <PressableScale accessibilityRole="button" testID="agent-picker"
             accessibilityLabel="选择 Agent" style={styles.outlineBtn}
-            onPress={() => setShowAgentPicker(true)}>
+            onPress={() => { Keyboard.dismiss(); setShowAgentPicker(true); }}>
             <Text style={styles.outlineBtnText}>{agent.displayName}</Text>
             <AppIcon name="chevronDown" size={16} color={ui.textSecondary} />
           </PressableScale>
@@ -668,24 +669,19 @@ export function AgentSessionsScreen({
         )}
       </Animated.ScrollView>
 
-      <Sheet variant="center" visible={showAgentPicker} onClose={() => setShowAgentPicker(false)}
-        contentStyle={styles.modalSheet}>
-        <Text style={styles.modalTitle}>选择 Agent</Text>
-        <ScrollView style={{ maxHeight: 420 }}>
-          {enabled.map(item => {
-            const active = (snapshot?.sessions ?? []).filter(x => x.agentId === item.id && x.status !== 'exited');
-            const waiting = active.filter(x => x.status === 'waiting_input').length;
-            return <PressableScale key={item.id} accessibilityRole="button"
-              accessibilityState={{ selected: item.id === agent.id }}
-              style={[styles.outlineBtn, { marginTop: 8, minHeight: 44 }]}
-              onPress={() => { setShowAgentPicker(false); setActiveTab({ kind: 'agent', agentId: item.id }); }}>
-              <Text style={styles.outlineBtnText}>{item.displayName}</Text>
-              {waiting > 0 && <Text style={styles.pending}>{waiting}</Text>}
-              {item.id === agent.id && <AppIcon name="check" size={16} color={ui.accentText} />}
-            </PressableScale>;
-          })}
-        </ScrollView>
-      </Sheet>
+      <ChoiceSheet title="选择 Agent" testID="agent-choice-sheet" visible={showAgentPicker}
+        onClose={() => setShowAgentPicker(false)}
+        choices={enabled.map(item => ({
+          id: 'choose-agent-' + item.id,
+          label: item.displayName,
+          badge: (snapshot?.sessions ?? []).filter(x => x.agentId === item.id && x.status === 'waiting_input').length,
+          selected: item.id === agent.id,
+          onPress: () => {
+            setShowAgentPicker(false);
+            setActiveTab({ kind: 'agent', agentId: item.id });
+          },
+        }))}
+      />
 
       {/* 新建会话抽屉 */}
       <Sheet

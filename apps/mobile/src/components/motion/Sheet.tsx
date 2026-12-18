@@ -33,6 +33,8 @@ export function Sheet({
   onClose,
   onDismiss,
   variant = 'bottom',
+  backdrop: backdropKind = 'blur',
+  hideGrabber = false,
   contentStyle,
   children,
 }: {
@@ -40,6 +42,8 @@ export function Sheet({
   onClose: () => void;
   onDismiss?: () => void;
   variant?: 'bottom' | 'center';
+  backdrop?: 'blur' | 'quiet';
+  hideGrabber?: boolean;
   contentStyle?: StyleProp<ViewStyle>;
   children: React.ReactNode;
 }) {
@@ -185,12 +189,12 @@ export function Sheet({
     >
       <GestureHandlerRootView style={styles.root}>
         <Animated.View style={[StyleSheet.absoluteFill, backdropStyle]}>
-          <BlurView
+          {backdropKind === 'blur' && <BlurView
             tint={isDark ? 'dark' : 'light'}
             intensity={25}
             style={StyleSheet.absoluteFill}
-          />
-          <View style={[StyleSheet.absoluteFill, { backgroundColor: ui.scrim }]} />
+          />}
+          <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: ui.scrim, opacity: backdropKind === 'quiet' ? 0.68 : 1 }]} />
           <Pressable
             style={StyleSheet.absoluteFill}
             accessibilityLabel="关闭弹窗"
@@ -210,7 +214,7 @@ export function Sheet({
           pointerEvents="box-none"
         >
           <Animated.View style={[contentStyle, styles.curve, cardAnimStyle]}>
-            {isBottom && (
+            {isBottom && !hideGrabber && (
               <GestureDetector gesture={pan}>
                 <Pressable accessible={false} style={styles.grabberArea} onPress={Keyboard.dismiss}>
                   <View style={[styles.grabber, { backgroundColor: ui.borderStrong }]} />
