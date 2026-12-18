@@ -15,6 +15,7 @@ import * as SystemUI from 'expo-system-ui';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import Animated, {
   FadeIn,
+  ReduceMotion,
   SlideInRight,
   ZoomIn,
   interpolate,
@@ -38,6 +39,8 @@ import {
   HandoffModal,
   SkillExtractModal,
 } from './src/components/HandoffAndSkillModals';
+import { PipelineScreen } from './src/components/PipelineScreen';
+import { SnippetManagerScreen } from './src/components/SnippetManagerScreen';
 import { PairingScreen } from './src/components/PairingScreen';
 import { QuotaAccountsScreen } from './src/components/QuotaAccountsScreen';
 import { ShellSessionsScreen } from './src/components/ShellSessionsScreen';
@@ -203,6 +206,19 @@ function MainShell() {
   } | null>(null);
   const closeObservation = useCallback(() => setObservationTarget(null), []);
   const observing = observationTarget !== null && observationTarget.hostId === activeHostId;
+  const [editRoute, setEditRoute] = useState<{
+    hostId: string; kind: 'snippets';
+  } | {
+    hostId: string; kind: 'pipeline'; cwd: string;
+  } | null>(null);
+  const editing = editRoute?.hostId === activeHostId ? editRoute : null;
+  const closeEdit = useCallback(() => setEditRoute(null), []);
+  const openPipeline = useCallback((cwd: string) => {
+    if (activeHostId) setEditRoute({ hostId: activeHostId, kind: 'pipeline', cwd });
+  }, [activeHostId]);
+  const manageSnippets = useCallback(() => {
+    if (activeHostId) setEditRoute({ hostId: activeHostId, kind: 'snippets' });
+  }, [activeHostId]);
   const [handoffTarget, setHandoffTarget] = useState<TerminalSessionSummary | null>(null);
   const [skillTarget, setSkillTarget] = useState<TerminalSessionSummary | null>(null);
   const [diffTarget, setDiffTarget] = useState<TerminalSessionSummary | null>(null);
@@ -236,9 +252,10 @@ function MainShell() {
   useEffect(() => {
     setHandoffTarget(null);
     closeObservation();
+    closeEdit();
     setSkillTarget(null);
     setDiffTarget(null);
-  }, [activeHostId, closeObservation]);
+  }, [activeHostId, closeObservation, closeEdit]);
 
   const toggleQuickTheme = () => {
     updateUiPrefs({ themeMode: isDark ? 'light' : 'dark' }).catch(() => {});
@@ -360,7 +377,7 @@ function MainShell() {
 
   const renderMainBody = () => {
     if (activeTab.kind === 'config') {
-      return <ConfigScreen pageHeader={scrollingHeader} onAddAnotherHost={() => setAddingHost(true)} />;
+      return <ConfigScreen pageHeader={scrollingHeader} onAddAnotherHost={() => setAddingHost(true)} onOpenPipeline={openPipeline} />;
     }
     if (!snapshot) {
       return (
@@ -411,11 +428,12 @@ function MainShell() {
             if (activeHostId) setObservationTarget({ hostId: activeHostId, initialPane, paneIds });
           }}
           onRequestHandoff={(s) => setHandoffTarget(s)}
+          onOpenPipeline={openPipeline}
         />
       );
     }
     if (activeTab.kind === 'shell') {
-      return <ShellSessionsScreen pageHeader={scrollingHeader} />;
+      return <ShellSessionsScreen pageHeader={scrollingHeader} onManageSnippets={manageSnippets} />;
     }
     if (activeTab.kind === 'quota') {
       return <QuotaAccountsScreen pageHeader={scrollingHeader} />;
@@ -462,7 +480,9 @@ function MainShell() {
           </ErrorBoundary>
         </Animated.View>
       ) : (
-        <Animated.View style={{ flex: 1 }} entering={FadeIn.duration(220)}>
+        <Animated.View style={{ flex: 1 }} entering={FadeIn.duration(220)}
+          pointerEvents={editing ? 'none' : 'auto'} accessibilityElementsHidden={Boolean(editing)}
+          importantForAccessibility={editing ? 'no-hide-descendants' : 'auto'}>
           <Animated.View
             key={currentHost.hostId + activeTab.kind}
             entering={enterFade}
@@ -494,6 +514,23 @@ function MainShell() {
               );
             })}
           </View>
+        </Animated.View>
+      )}
+
+      {editing && !openedSession && !observing && (
+        <Animated.View
+          key={editing.kind}
+          entering={FadeIn.duration(145).reduceMotion(ReduceMotion.System)}
+          style={[StyleSheet.absoluteFill, {
+            backgroundColor: ui.bg,
+            paddingTop: insets.top, paddingBottom: insets.bottom,
+            paddingLeft: insets.left, paddingRight: insets.right,
+          }]}
+          accessibilityViewIsModal
+        >
+          {editing.kind === 'pipeline' ?
+            <PipelineScreen initialCwd={editing.cwd} onClose={closeEdit} /> :
+            <SnippetManagerScreen onClose={closeEdit} />}
         </Animated.View>
       )}
 

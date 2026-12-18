@@ -115,7 +115,12 @@ export const rpcParamsSchemas = {
   'host.ping': z.object({ clientSentAt: z.number() }),
   'config.saveAgents': z.object({ agents: z.array(agentProfileConfigSchema) }),
   'config.saveSnippets': z.object({ snippets: z.array(shellSnippetSchema) }),
-  'config.savePipelines': z.object({ pipelines: z.array(pipelineTemplateSchema) }),
+  'config.manageSnippets': z.object({
+    previous: z.array(shellSnippetSchema), snippets: z.array(shellSnippetSchema),
+  }),
+  'config.savePipelines': z.object({
+    pipelines: z.array(pipelineTemplateSchema), previous: z.array(pipelineTemplateSchema).optional(),
+  }),
   'session.listByAgent': z.object({
     agentId: z.string(),
     includeHistory: z.boolean().default(true),

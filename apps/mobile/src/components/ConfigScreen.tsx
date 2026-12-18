@@ -41,7 +41,6 @@ import {
 } from '../theme';
 import { AppIcon } from './AppIcons';
 import { SessionAlertSettings } from './SessionAlerts';
-import { PipelineSheet } from './PipelineSheet';
 import { PressableScale } from './motion';
 import { ClippedDisclosure } from './motion/ClippedDisclosure';
 
@@ -375,14 +374,15 @@ function DraggableAgentItem({
   );
 }
 
-export function ConfigScreen({ pageHeader, onAddAnotherHost }: { pageHeader?: React.ReactNode; onAddAnotherHost: () => void }) {
+export function ConfigScreen({ pageHeader, onAddAnotherHost, onOpenPipeline }: {
+  pageHeader?: React.ReactNode; onAddAnotherHost: () => void; onOpenPipeline: (cwd: string) => void;
+}) {
   const { ui, mode } = useAppTheme();
   const styles = useMemo(() => createStyles(ui), [ui]);
   const [diagnostics, setDiagnostics] = useState(false);
   const [showPalettes, setShowPalettes] = useState(false);
   const [scrollEnabled, setScrollEnabled] = useState(true);
   const [expandedAgentId, setExpandedAgentId] = useState<string | null>(null);
-  const [showPipelineSheet, setShowPipelineSheet] = useState(false);
 
   const snapshot = useAgentMobileStore((s) => s.snapshot);
   const callRpc = useAgentMobileStore((s) => s.callRpc);
@@ -636,12 +636,13 @@ export function ConfigScreen({ pageHeader, onAddAnotherHost }: { pageHeader?: Re
         <PressableScale
           style={styles.row}
           scaleTo={0.98}
-          onPress={() => setShowPipelineSheet(true)}
+          onPress={() => onOpenPipeline(snapshot?.recentDirs[0] ?? '~')}
+          testID="settings-open-pipeline"
         >
           <View style={{ flex: 1 }}>
-            <Text style={styles.name}>管理固定编排模板与步骤模型</Text>
+            <Text style={styles.name}>管理编排模板</Text>
             <Text style={styles.detail}>
-              已沉淀 {snapshot?.pipelines.length ?? 0} 个模板
+              {snapshot?.pipelines.length ?? 0} 个模板
             </Text>
           </View>
           <AppIcon name="chevronRight" size={17} color={ui.textMuted} />
@@ -696,11 +697,6 @@ export function ConfigScreen({ pageHeader, onAddAnotherHost }: { pageHeader?: Re
       </View>
       </Pressable>
 
-      <PipelineSheet
-        visible={showPipelineSheet}
-        initialCwd={snapshot?.recentDirs[0] ?? '~'}
-        onClose={() => setShowPipelineSheet(false)}
-      />
     </ScrollView>
   );
 }

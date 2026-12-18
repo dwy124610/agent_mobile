@@ -15,7 +15,7 @@ import Animated, {
   LinearTransition,
 } from 'react-native-reanimated';
 import { cleanTerminalPreview } from '@agent-mobile/protocol';
-import type { ShellSnippetItem, TerminalSessionSummary } from '@agent-mobile/protocol';
+import type { TerminalSessionSummary } from '@agent-mobile/protocol';
 import { enterUp, haptic } from '../motion';
 import { useAgentMobileStore } from '../store';
 import {
@@ -31,7 +31,9 @@ import { AppIcon } from './AppIcons';
 import { DirectoryTreeSheet } from './DirectoryTreePicker';
 import { PressableScale } from './motion';
 
-export function ShellSessionsScreen({ pageHeader }: { pageHeader?: React.ReactNode }) {
+export function ShellSessionsScreen({ pageHeader, onManageSnippets }: {
+  pageHeader?: React.ReactNode; onManageSnippets: () => void;
+}) {
   const { ui } = useAppTheme();
   const styles = useMemo(() => createStyles(ui), [ui]);
 
@@ -45,9 +47,6 @@ export function ShellSessionsScreen({ pageHeader }: { pageHeader?: React.ReactNo
   const [refreshing, setRefreshing] = useState(false);
   const [creatingShell, setCreatingShell] = useState(false);
   const [tmuxAttachName, setTmuxAttachName] = useState('');
-  const [newSnippetLabel, setNewSnippetLabel] = useState('');
-  const [newSnippetCmd, setNewSnippetCmd] = useState('');
-  const [addingSnippet, setAddingSnippet] = useState(false);
   const launching = React.useRef(false);
 
 
@@ -96,27 +95,6 @@ export function ShellSessionsScreen({ pageHeader }: { pageHeader?: React.ReactNo
       Alert.alert('接管 tmux 失败', err instanceof Error ? err.message : '');
     } finally {
       launching.current = false;
-    }
-  };
-
-  const saveNewSnippet = async () => {
-    if (!newSnippetLabel.trim() || !newSnippetCmd.trim()) return;
-    const next: ShellSnippetItem[] = [
-      ...snippets,
-      {
-        id: `snip_${Date.now()}`,
-        label: newSnippetLabel.trim(),
-        command: newSnippetCmd.trim(),
-        autoExecute: true,
-      },
-    ];
-    try {
-      await callRpc('config.saveSnippets', { snippets: next });
-      setNewSnippetLabel('');
-      setNewSnippetCmd('');
-      setAddingSnippet(false);
-    } catch (err) {
-      Alert.alert('保存失败', err instanceof Error ? err.message : '');
     }
   };
 
@@ -218,43 +196,16 @@ export function ShellSessionsScreen({ pageHeader }: { pageHeader?: React.ReactNo
 
         <View style={styles.sectionHeaderRow}>
           <Text style={styles.sectionHeader}>快捷命令</Text>
-          <PressableScale onPress={() => setAddingSnippet(!addingSnippet)}>
-            <Text style={styles.linkText}>{addingSnippet ? '收起' : '+ 新增'}</Text>
+          <PressableScale onPress={onManageSnippets} testID="manage-shell-snippets"
+            accessibilityRole="button" accessibilityLabel="管理快捷命令">
+            <Text style={styles.linkText}>管理</Text>
           </PressableScale>
         </View>
 
-        {addingSnippet && (
-          <Animated.View entering={enterUp(0)} style={[styles.card, { marginBottom: SPACING.md }]}>
-            <TextInput
-              style={[styles.input, { marginBottom: SPACING.sm }]}
-              value={newSnippetLabel}
-              onChangeText={setNewSnippetLabel}
-              placeholder="名称，如 重启服务"
-              placeholderTextColor={ui.textMuted}
-            />
-            <View style={styles.inputRow}>
-              <TextInput
-                style={styles.input}
-                value={newSnippetCmd}
-                onChangeText={setNewSnippetCmd}
-                placeholder="Shell 命令"
-                placeholderTextColor={ui.textMuted}
-                autoCapitalize="none"
-              />
-              <PressableScale style={styles.primaryBtn} onPress={saveNewSnippet}>
-                <Text style={styles.primaryText}>保存</Text>
-              </PressableScale>
-            </View>
-          </Animated.View>
-        )}
-
         <View style={styles.chipsGrid}>
-          {snippets.map((sn, idx) => (
-            <Animated.View
+          {snippets.map((sn) => (
+            <View
               key={sn.id}
-              entering={enterUp(idx)}
-              exiting={FadeOut.duration(180)}
-              layout={LinearTransition.springify().damping(24).stiffness(220)}
               style={styles.snippetWrap}
             >
               <PressableScale
@@ -278,14 +229,14 @@ export function ShellSessionsScreen({ pageHeader }: { pageHeader?: React.ReactNo
                   }
                 }}
               >
-                <Text style={styles.snippetLabel} numberOfLines={1}>
+                <Text style={styles.snippetLabel} numberOfLines={1} testID={`shell-snippet-${sn.id}`}>
                   {sn.label}
                 </Text>
                 <Text style={styles.snippetCmd} numberOfLines={1}>
                   {sn.command}
                 </Text>
               </PressableScale>
-            </Animated.View>
+            </View>
           ))}
         </View>
 

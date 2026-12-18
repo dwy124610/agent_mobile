@@ -52,7 +52,6 @@ import { AppIcon } from './AppIcons';
 import { ChoiceSheet } from './ChoiceSheet';
 import { CollapsibleSessionSection, type SessionSectionKey } from './CollapsibleSessionSection';
 import { DirectoryTreePicker } from './DirectoryTreePicker';
-import { PipelineSheet } from './PipelineSheet';
 import { PressableScale, PulseDot, Sheet } from './motion';
 
 const desktopTurnLabel = {
@@ -75,6 +74,7 @@ export function AgentSessionsScreen({
   onToggleSection,
   onObserveExternal,
   onRequestHandoff,
+  onOpenPipeline,
 }: {
   agent: AgentProfileConfig;
   pageHeader?: React.ReactNode;
@@ -82,6 +82,7 @@ export function AgentSessionsScreen({
   onToggleSection: (key: SessionSectionKey) => void;
   onObserveExternal: (initialPane: string, paneIds: string[]) => void;
   onRequestHandoff: (session: TerminalSessionSummary) => void;
+  onOpenPipeline: (cwd: string) => void;
 }) {
   const { ui } = useAppTheme();
   const { fontScale, width } = useWindowDimensions();
@@ -106,7 +107,6 @@ export function AgentSessionsScreen({
   const [launchingKey, setLaunchingKey] = useState<string | null>(null);
   const launching = useRef(false);
   const prewarmedRef = useRef(false);
-  const [showPipelineModal, setShowPipelineModal] = useState(false);
   const [cwdInput, setCwdInput] = useState(snapshot?.recentDirs[0] ?? '~');
   const [useWorktree, setUseWorktree] = useState(false);
   const [worktreeBranch, setWorktreeBranch] = useState('');
@@ -202,12 +202,9 @@ export function AgentSessionsScreen({
     setShowCreateModal(true);
   };
 
-  const openPipelineSheet = () => {
+  const openPipeline = () => {
     Keyboard.dismiss();
-    if (!cwdInput || cwdInput === '~') {
-      setCwdInput(snapshot?.recentDirs[0] ?? '~');
-    }
-    setShowPipelineModal(true);
+    onOpenPipeline(cwdInput && cwdInput !== '~' ? cwdInput : snapshot?.recentDirs[0] ?? '~');
   };
 
   const handleCreateSession = async () => {
@@ -333,7 +330,8 @@ export function AgentSessionsScreen({
               <PressableScale
                 style={styles.outlineBtn}
                 activeOpacity={0.78}
-                onPress={openPipelineSheet}
+                onPress={openPipeline}
+                testID="agent-open-pipeline"
               >
                 <AppIcon name="workflow" size={15} color={ui.textSecondary} />
                 <Text style={styles.outlineBtnText}>编排</Text>
@@ -943,12 +941,6 @@ export function AgentSessionsScreen({
         </View>
       </Sheet>
 
-      {/* 多 Agent 编排抽屉（清晰步骤分工 + 沉淀固定模板） */}
-      <PipelineSheet
-        visible={showPipelineModal}
-        initialCwd={cwdInput}
-        onClose={() => setShowPipelineModal(false)}
-      />
     </View>
   );
 }

@@ -9,7 +9,7 @@
 需要 Node.js 20+ 和 npm。支持 macOS / Linux 的 x64、arm64。请通过项目维护者提供的安装页下载安装包、核对 SHA-256，并在下载目录运行：
 
 ```sh
-npm install -g ./agent-mobile-host-1.0.13.tgz && am start
+npm install -g ./agent-mobile-host-1.0.14.tgz && am start
 ```
 
 安装包由项目安装页分发，npm 会按平台安装固定版本的 Bun，无需预装 Bun。尚未发布到 npm 公共注册表。
@@ -34,6 +34,12 @@ npm install -g ./agent-mobile-host-1.0.13.tgz && am start
 宿主状态和本地脚本默认位于 `~/.config/agent-mobile/`。私钥与账号凭证通过文件权限保护，未使用系统钥匙串加密，请勿提交或共享这些文件。上传和截图位于 `~/.local/share/agent-mobile/`。可通过 `AM_STATE_DIR`、`AM_DASHBOARD_PORT`、`AM_RELAY_ENDPOINT` 覆盖默认配置，启动服务和执行后续命令应使用相同环境。
 
 ## 手机端
+
+### 手机快捷命令与编排
+
+在「终端 → 快捷命令 → 管理」长按左侧手柄拖动排序，也可以添加或删除自定义命令。保存后顺序保留；管理不会运行命令，内置命令只能排序。
+
+在会话页的「编排」或「设置 → 多 Agent 编排模板」进入全屏编排。任务目标是本次要完成的事；步骤里可选择插入任务目标。保存模板会返回原页面，不会启动任务。
 
 ### 只读观察电脑终端
 

@@ -1,9 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  BackHandler,
   Keyboard,
-  Pressable,
+  KeyboardAvoidingView,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -16,17 +18,17 @@ import type {
   PipelineTemplate,
 } from '@agent-mobile/protocol';
 import { formatModelLabel, getModelPresetsForAgent } from '../agentPresets';
-import { useStableSafeAreaInsets } from '../layoutHooks';
 import { haptic } from '../motion';
 import { useAgentMobileStore } from '../store';
 import { RADIUS, SPACING, TYPOGRAPHY, useAppTheme, type UiColors } from '../theme';
 import { AppIcon } from './AppIcons';
 import { DirectoryTreePicker } from './DirectoryTreePicker';
-import { PressableScale, Sheet } from './motion';
+import { PressableScale } from './motion';
 
 interface EditableStep {
   agentId: string;
   model: string;
+  launchArgs?: string[];
   roleTitle: string;
   promptTemplate: string;
 }
@@ -48,17 +50,14 @@ function createEmptyStep(defaultAgentId: string, idx: number): EditableStep {
   };
 }
 
-export function PipelineSheet({
-  visible,
+export function PipelineScreen({
   initialCwd,
   onClose,
 }: {
-  visible: boolean;
   initialCwd: string;
   onClose: () => void;
 }) {
   const { ui } = useAppTheme();
-  const insets = useStableSafeAreaInsets();
   const styles = useMemo(() => createStyles(ui), [ui]);
 
   const snapshot = useAgentMobileStore((s) => s.snapshot);
@@ -91,19 +90,31 @@ export function PipelineSheet({
   const [steps, setSteps] = useState<EditableStep[]>([]);
   const [openModelStepIdx, setOpenModelStepIdx] = useState<number | null>(null);
   const [savingTpl, setSavingTpl] = useState(false);
+  const baseTemplates = useRef<PipelineTemplate[]>([]);
+  const busy = useRef(false);
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const close = useCallback(() => {
+    if (busy.current) return;
+    Keyboard.dismiss();
+    onClose();
+  }, [onClose]);
 
   useEffect(() => {
-    if (visible) {
-      setCwdInput(initialCwd || snapshot?.recentDirs[0] || '~');
-      if (pipelines.length > 0 && !pipelines.some((p) => p.pipelineId === selectedPipelineId)) {
-        setSelectedPipelineId(pipelines[0]!.pipelineId);
-      }
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => { close(); return true; });
+    return () => sub.remove();
+  }, [close]);
+  useEffect(() => { scrollRef.current?.scrollTo({ y: 0, animated: false }); }, [mode]);
+
+  useEffect(() => {
+    if (pipelines.length && !pipelines.some(p => p.pipelineId === selectedPipelineId)) {
+      setSelectedPipelineId(pipelines[0]!.pipelineId);
     }
-  }, [visible, initialCwd, snapshot?.recentDirs, pipelines, selectedPipelineId]);
+  }, [pipelines, selectedPipelineId]);
 
   const openNewTemplateEditor = () => {
     const firstAgent = agents[0]?.id ?? 'claude';
     const secondAgent = agents[1]?.id ?? firstAgent;
+    baseTemplates.current = pipelines;
     setEditingId(null);
     setTplName('');
     setTplDesc('');
@@ -114,6 +125,7 @@ export function PipelineSheet({
   };
 
   const openEditTemplateEditor = (tpl: PipelineTemplate, asCopy = false) => {
+    baseTemplates.current = pipelines;
     setEditingId(asCopy || tpl.isBuiltin ? null : tpl.pipelineId);
     setTplName(asCopy || tpl.isBuiltin ? `${tpl.name} (自定义)` : tpl.name);
     setTplDesc(tpl.description);
@@ -121,6 +133,7 @@ export function PipelineSheet({
       tpl.steps.map((st) => ({
         agentId: st.agentId,
         model: st.model ?? '',
+        launchArgs: st.launchArgs,
         roleTitle: st.roleTitle,
         promptTemplate: st.promptTemplate,
       })),
@@ -131,6 +144,7 @@ export function PipelineSheet({
   };
 
   const handleDeleteTemplate = (tpl: PipelineTemplate) => {
+    if (tpl.isBuiltin) return;
     Alert.alert('删除编排模板？', `确定删除「${tpl.name}」吗？`, [
       { text: '取消', style: 'cancel' },
       {
@@ -139,7 +153,7 @@ export function PipelineSheet({
         onPress: async () => {
           const next = pipelines.filter((p) => p.pipelineId !== tpl.pipelineId);
           try {
-            await callRpc('config.savePipelines', { pipelines: next });
+            await callRpc('config.savePipelines', { pipelines: next, previous: pipelines });
             if (selectedPipelineId === tpl.pipelineId) {
               setSelectedPipelineId(next[0]?.pipelineId ?? '');
             }
@@ -186,6 +200,7 @@ export function PipelineSheet({
   };
 
   const handleSaveTemplate = async () => {
+    if (busy.current) return;
     if (!tplName.trim()) {
       Alert.alert('请填写模板名称');
       return;
@@ -201,43 +216,47 @@ export function PipelineSheet({
       }
     }
     Keyboard.dismiss();
+    busy.current = true;
     setSavingTpl(true);
     try {
       const pipelineId = editingId ?? `pipe_custom_${Date.now().toString(36)}`;
+      const previous = baseTemplates.current;
+      const edited = previous.find(p => p.pipelineId === editingId);
       const nextTpl: PipelineTemplate = {
         pipelineId,
         name: tplName.trim(),
         description:
           tplDesc.trim() ||
           steps.map((s, idx) => `${idx + 1}. ${s.roleTitle.trim()}`).join(' → '),
-        autoAdvance: false,
+        autoAdvance: edited?.autoAdvance ?? false,
         isBuiltin: false,
         steps: steps.map((s, idx) => ({
           stepIndex: idx,
           agentId: s.agentId,
           model: s.model.trim() || undefined,
+          launchArgs: s.launchArgs,
           roleTitle: s.roleTitle.trim(),
           promptTemplate: s.promptTemplate.trim(),
         })),
       };
-      const exists = pipelines.some((p) => p.pipelineId === pipelineId);
-      const nextList = exists
-        ? pipelines.map((p) => (p.pipelineId === pipelineId ? nextTpl : p))
-        : [...pipelines, nextTpl];
-      await callRpc('config.savePipelines', { pipelines: nextList });
-      setSelectedPipelineId(pipelineId);
-      setMode('run');
+      const nextList = edited
+        ? previous.map((p) => (p.pipelineId === pipelineId ? nextTpl : p))
+        : [...previous, nextTpl];
+      await callRpc('config.savePipelines', { pipelines: nextList, previous });
       haptic.success();
+      onClose();
     } catch (err) {
       Alert.alert('保存模板失败', err instanceof Error ? err.message : '');
     } finally {
+      busy.current = false;
       setSavingTpl(false);
     }
   };
 
   const handleStartPipeline = async () => {
-    if (launching || !pipelineGoal.trim() || !selectedPipelineId) return;
+    if (busy.current || !pipelineGoal.trim() || !selectedPipelineId) return;
     Keyboard.dismiss();
+    busy.current = true;
     setLaunching(true);
     haptic.light();
     try {
@@ -255,22 +274,24 @@ export function PipelineSheet({
     } catch (err) {
       Alert.alert('启动失败', err instanceof Error ? err.message : '');
     } finally {
+      busy.current = false;
       setLaunching(false);
     }
   };
 
   return (
-    <Sheet
-      variant="bottom"
-      visible={visible}
-      onClose={onClose}
-      contentStyle={[styles.modalSheet, { paddingBottom: Math.max(SPACING.xl, insets.bottom) }]}
+    <KeyboardAvoidingView
+      testID="pipeline-fullscreen"
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      style={styles.screen}
     >
       <View style={styles.rowBetween}>
-        <Text style={styles.modalTitle}>多 Agent 编排</Text>
-        <PressableScale style={styles.modalCloseBtn} onPress={onClose}>
-          <AppIcon name="close" size={18} color={ui.textMuted} />
+        <PressableScale style={styles.modalCloseBtn} onPress={close} disabled={savingTpl || launching}
+          accessibilityRole="button" accessibilityLabel="返回原页面" testID="pipeline-back">
+          <AppIcon name="chevronLeft" size={22} color={ui.accentText} />
         </PressableScale>
+        <Text accessibilityRole="header" style={styles.modalTitle}>多 Agent 编排</Text>
+        <View style={styles.modalCloseBtn} />
       </View>
 
       {/* 模式切换：选择模板运行 / 沉淀固定模板 */}
@@ -278,24 +299,27 @@ export function PipelineSheet({
         <PressableScale
           scaleTo={0.98}
           style={[styles.modeTab, mode === 'run' && styles.modeTabActive]}
+          disabled={savingTpl || launching}
           onPress={() => {
             if (mode !== 'run') haptic.selection();
             setMode('run');
           }}
         >
           <Text style={[styles.modeTabText, mode === 'run' && styles.modeTabTextActive]}>
-            选择模板启动
+            运行任务
           </Text>
         </PressableScale>
         <PressableScale
           scaleTo={0.98}
           style={[styles.modeTab, mode === 'editor' && styles.modeTabActive]}
+          disabled={savingTpl || launching}
+          testID="pipeline-new"
           onPress={() => {
             if (mode !== 'editor') openNewTemplateEditor();
           }}
         >
           <Text style={[styles.modeTabText, mode === 'editor' && styles.modeTabTextActive]}>
-            {editingId ? '编辑模板' : '+ 沉淀固定模板'}
+            {editingId ? '编辑模板' : '新建模板'}
           </Text>
         </PressableScale>
       </View>
@@ -303,14 +327,30 @@ export function PipelineSheet({
       {mode === 'run' ? (
         <>
           <ScrollView
-            style={{ maxHeight: 480 }}
+            ref={scrollRef}
+            style={styles.body}
+            contentContainerStyle={styles.scrollContent}
             showsVerticalScrollIndicator={false}
             keyboardDismissMode="on-drag"
             keyboardShouldPersistTaps="handled"
           >
-            <Pressable accessible={false} onPress={Keyboard.dismiss}>
+            <View>
+              <Text style={styles.fieldLabel}>任务目标</Text>
+              <TextInput
+                testID="pipeline-goal"
+                accessibilityLabel="任务目标"
+                style={[styles.modalInput, { minHeight: 70, textAlignVertical: 'top' }]}
+                value={pipelineGoal}
+                onChangeText={setPipelineGoal}
+                placeholder="例如：修复登录错误，并补一条回归测试"
+                placeholderTextColor={ui.textMuted}
+                multiline
+              />
+              <Text style={styles.fieldLabel}>工作目录</Text>
+              <DirectoryTreePicker value={cwdInput} onChange={setCwdInput} maxHeight={175} />
+
               <View style={styles.rowBetween}>
-                <Text style={[styles.fieldLabel, { marginTop: 4 }]}>编排模板（每步分工明细）</Text>
+                <Text style={[styles.fieldLabel, { marginTop: 4 }]}>选择模板</Text>
                 <PressableScale onPress={openNewTemplateEditor}>
                   <Text style={styles.linkText}>+ 新建模板</Text>
                 </PressableScale>
@@ -394,11 +434,11 @@ export function PipelineSheet({
                                 </View>
                               </View>
                               <Text style={styles.stepPromptPreview} numberOfLines={2}>
-                                {step.promptTemplate}
+                                {step.promptTemplate.replaceAll('{{goal}}', '〔任务目标〕')}
                               </Text>
                             </View>
                             {idx < tpl.steps.length - 1 && (
-                              <Text style={styles.stepArrow}>↓ 自动交接上下文与 Diff</Text>
+                              <Text style={styles.stepArrow}>↓ 交接上一步结果</Text>
                             )}
                           </View>
                         );
@@ -408,28 +448,14 @@ export function PipelineSheet({
                 );
               })}
 
-              <Text style={styles.fieldLabel}>工作目录</Text>
-              <DirectoryTreePicker value={cwdInput} onChange={setCwdInput} maxHeight={175} />
-
-              <Text style={styles.fieldLabel}>本次任务目标（将注入 {'{{goal}}'}）</Text>
-              <TextInput
-                style={[styles.modalInput, { minHeight: 74, textAlignVertical: 'top' }]}
-                value={pipelineGoal}
-                onChangeText={setPipelineGoal}
-                placeholder="输入本次需要按步骤接力完成的具体需求或问题"
-                placeholderTextColor={ui.textMuted}
-                multiline
-              />
-            </Pressable>
+            </View>
           </ScrollView>
 
           <View style={styles.modalActions}>
             <PressableScale
               style={styles.cancelBtn}
-              onPress={() => {
-                Keyboard.dismiss();
-                onClose();
-              }}
+              onPress={close}
+              disabled={launching}
             >
               <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.textSecondary }]}>取消</Text>
             </PressableScale>
@@ -452,33 +478,37 @@ export function PipelineSheet({
       ) : (
         <>
           <ScrollView
-            style={{ maxHeight: 480 }}
+            ref={scrollRef}
+            style={styles.body}
+            contentContainerStyle={styles.scrollContent}
             showsVerticalScrollIndicator={false}
             keyboardDismissMode="on-drag"
             keyboardShouldPersistTaps="handled"
           >
-            <Pressable accessible={false} onPress={Keyboard.dismiss}>
+            <View>
               <Text style={[styles.fieldLabel, { marginTop: 4 }]}>模板名称</Text>
               <TextInput
                 style={styles.modalInput}
+                testID="pipeline-template-name"
+                accessibilityLabel="模板名称"
                 value={tplName}
                 onChangeText={setTplName}
                 placeholder="例如：架构设计 → 编码实现 → 审查单测"
                 placeholderTextColor={ui.textMuted}
               />
 
-              <Text style={styles.fieldLabel}>适用场景说明（可选）</Text>
+              <Text style={styles.fieldLabel}>用途（可选）</Text>
               <TextInput
                 style={styles.modalInput}
                 value={tplDesc}
                 onChangeText={setTplDesc}
-                placeholder="简述该固定模板的适用场景"
+                placeholder="例如：修改后由另一位 Agent 验证"
                 placeholderTextColor={ui.textMuted}
               />
 
               <View style={[styles.rowBetween, { marginTop: SPACING.md }]}>
                 <Text style={[styles.fieldLabel, { marginTop: 0, marginBottom: 0 }]}>
-                  接力步骤 ({steps.length}/5)
+                  执行步骤（{steps.length}/5）
                 </Text>
                 <PressableScale onPress={addStep}>
                   <Text style={styles.linkText}>+ 添加步骤</Text>
@@ -495,7 +525,7 @@ export function PipelineSheet({
                         <View style={styles.stepNumBadge}>
                           <Text style={styles.stepNumText}>{idx + 1}</Text>
                         </View>
-                        <Text style={styles.stepEditorHeading}>第 {idx + 1} 棒</Text>
+                        <Text style={styles.stepEditorHeading}>步骤 {idx + 1}</Text>
                       </View>
                       <View style={styles.rowCenter}>
                         <PressableScale
@@ -523,7 +553,7 @@ export function PipelineSheet({
                       </View>
                     </View>
 
-                    <Text style={styles.subLabel}>执行 Agent</Text>
+                    <Text style={styles.subLabel}>由谁执行</Text>
                     <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled">
                       <View style={styles.rowCenter}>
                         {agents.map((ag) => {
@@ -536,7 +566,7 @@ export function PipelineSheet({
                                 active && { borderColor: ui.primary, backgroundColor: ui.primarySoft },
                               ]}
                               onPress={() => {
-                                updateStep(idx, { agentId: ag.id, model: ag.defaultModel ?? '' });
+                                updateStep(idx, { agentId: ag.id, model: ag.defaultModel ?? '', launchArgs: undefined });
                                 haptic.selection();
                               }}
                             >
@@ -554,7 +584,7 @@ export function PipelineSheet({
                       </View>
                     </ScrollView>
 
-                    <Text style={styles.subLabel}>指定模型</Text>
+                    <Text style={styles.subLabel}>使用模型</Text>
                     <PressableScale
                       style={styles.dropdownTrigger}
                       onPress={() => setOpenModelStepIdx(isModelOpen ? null : idx)}
@@ -606,7 +636,7 @@ export function PipelineSheet({
                       </View>
                     )}
 
-                    <Text style={styles.subLabel}>工作角色 / 阶段名</Text>
+                    <Text style={styles.subLabel}>步骤名称</Text>
                     <TextInput
                       style={styles.modalInput}
                       value={step.roleTitle}
@@ -617,7 +647,7 @@ export function PipelineSheet({
 
                     <View style={[styles.rowBetween, { marginTop: 8, marginBottom: 4 }]}>
                       <Text style={[styles.subLabel, { marginTop: 0, marginBottom: 0 }]}>
-                        具体工作内容 (Prompt 模板)
+                        这一步做什么
                       </Text>
                       <PressableScale
                         onPress={() =>
@@ -628,63 +658,58 @@ export function PipelineSheet({
                           })
                         }
                       >
-                        <Text style={styles.linkText}>+ 插入 {'{{goal}}'}</Text>
+                        <Text style={styles.linkText}>插入任务目标</Text>
                       </PressableScale>
                     </View>
+                    {idx === 0 && <Text style={styles.fieldHint}>运行时会把任务目标填到 {'{{goal}}'} 的位置。</Text>}
                     <TextInput
                       style={[styles.modalInput, { minHeight: 68, textAlignVertical: 'top' }]}
                       value={step.promptTemplate}
                       onChangeText={(v) => updateStep(idx, { promptTemplate: v })}
-                      placeholder="明确描述这一棒需要完成的具体工作、输出格式和验收标准"
+                      placeholder="例如：检查改动并运行相关测试"
                       placeholderTextColor={ui.textMuted}
                       multiline
                     />
                   </View>
                 );
               })}
-            </Pressable>
+            </View>
           </ScrollView>
 
           <View style={styles.modalActions}>
             <PressableScale
               style={styles.cancelBtn}
-              onPress={() => {
-                Keyboard.dismiss();
-                setMode('run');
-              }}
+              onPress={close}
+              disabled={savingTpl}
+              testID="pipeline-cancel"
             >
-              <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.textSecondary }]}>返回</Text>
+              <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.textSecondary }]}>取消</Text>
             </PressableScale>
             <PressableScale
               style={[styles.confirmBtn, savingTpl && { opacity: 0.6 }]}
               disabled={savingTpl}
               onPress={handleSaveTemplate}
+              testID="pipeline-save"
             >
               {savingTpl ? (
                 <ActivityIndicator size="small" color={ui.onPrimary} />
               ) : (
-                <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.onPrimary }]}>保存为固定模板</Text>
+                <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.onPrimary }]}>保存模板</Text>
               )}
             </PressableScale>
           </View>
         </>
       )}
-    </Sheet>
+    </KeyboardAvoidingView>
   );
 }
 
 const createStyles = (ui: UiColors) =>
   StyleSheet.create({
-    modalSheet: {
-      backgroundColor: ui.surface,
-      borderTopLeftRadius: RADIUS.xl,
-      borderTopRightRadius: RADIUS.xl,
-      paddingHorizontal: SPACING.xl,
-      paddingTop: 4,
-      paddingBottom: SPACING.xl,
-      borderTopWidth: StyleSheet.hairlineWidth,
-      borderColor: ui.border,
-    },
+    screen: { flex: 1, backgroundColor: ui.bg, paddingHorizontal: SPACING.lg, paddingTop: SPACING.sm },
+    body: { flex: 1 },
+    scrollContent: { paddingBottom: SPACING.lg },
+    fieldHint: { ...TYPOGRAPHY.caption, color: ui.textSecondary, marginBottom: SPACING.xs },
     rowBetween: {
       flexDirection: 'row',
       alignItems: 'center',

@@ -31,6 +31,15 @@ export const shellSnippetSchema = z.object({
   autoExecute: z.boolean(),
 });
 export type ShellSnippetItem = z.infer<typeof shellSnippetSchema>;
+export const BUILTIN_SHELL_SNIPPET_IDS = [
+  'snip_git_st', 'snip_git_log', 'snip_ports', 'snip_cpu', 'snip_disk', 'snip_bun_test',
+] as const;
+export const isBuiltinShellSnippet = (id: string) =>
+  (BUILTIN_SHELL_SNIPPET_IDS as readonly string[]).includes(id);
+
+export const sameShellSnippet = (a: ShellSnippetItem, b: ShellSnippetItem) =>
+  a.id === b.id && a.label === b.label && a.command === b.command && a.autoExecute === b.autoExecute;
+
 
 // 3. 会话注意力状态与待审批悬浮提示模型
 export const sessionStatusSchema = z.enum(['waiting_input', 'working', 'idle', 'exited']);

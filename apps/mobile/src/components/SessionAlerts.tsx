@@ -123,9 +123,6 @@ export function SessionAlertSettings() {
       <Switch value={enabled && native} disabled={!enabled || asking} onValueChange={next => void toggleNative(next)}
         accessibilityLabel="系统会话通知" testID="agent-system-notifications" />
     </View>
-    <Text style={[TYPOGRAPHY.caption, { color: ui.textSecondary }]}>
-      App 收到实时状态时提醒。未连接或 App 被系统挂起时，不会补送远程推送。通知不含终端内容。
-    </Text>
     {alerts.length > 0 && <View testID="agent-notification-history" style={{ gap: 6, marginTop: 8 }}>
       {alerts.slice(0, 5).map(alert => <Text key={alert.id} style={[TYPOGRAPHY.caption, { color: ui.text }]}>
         {alert.source === 'desktop' ? '电脑端' : '手机端'} · {sessionAlertTitle(alert)}

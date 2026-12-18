@@ -1,3 +1,4 @@
+import { isBuiltinShellSnippet, pipelineTemplateSchema, sameShellSnippet } from '@agent-mobile/protocol';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { freemem, totalmem } from 'node:os';
 import { join } from 'node:path';
@@ -762,10 +763,46 @@ export class AgentMobileHostDaemon {
           break;
         }
 
+        case 'config.manageSnippets': {
+          const { previous, snippets } = p as {
+            previous: HostPersistedState['shellSnippets']; snippets: HostPersistedState['shellSnippets'];
+          };
+          const current = this.state.shellSnippets;
+          if (previous.length !== current.length ||
+              current.some((value, i) => !sameShellSnippet(value, previous[i]!))) {
+            throw new Error('快捷命令已在别处变更，请返回后重新打开管理。');
+          }
+          const currentById = new Map(current.map(item => [item.id, item]));
+          const nextById = new Map(snippets.map(item => [item.id, item]));
+          if (nextById.size !== snippets.length || currentById.size !== current.length) {
+            throw new Error('快捷命令的编号重复，未保存。');
+          }
+          if (current.some(item => isBuiltinShellSnippet(item.id) && !nextById.has(item.id)) ||
+              snippets.some(item => {
+                const old = currentById.get(item.id);
+                return old ? !sameShellSnippet(old, item) : isBuiltinShellSnippet(item.id);
+              })) {
+            throw new Error('只能新增、排序或删除自定义快捷命令，未保存。');
+          }
+          this.state.shellSnippets = snippets;
+          try { this.persistState(); }
+          catch (error) { this.state.shellSnippets = current; throw error; }
+          this.broadcastSnapshot();
+          result = { snippets: this.state.shellSnippets };
+          break;
+        }
+
         case 'config.savePipelines': {
-          const { pipelines } = p as { pipelines: HostPersistedState['pipelines'] };
+          const { pipelines, previous } = p as {
+            pipelines: HostPersistedState['pipelines']; previous?: HostPersistedState['pipelines'];
+          };
+          const current = this.state.pipelines;
+          if (previous && JSON.stringify(current.map(item => pipelineTemplateSchema.parse(item))) !== JSON.stringify(previous)) {
+            throw new Error('模板已在别处变更，请重新打开编排。');
+          }
           this.state.pipelines = pipelines;
-          this.persistState();
+          try { this.persistState(); }
+          catch (error) { this.state.pipelines = current; throw error; }
           this.broadcastSnapshot();
           result = { pipelines: this.state.pipelines };
           break;

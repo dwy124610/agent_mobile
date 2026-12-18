@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
@@ -213,6 +213,23 @@ describe('Agent Mobile full-stack E2EE relay + host harness', () => {
       const refreshed = await callHost<HostSystemSnapshot>('host.getSnapshot');
       expect(refreshed.agents.map((a) => a.id)).toEqual(sorted.map((a) => a.id));
       expect(refreshed.agents[1]?.enabledInTabBar).toBe(false);
+
+      const snippets = refreshed.shellSnippets;
+      const custom = { id: 'fixture_shortcut', label: '测试条目', command: 'printf harmless', autoExecute: false };
+      const arranged = [snippets[1]!, snippets[0]!, ...snippets.slice(2), custom];
+      expect(await callHost('config.manageSnippets', { previous: snippets, snippets: arranged })).toEqual({ snippets: arranged });
+      expect(await callHost('config.manageSnippets', { previous: snippets, snippets })).toBeUndefined();
+      expect(await callHost('config.manageSnippets', { previous: arranged, snippets: arranged.slice(1) })).toBeUndefined();
+      expect(await callHost('config.manageSnippets', { previous: arranged, snippets: [ ...arranged, custom ] })).toBeUndefined();
+      const reordered = arranged.slice(0, -1);
+      expect(await callHost('config.manageSnippets', { previous: arranged, snippets: reordered })).toEqual({ snippets: reordered });
+      expect(JSON.parse(readFileSync(daemon.dirs.stateFile, 'utf8')).shellSnippets).toEqual(reordered);
+      const previous = refreshed.pipelines;
+      const draft = { ...previous[0]!, pipelineId: 'fixture-template', name: '测试模板', isBuiltin: false };
+      const savedTemplates = [...previous, draft];
+      expect(await callHost('config.savePipelines', { previous, pipelines: savedTemplates })).toEqual({ pipelines: savedTemplates });
+      expect(await callHost('config.savePipelines', { previous, pipelines: previous })).toBeUndefined();
+      expect(JSON.parse(readFileSync(daemon.dirs.stateFile, 'utf8')).pipelines).toEqual(savedTemplates);
 
       // 3. 创建通用 Mac Shell 会话并测试中文指令与实时 PTY 输出回流
       const created = await callHost<{ session: TerminalSessionSummary }>('session.create', {
