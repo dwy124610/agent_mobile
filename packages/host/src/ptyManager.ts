@@ -183,6 +183,8 @@ export class PtySessionManager {
     cwd: string;
     title?: string;
     customCommand?: string;
+    launchArgs?: string[];
+    model?: string;
     extraArgs?: string[];
     accountSlotId?: string;
     worktreeBranch?: string;
@@ -249,10 +251,21 @@ export class PtySessionManager {
         resolveExecutableOnHost(opts.agentProfile.command) ??
         opts.agentProfile.command;
       executable = resolvedBin;
-      cmdArgs = [...opts.agentProfile.defaultArgs, ...(opts.extraArgs ?? [])];
+      const baseArgs = opts.launchArgs !== undefined ? [...opts.launchArgs] : [...opts.agentProfile.defaultArgs];
+      cmdArgs = [...baseArgs, ...(opts.extraArgs ?? [])];
+      const resolvedModel = (opts.model !== undefined ? opts.model : opts.agentProfile.defaultModel)?.trim();
+      if (resolvedModel && !cmdArgs.some((a) => a === '--model' || a === '-m' || a.startsWith('--model='))) {
+        const modelFlag = opts.agentId === 'codex' || opts.agentId === 'opencode' ? '-m' : '--model';
+        cmdArgs.push(modelFlag, resolvedModel);
+      }
     } else {
       executable = resolveExecutableOnHost(opts.agentId) ?? opts.agentId;
-      cmdArgs = opts.extraArgs ?? [];
+      cmdArgs = [...(opts.launchArgs ?? []), ...(opts.extraArgs ?? [])];
+      const resolvedModel = opts.model?.trim();
+      if (resolvedModel && !cmdArgs.some((a) => a === '--model' || a === '-m' || a.startsWith('--model='))) {
+        const modelFlag = opts.agentId === 'codex' || opts.agentId === 'opencode' ? '-m' : '--model';
+        cmdArgs.push(modelFlag, resolvedModel);
+      }
     }
 
     const { slot, env: accountEnv } = this.accountMgr.resolveSlotForSession(

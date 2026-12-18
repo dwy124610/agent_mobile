@@ -13,10 +13,6 @@ import {
 import Animated, {
   FadeOut,
   LinearTransition,
-  interpolate,
-  useAnimatedScrollHandler,
-  useAnimatedStyle,
-  useSharedValue,
 } from 'react-native-reanimated';
 import type { ShellSnippetItem, TerminalSessionSummary } from '@agent-mobile/protocol';
 import { enterUp, haptic } from '../motion';
@@ -53,19 +49,7 @@ export function ShellSessionsScreen() {
   const [addingSnippet, setAddingSnippet] = useState(false);
   const launching = React.useRef(false);
 
-  const scrollY = useSharedValue(0);
-  const scrollHandler = useAnimatedScrollHandler({
-    onScroll: (e) => {
-      'worklet';
-      scrollY.value = e.contentOffset.y;
-    },
-  });
-  const headerHairlineStyle = useAnimatedStyle(() => {
-    'worklet';
-    return {
-      opacity: interpolate(scrollY.value, [0, 12], [0, 1], 'clamp'),
-    };
-  });
+
 
   const shellSessions = (snapshot?.sessions ?? []).filter((s) => s.agentId === 'shell' && s.status !== 'exited');
   const snippets = snapshot?.shellSnippets ?? [];
@@ -157,11 +141,6 @@ export function ShellSessionsScreen() {
 
   return (
     <View style={styles.root}>
-      <View style={styles.pageHeader}>
-        <Text style={styles.pageTitle}>终端</Text>
-        <Animated.View style={[styles.headerHairline, headerHairlineStyle]} />
-      </View>
-
       <Animated.ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
@@ -170,8 +149,6 @@ export function ShellSessionsScreen() {
         showsVerticalScrollIndicator={false}
         keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
-        scrollEventThrottle={16}
-        onScroll={scrollHandler}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -181,6 +158,7 @@ export function ShellSessionsScreen() {
         }
       >
         <Pressable accessible={false} onPress={Keyboard.dismiss}>
+        <Text style={styles.pageTitle}>终端</Text>
         <View style={styles.card}>
           <View style={styles.inputRow}>
             <PressableScale
@@ -375,21 +353,7 @@ export function ShellSessionsScreen() {
 const createStyles = (ui: UiColors) =>
   StyleSheet.create({
     root: { flex: 1, backgroundColor: ui.bg },
-    pageHeader: {
-      backgroundColor: ui.bg,
-      paddingHorizontal: SPACING.lg,
-      paddingVertical: SPACING.md,
-      position: 'relative',
-    },
-    headerHairline: {
-      position: 'absolute',
-      left: 0,
-      right: 0,
-      bottom: 0,
-      height: StyleSheet.hairlineWidth,
-      backgroundColor: ui.border,
-    },
-    pageTitle: { ...TYPOGRAPHY.pageTitle, color: ui.text },
+    pageTitle: { ...TYPOGRAPHY.pageTitle, color: ui.text, marginBottom: SPACING.md },
     scroll: { flex: 1 },
     scrollContent: { padding: SPACING.lg, paddingBottom: 32 },
     card: {

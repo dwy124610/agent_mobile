@@ -134,7 +134,7 @@ function TabButton({
           ]}
         />
         <Animated.View style={iconAnimStyle}>
-          <AppIcon name={tab.icon} color={color} size={22} strokeWidth={selected ? 2.1 : 1.8} />
+          <AppIcon name={tab.icon} color={color} size={26} strokeWidth={selected ? 2.25 : 1.9} />
         </Animated.View>
         {tab.kind === 'agent' && waiting > 0 && (
           <Animated.View entering={ZoomIn.springify()} style={styles.waitingBadge}>
@@ -688,13 +688,13 @@ const createStyles = (ui: UiColors) =>
       borderTopWidth: StyleSheet.hairlineWidth,
       borderTopColor: ui.borderStrong,
       flexDirection: 'row',
-      paddingTop: 6,
+      paddingTop: 8,
     },
-    tabItem: { flex: 1, minHeight: 48, alignItems: 'center', justifyContent: 'center', gap: 2 },
+    tabItem: { flex: 1, minHeight: 54, alignItems: 'center', justifyContent: 'center', gap: 3 },
     tabIconWrap: {
-      width: 52,
-      height: 28,
-      borderRadius: 15,
+      width: 58,
+      height: 34,
+      borderRadius: 17,
       alignItems: 'center',
       justifyContent: 'center',
       position: 'relative',
@@ -705,13 +705,13 @@ const createStyles = (ui: UiColors) =>
       right: 0,
       bottom: 0,
       left: 0,
-      borderRadius: 16,
+      borderRadius: 17,
     },
-    tabText: { fontSize: 13 },
+    tabText: { fontSize: 12.5 },
     waitingBadge: {
       position: 'absolute',
-      top: -4,
-      right: -8,
+      top: -2,
+      right: -4,
       backgroundColor: ui.warning,
       borderRadius: 8,
       minWidth: 16,

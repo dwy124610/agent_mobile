@@ -91,32 +91,66 @@ async function parseSession(file: string, agent: Usage['agent'], modified: numbe
 // Keep only usage metadata. Never cache messages, prompts or raw JSONL lines.
 export class UsageIndex {
   private readonly cache = new Map<string, { stamp: string; report: Promise<Report> }>();
+
   async collect(root: string, agent: Usage['agent'], cutoffMs: number) {
     const report: Report = { events: [] };
-    const visit = async (dir: string, depth: number) => {
-      for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+    const matchedFiles: Array<{ file: string; size: number; mtimeMs: number }> = [];
+
+    const visit = async (dir: string, depth: number): Promise<void> => {
+      const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+      if (entries.length === 0) return;
+
+      const subdirs: Promise<void>[] = [];
+      const jsonlFiles: string[] = [];
+
+      for (const entry of entries) {
         const file = join(dir, entry.name);
-        if (entry.isDirectory() && depth < 6) await visit(file, depth + 1);
-        if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue;
-        const info = await stat(file).catch(() => null);
-        if (!info || info.mtimeMs < cutoffMs) continue;
-        const stamp = info.size + ':' + info.mtimeMs;
-        let cached = this.cache.get(file);
-        if (cached?.stamp !== stamp) {
-          cached = { stamp, report: parseSession(file, agent, info.mtimeMs) };
-          if (this.cache.size >= 4096) this.cache.delete(this.cache.keys().next().value!);
-          this.cache.set(file, cached);
-        }
-        try {
-          const parsed = await cached.report;
-          for (const event of parsed.events) report.events.push(event);
-          if (parsed.quota && parsed.quota.at > (report.quota?.at ?? 0)) report.quota = parsed.quota;
-        } catch {
-          this.cache.delete(file);
+        if (entry.isDirectory() && depth < 6) {
+          subdirs.push(visit(file, depth + 1));
+        } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
+          jsonlFiles.push(file);
         }
       }
+
+      const statTasks = jsonlFiles.map(async (file) => {
+        const info = await stat(file).catch(() => null);
+        if (info && info.mtimeMs >= cutoffMs) {
+          matchedFiles.push({ file, size: info.size, mtimeMs: info.mtimeMs });
+        }
+      });
+
+      await Promise.all([...subdirs, ...statTasks]);
     };
+
     await visit(root, 0);
+
+    const BATCH_SIZE = 16;
+    for (let i = 0; i < matchedFiles.length; i += BATCH_SIZE) {
+      const batch = matchedFiles.slice(i, i + BATCH_SIZE);
+      const parsedList = await Promise.all(
+        batch.map(async ({ file, size, mtimeMs }) => {
+          const stamp = `${size}:${mtimeMs}`;
+          let cached = this.cache.get(file);
+          if (cached?.stamp !== stamp) {
+            cached = { stamp, report: parseSession(file, agent, mtimeMs) };
+            if (this.cache.size >= 4096) this.cache.delete(this.cache.keys().next().value!);
+            this.cache.set(file, cached);
+          }
+          try {
+            return await cached.report;
+          } catch {
+            this.cache.delete(file);
+            return null;
+          }
+        }),
+      );
+      for (const parsed of parsedList) {
+        if (!parsed) continue;
+        for (const event of parsed.events) report.events.push(event);
+        if (parsed.quota && parsed.quota.at > (report.quota?.at ?? 0)) report.quota = parsed.quota;
+      }
+    }
+
     return report;
   }
 }

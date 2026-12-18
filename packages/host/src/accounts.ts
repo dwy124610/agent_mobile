@@ -37,6 +37,11 @@ export class AccountAndQuotaManager {
   private readonly saveState: () => void;
 
   private readonly usage = new UsageIndex();
+  private usageSnapshotCache?: {
+    collectedAt: number;
+    events: Array<{ date: string; agent: 'claude' | 'codex'; cwd: string; model: string; input: number; output: number; cached: number }>;
+  };
+  private usageSnapshotInFlight?: Promise<Array<{ date: string; agent: 'claude' | 'codex'; cwd: string; model: string; input: number; output: number; cached: number }>>;
 
   constructor(dirs: HostDirectories, state: HostPersistedState, saveState: () => void, private readonly home = homedir()) {
     this.dirs = dirs;
@@ -288,10 +293,66 @@ export class AccountAndQuotaManager {
     return { ok, latencyMs, slot };
   }
 
+  invalidateUsageCache(): void {
+    this.usageSnapshotCache = undefined;
+  }
+
+  private async collectAllRecentUsageEvents(forceRefresh = false) {
+    const CACHE_TTL_MS = 15_000;
+    if (!forceRefresh && this.usageSnapshotCache && Date.now() - this.usageSnapshotCache.collectedAt < CACHE_TTL_MS) {
+      return this.usageSnapshotCache.events;
+    }
+    if (!forceRefresh && this.usageSnapshotInFlight) {
+      return this.usageSnapshotInFlight;
+    }
+
+    const task = (async () => {
+      const now = new Date();
+      const cutoff30dMs = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29).getTime();
+      const tasks: Array<Promise<Array<{ date: string; agent: 'claude' | 'codex'; cwd: string; model: string; input: number; output: number; cached: number }>>> = [];
+
+      for (const agent of ['claude', 'codex'] as const) {
+        const dirs = new Map([[join(this.home, '.' + agent), agent + '_sys_default']]);
+        for (const secret of this.state.accountSecrets) {
+          if (secret.agentId === agent && secret.profileDir) dirs.set(secret.profileDir, secret.slotId);
+        }
+        for (const [dir, slotId] of dirs) {
+          const root = join(dir, agent === 'codex' ? 'sessions' : 'projects');
+          tasks.push(
+            this.usage.collect(root, agent, cutoff30dMs).then(({ events, quota }) => {
+              const slot = this.state.accounts.find((item) => item.slotId === slotId);
+              if (slot) {
+                slot.quotaWindows = (quota?.windows ?? []).filter((w) => !w.resetsAt || Date.parse(w.resetsAt) > Date.now());
+                if (slot.quotaWindows.some((w) => w.usedPercent >= 100)) this.markRateLimited(agent, slotId);
+                else if (slot.healthStatus === 'rate_limited' && (slot.quotaWindows.length ||
+                  (slot.cooldownUntil && Date.parse(slot.cooldownUntil) < Date.now()))) {
+                  slot.healthStatus = 'ok';
+                  slot.cooldownUntil = undefined;
+                  this.saveState();
+                }
+              }
+              return events;
+            }),
+          );
+        }
+      }
+
+      const nested = await Promise.all(tasks);
+      const merged = nested.flat();
+      this.usageSnapshotCache = { collectedAt: Date.now(), events: merged };
+      return merged;
+    })().finally(() => {
+      if (this.usageSnapshotInFlight === task) this.usageSnapshotInFlight = undefined;
+    });
+
+    this.usageSnapshotInFlight = task;
+    return task;
+  }
+
   /**
    * 扫描本机 ~/.claude/projects 与 ~/.codex/sessions 的 JSONL 日志，聚合真实 Token、缓存命中率与折算成本
    */
-  async computeUsageAnalytics(period: UsagePeriod, selectedDate?: string): Promise<UsageAnalyticsOverview> {
+  async computeUsageAnalytics(period: UsagePeriod, selectedDate?: string, forceRefresh = false): Promise<UsageAnalyticsOverview> {
     const daysCount = period === 'today' ? 1 : period === '7d' ? 7 : 30;
     const now = new Date();
     const dayKeys: string[] = [];
@@ -299,7 +360,6 @@ export class AccountAndQuotaManager {
       const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
       dayKeys.push(dayKey(d));
     }
-    const cutoffMs = new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysCount + 1).getTime();
 
     const dailyMap = new Map<
       string,
@@ -333,12 +393,10 @@ export class AccountAndQuotaManager {
       const sumTok = inTok + outTok + cacheTok;
       // 等价 API 公开均价估算: Input $3/1M, Output $15/1M, Cache Read $0.30/1M
       const cost = (inTok * 3 + outTok * 15 + cacheTok * 0.3) / 1_000_000;
-      if (dayBucket) {
-        dayBucket.totalTokens += sumTok;
-        dayBucket.cacheReadTokens += cacheTok;
-        dayBucket.equivalentCostUsd += cost;
-        dayBucket.turns += 1;
-      }
+      dayBucket.totalTokens += sumTok;
+      dayBucket.cacheReadTokens += cacheTok;
+      dayBucket.equivalentCostUsd += cost;
+      dayBucket.turns += 1;
       if (selectedDate && dateStr !== selectedDate) return;
 
       totalTurns += 1;
@@ -364,29 +422,9 @@ export class AccountAndQuotaManager {
       modelAgg.set(model, md);
     };
 
-    for (const agent of ['claude', 'codex'] as const) {
-      const dirs = new Map([[join(this.home, '.' + agent), agent + '_sys_default']]);
-      for (const secret of this.state.accountSecrets) {
-        if (secret.agentId === agent && secret.profileDir) dirs.set(secret.profileDir, secret.slotId);
-      }
-      for (const [dir, slotId] of dirs) {
-        const root = join(dir, agent === 'codex' ? 'sessions' : 'projects');
-        const { events, quota } = await this.usage.collect(root, agent, cutoffMs);
-        for (const event of events) {
-          recordEvent(event.date, agent, event.cwd, event.model, event.input, event.output, event.cached);
-        }
-        const slot = this.state.accounts.find((item) => item.slotId === slotId);
-        if (slot) {
-          slot.quotaWindows = (quota?.windows ?? []).filter((w) => !w.resetsAt || Date.parse(w.resetsAt) > Date.now());
-          if (slot.quotaWindows.some((w) => w.usedPercent >= 100)) this.markRateLimited(agent, slotId);
-          else if (slot.healthStatus === 'rate_limited' && (slot.quotaWindows.length ||
-            (slot.cooldownUntil && Date.parse(slot.cooldownUntil) < Date.now()))) {
-            slot.healthStatus = 'ok';
-            slot.cooldownUntil = undefined;
-            this.saveState();
-          }
-        }
-      }
+    const allEvents = await this.collectAllRecentUsageEvents(forceRefresh);
+    for (const event of allEvents) {
+      recordEvent(event.date, event.agent, event.cwd, event.model, event.input, event.output, event.cached);
     }
 
     const totalPromptSide = totalIn + totalCache;

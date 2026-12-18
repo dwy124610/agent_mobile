@@ -158,6 +158,8 @@ export class OcOrchestrationEngine {
   executeHandoff(opts: {
     draft: HandoffBriefDraft;
     targetAgentId: string;
+    targetModel?: string;
+    targetLaunchArgs?: string[];
     targetAccountSlotId?: string;
     worktreeBranch?: string;
     hibernateSource: boolean;
@@ -217,6 +219,8 @@ export class OcOrchestrationEngine {
       agentId: opts.targetAgentId,
       cwd: draft.cwd,
       title: `接力: ${basename(draft.cwd)} (${opts.targetAgentId})`,
+      model: opts.targetModel,
+      launchArgs: opts.targetLaunchArgs,
       accountSlotId: opts.targetAccountSlotId,
       worktreeBranch: opts.worktreeBranch,
       initialPrompt: bootstrapPrompt,
@@ -328,6 +332,8 @@ export class OcOrchestrationEngine {
       agentId: firstStep.agentId,
       cwd,
       title: `[1/${tpl.steps.length}] ${firstStep.roleTitle}`,
+      model: firstStep.model,
+      launchArgs: firstStep.launchArgs,
       initialPrompt: prompt,
       cols: 72,
       rows: 30,
@@ -377,6 +383,8 @@ export class OcOrchestrationEngine {
     const { newSession } = this.executeHandoff({
       draft,
       targetAgentId: nextStep.agentId,
+      targetModel: nextStep.model,
+      targetLaunchArgs: nextStep.launchArgs,
       hibernateSource: false,
       cols: 72,
       rows: 30,

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Keyboard,
@@ -11,8 +11,23 @@ import {
   View,
 } from 'react-native';
 import { authenticateAsync } from 'expo-local-authentication';
-import Animated, { LinearTransition } from 'react-native-reanimated';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import Animated, {
+  LinearTransition,
+  runOnJS,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+} from 'react-native-reanimated';
 import type { AgentProfileConfig } from '@agent-mobile/protocol';
+import {
+  COMMON_CUSTOM_COMMAND_PRESETS,
+  detectLaunchPresetId,
+  formatLaunchSummary,
+  formatModelLabel,
+  getLaunchPresetsForAgent,
+  getModelPresetsForAgent,
+} from '../agentPresets';
 import { haptic } from '../motion';
 import { useAgentMobileStore } from '../store';
 import {
@@ -25,13 +40,354 @@ import {
   type UiColors,
 } from '../theme';
 import { AppIcon } from './AppIcons';
+import { PipelineSheet } from './PipelineSheet';
 import { PressableScale } from './motion';
+
+const ROW_STEP_ESTIMATE = 64;
+
+function DraggableAgentItem({
+  agent,
+  index,
+  total,
+  expanded,
+  isDraggingAny,
+  onToggleExpand,
+  onToggleEnabled,
+  onDragStart,
+  onDragStep,
+  onDragEnd,
+  onUpdateAgent,
+  ui,
+  styles,
+}: {
+  agent: AgentProfileConfig;
+  index: number;
+  total: number;
+  expanded: boolean;
+  isDraggingAny: boolean;
+  onToggleExpand: () => void;
+  onToggleEnabled: (enabled: boolean) => void;
+  onDragStart: () => void;
+  onDragStep: (fromIdx: number, toIdx: number) => void;
+  onDragEnd: () => void;
+  onUpdateAgent: (patch: Partial<AgentProfileConfig>) => void;
+  ui: UiColors;
+  styles: ReturnType<typeof createStyles>;
+}) {
+  const translateY = useSharedValue(0);
+  const dragging = useSharedValue(0);
+  const indexRef = useRef(index);
+  indexRef.current = index;
+  const lastStepOffsetRef = useRef(0);
+  const rowHeightRef = useRef(ROW_STEP_ESTIMATE);
+
+  const [launchDropdownOpen, setLaunchDropdownOpen] = useState(false);
+  const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
+  const [customArgsDraft, setCustomArgsDraft] = useState(agent.defaultArgs.join(' '));
+  const [customModelDraft, setCustomModelDraft] = useState(agent.defaultModel ?? '');
+
+  useEffect(() => {
+    setCustomArgsDraft(agent.defaultArgs.join(' '));
+  }, [agent.defaultArgs]);
+
+  useEffect(() => {
+    setCustomModelDraft(agent.defaultModel ?? '');
+  }, [agent.defaultModel]);
+
+  const handleStartJS = () => {
+    lastStepOffsetRef.current = 0;
+    haptic.medium();
+    onDragStart();
+  };
+
+  const handleMoveJS = (ty: number) => {
+    const stepH = Math.max(48, rowHeightRef.current);
+    const deltaSteps = Math.round((ty - lastStepOffsetRef.current) / stepH);
+    if (deltaSteps !== 0) {
+      const curIdx = indexRef.current;
+      const nextIdx = Math.max(0, Math.min(total - 1, curIdx + deltaSteps));
+      if (nextIdx !== curIdx) {
+        lastStepOffsetRef.current += (nextIdx - curIdx) * stepH;
+        haptic.selection();
+        onDragStep(curIdx, nextIdx);
+      }
+    }
+  };
+
+  const handleEndJS = () => {
+    lastStepOffsetRef.current = 0;
+    onDragEnd();
+  };
+
+  const panGesture = useMemo(
+    () =>
+      Gesture.Pan()
+        .activateAfterLongPress(240)
+        .onStart(() => {
+          'worklet';
+          dragging.value = 1;
+          runOnJS(handleStartJS)();
+        })
+        .onUpdate((e) => {
+          'worklet';
+          translateY.value = e.translationY;
+          runOnJS(handleMoveJS)(e.translationY);
+        })
+        .onFinalize(() => {
+          'worklet';
+          dragging.value = 0;
+          translateY.value = withSpring(0, { damping: 22, stiffness: 260 });
+          runOnJS(handleEndJS)();
+        }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [total],
+  );
+
+  const animStyle = useAnimatedStyle(() => {
+    'worklet';
+    const isActive = dragging.value > 0.5;
+    return {
+      transform: [
+        { translateY: isActive ? translateY.value * 0.25 : 0 },
+        { scale: withSpring(isActive ? 1.02 : 1, { damping: 20, stiffness: 260 }) },
+      ],
+      zIndex: isActive ? 100 : 1,
+      opacity: isActive ? 0.96 : 1,
+    };
+  });
+
+  const launchPresets = getLaunchPresetsForAgent(agent.id);
+  const modelPresets = getModelPresetsForAgent(agent.id);
+  const currentPresetId = detectLaunchPresetId(
+    agent.id,
+    agent.defaultArgs,
+    agent.defaultLaunchPreset,
+  );
+  const currentPresetLabel =
+    launchPresets.find((p) => p.id === currentPresetId)?.label ??
+    (agent.defaultArgs.length > 0 ? `自定义 (${agent.defaultArgs.join(' ')})` : '标准模式');
+  const summaryText = formatLaunchSummary(agent);
+
+  return (
+    <Animated.View
+      layout={isDraggingAny ? undefined : LinearTransition.springify().damping(22).stiffness(240)}
+      style={[
+        index > 0 && styles.rule,
+        animStyle,
+      ]}
+      onLayout={(e) => {
+        if (!expanded) {
+          rowHeightRef.current = e.nativeEvent.layout.height;
+        }
+      }}
+    >
+      <View style={styles.row}>
+        <GestureDetector gesture={panGesture}>
+          <View style={styles.dragHandle} accessibilityLabel={`长按拖动排序 ${agent.displayName}`}>
+            <View style={styles.gripBar} />
+            <View style={styles.gripBar} />
+            <View style={styles.gripBar} />
+          </View>
+        </GestureDetector>
+
+        <PressableScale
+          style={styles.agentMainTap}
+          scaleTo={0.99}
+          onPress={() => {
+            haptic.selection();
+            onToggleExpand();
+          }}
+        >
+          <View style={{ flex: 1 }}>
+            <Text numberOfLines={1} style={styles.name}>
+              {agent.displayName}
+            </Text>
+            <Text numberOfLines={1} style={styles.detail}>
+              {!agent.installedOnHost ? '未安装 · ' : ''}
+              {summaryText}
+            </Text>
+          </View>
+          <AppIcon
+            name={expanded ? 'chevronDown' : 'chevronRight'}
+            size={16}
+            color={ui.textMuted}
+          />
+        </PressableScale>
+
+        <Switch
+          value={agent.enabledInTabBar}
+          accessibilityLabel={agent.displayName}
+          trackColor={{ true: ui.primary }}
+          onValueChange={onToggleEnabled}
+        />
+      </View>
+
+      {expanded && (
+        <View style={styles.agentConfigPanel}>
+          {/* 默认启动方式下拉选 */}
+          <Text style={styles.configLabel}>默认启动方式</Text>
+          <PressableScale
+            style={styles.dropdownTrigger}
+            onPress={() => {
+              setLaunchDropdownOpen((v) => !v);
+              setModelDropdownOpen(false);
+            }}
+          >
+            <Text style={styles.dropdownTriggerText} numberOfLines={1}>
+              {currentPresetLabel}
+            </Text>
+            <AppIcon
+              name={launchDropdownOpen ? 'chevronDown' : 'chevronRight'}
+              size={15}
+              color={ui.textMuted}
+            />
+          </PressableScale>
+
+          {launchDropdownOpen && (
+            <View style={styles.dropdownMenu}>
+              {launchPresets.map((preset) => {
+                const active = currentPresetId === preset.id;
+                return (
+                  <PressableScale
+                    key={preset.id}
+                    style={[styles.dropdownItem, active && { backgroundColor: ui.primarySoft }]}
+                    onPress={() => {
+                      haptic.selection();
+                      onUpdateAgent({
+                        defaultArgs: preset.args,
+                        defaultLaunchPreset: preset.id,
+                      });
+                      setLaunchDropdownOpen(false);
+                    }}
+                  >
+                    <View style={{ flex: 1 }}>
+                      <Text
+                        style={[
+                          styles.dropdownItemText,
+                          active && { color: ui.accentText, fontWeight: '700' },
+                        ]}
+                      >
+                        {preset.label}
+                      </Text>
+                      <Text style={styles.dropdownItemDesc}>{preset.description}</Text>
+                    </View>
+                    {active && <AppIcon name="check" size={16} color={ui.accentText} />}
+                  </PressableScale>
+                );
+              })}
+              <View style={styles.customInlineRow}>
+                <TextInput
+                  style={[styles.inlineInput, { flex: 1 }]}
+                  value={customArgsDraft}
+                  onChangeText={setCustomArgsDraft}
+                  placeholder="自定义参数，如 --dangerously-skip-permissions"
+                  placeholderTextColor={ui.textMuted}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+                <PressableScale
+                  style={styles.inlineSaveBtn}
+                  onPress={() => {
+                    const parsed = customArgsDraft.trim()
+                      ? customArgsDraft.trim().split(/\s+/)
+                      : [];
+                    onUpdateAgent({
+                      defaultArgs: parsed,
+                      defaultLaunchPreset: detectLaunchPresetId(agent.id, parsed),
+                    });
+                    setLaunchDropdownOpen(false);
+                    haptic.success();
+                  }}
+                >
+                  <Text style={styles.inlineSaveText}>应用</Text>
+                </PressableScale>
+              </View>
+            </View>
+          )}
+
+          {/* 默认模型下拉选 */}
+          <Text style={[styles.configLabel, { marginTop: 10 }]}>默认模型</Text>
+          <PressableScale
+            style={styles.dropdownTrigger}
+            onPress={() => {
+              setModelDropdownOpen((v) => !v);
+              setLaunchDropdownOpen(false);
+            }}
+          >
+            <Text style={styles.dropdownTriggerText} numberOfLines={1}>
+              {formatModelLabel(agent.id, agent.defaultModel)}
+            </Text>
+            <AppIcon
+              name={modelDropdownOpen ? 'chevronDown' : 'chevronRight'}
+              size={15}
+              color={ui.textMuted}
+            />
+          </PressableScale>
+
+          {modelDropdownOpen && (
+            <View style={styles.dropdownMenu}>
+              {modelPresets.map((m) => {
+                const active = (agent.defaultModel ?? '') === m.value;
+                return (
+                  <PressableScale
+                    key={m.id}
+                    style={[styles.dropdownItem, active && { backgroundColor: ui.primarySoft }]}
+                    onPress={() => {
+                      haptic.selection();
+                      onUpdateAgent({ defaultModel: m.value || undefined });
+                      setModelDropdownOpen(false);
+                    }}
+                  >
+                    <Text
+                      style={[
+                        styles.dropdownItemText,
+                        active && { color: ui.accentText, fontWeight: '700' },
+                      ]}
+                    >
+                      {m.label}
+                    </Text>
+                    {active && <AppIcon name="check" size={16} color={ui.accentText} />}
+                  </PressableScale>
+                );
+              })}
+              <View style={styles.customInlineRow}>
+                <TextInput
+                  style={[styles.inlineInput, { flex: 1 }]}
+                  value={customModelDraft}
+                  onChangeText={setCustomModelDraft}
+                  placeholder="或输入自定义模型 ID"
+                  placeholderTextColor={ui.textMuted}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+                <PressableScale
+                  style={styles.inlineSaveBtn}
+                  onPress={() => {
+                    onUpdateAgent({ defaultModel: customModelDraft.trim() || undefined });
+                    setModelDropdownOpen(false);
+                    haptic.success();
+                  }}
+                >
+                  <Text style={styles.inlineSaveText}>应用</Text>
+                </PressableScale>
+              </View>
+            </View>
+          )}
+        </View>
+      )}
+    </Animated.View>
+  );
+}
 
 export function ConfigScreen({ onAddAnotherHost }: { onAddAnotherHost: () => void }) {
   const { ui, mode } = useAppTheme();
   const styles = useMemo(() => createStyles(ui), [ui]);
   const [diagnostics, setDiagnostics] = useState(false);
   const [showPalettes, setShowPalettes] = useState(false);
+  const [scrollEnabled, setScrollEnabled] = useState(true);
+  const [expandedAgentId, setExpandedAgentId] = useState<string | null>(null);
+  const [showPipelineSheet, setShowPipelineSheet] = useState(false);
+
   const snapshot = useAgentMobileStore((s) => s.snapshot);
   const callRpc = useAgentMobileStore((s) => s.callRpc);
   const unbindCurrentHost = useAgentMobileStore((s) => s.unbindCurrentHost);
@@ -43,37 +399,76 @@ export function ConfigScreen({ onAddAnotherHost }: { onAddAnotherHost: () => voi
   const [customName, setCustomName] = useState('');
   const [customCmd, setCustomCmd] = useState('');
   const [showCustomForm, setShowCustomForm] = useState(false);
+  const [showCmdPresets, setShowCmdPresets] = useState(false);
 
-  const agents = [...(snapshot?.agents ?? [])].sort((a, b) => a.sortOrder - b.sortOrder);
+  const snapshotAgents = useMemo(
+    () => [...(snapshot?.agents ?? [])].sort((a, b) => a.sortOrder - b.sortOrder),
+    [snapshot?.agents],
+  );
+  const [localAgents, setLocalAgents] = useState<AgentProfileConfig[]>(snapshotAgents);
+  const isDraggingRef = useRef(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const localAgentsRef = useRef(localAgents);
+  localAgentsRef.current = localAgents;
+
+  useEffect(() => {
+    if (!isDraggingRef.current) {
+      setLocalAgents(snapshotAgents);
+    }
+  }, [snapshotAgents]);
 
   const saveUpdatedAgents = async (nextList: AgentProfileConfig[]) => {
     const normalized = nextList.map((item, idx) => ({ ...item, sortOrder: idx }));
+    setLocalAgents(normalized);
     try {
       await callRpc('config.saveAgents', { agents: normalized });
       return true;
     } catch (err) {
+      setLocalAgents(snapshotAgents);
       Alert.alert('保存失败', err instanceof Error ? err.message : '');
       return false;
     }
   };
 
   const toggleAgentInMenu = (id: string, enabled: boolean) => {
-    const next = agents.map((a) => (a.id === id ? { ...a, enabledInTabBar: enabled } : a));
-    saveUpdatedAgents(next);
+    const next = localAgents.map((a) => (a.id === id ? { ...a, enabledInTabBar: enabled } : a));
+    void saveUpdatedAgents(next);
   };
 
-  const moveAgentOrder = (index: number, delta: -1 | 1) => {
-    const targetIdx = index + delta;
-    if (targetIdx < 0 || targetIdx >= agents.length) return;
-    const copy = [...agents];
-    const [moved] = copy.splice(index, 1);
-    if (!moved) return;
-    copy.splice(targetIdx, 0, moved);
-    saveUpdatedAgents(copy);
+  const updateAgentConfig = (id: string, patch: Partial<AgentProfileConfig>) => {
+    const next = localAgents.map((a) => (a.id === id ? { ...a, ...patch } : a));
+    void saveUpdatedAgents(next);
+  };
+
+  const handleDragStart = () => {
+    isDraggingRef.current = true;
+    setIsDragging(true);
+    setExpandedAgentId(null);
+    setScrollEnabled(false);
+  };
+
+  const handleDragStep = (fromIdx: number, toIdx: number) => {
+    setLocalAgents((prev) => {
+      if (fromIdx < 0 || toIdx < 0 || fromIdx >= prev.length || toIdx >= prev.length) return prev;
+      const copy = [...prev];
+      const [moved] = copy.splice(fromIdx, 1);
+      if (!moved) return prev;
+      copy.splice(toIdx, 0, moved);
+      return copy.map((item, idx) => ({ ...item, sortOrder: idx }));
+    });
+  };
+
+  const handleDragEnd = () => {
+    if (!isDraggingRef.current) return;
+    isDraggingRef.current = false;
+    setIsDragging(false);
+    setScrollEnabled(true);
+    void saveUpdatedAgents(localAgentsRef.current);
   };
 
   const addCustomAgent = async () => {
     if (!customName.trim() || !customCmd.trim()) return;
+    const parts = customCmd.trim().split(/\s+/);
     const slug = `custom_${customName.trim().toLowerCase().replace(/[^a-z0-9]/g, '_')}_${Date.now().toString().slice(-4)}`;
     const newAgent: AgentProfileConfig = {
       id: slug,
@@ -82,18 +477,19 @@ export function ConfigScreen({ onAddAnotherHost }: { onAddAnotherHost: () => voi
       iconKey: 'terminal',
       accentColor: ui.primary,
       enabledInTabBar: true,
-      sortOrder: agents.length,
-      command: customCmd.trim().split(/\s+/)[0]!,
-      defaultArgs: customCmd.trim().split(/\s+/).slice(1),
+      sortOrder: localAgents.length,
+      command: parts[0]!,
+      defaultArgs: parts.slice(1),
       installedOnHost: true,
       supportsResumeHistory: false,
       quickSlashCommands: ['/help', '/clear'],
       isBuiltin: false,
     };
-    if (!(await saveUpdatedAgents([...agents, newAgent]))) return;
+    if (!(await saveUpdatedAgents([...localAgents, newAgent]))) return;
     setCustomName('');
     setCustomCmd('');
     setShowCustomForm(false);
+    setShowCmdPresets(false);
   };
 
   const label = terminalTheme === 'auto' ? '跟随应用' : TERMINAL_THEMES[terminalTheme].name;
@@ -105,6 +501,7 @@ export function ConfigScreen({ onAddAnotherHost }: { onAddAnotherHost: () => voi
       automaticallyAdjustContentInsets={false}
       keyboardDismissMode="on-drag"
       keyboardShouldPersistTaps="handled"
+      scrollEnabled={scrollEnabled}
     >
       <Pressable accessible={false} style={{ gap: 10 }} onPress={Keyboard.dismiss}>
       <Text style={styles.title}>设置</Text>
@@ -162,44 +559,96 @@ export function ConfigScreen({ onAddAnotherHost }: { onAddAnotherHost: () => voi
       </View>
 
       <View style={styles.headingRow}>
-        <Text style={styles.section}>Agent</Text>
+        <View>
+          <Text style={styles.section}>Agent 与启动方式</Text>
+          <Text style={styles.detail}>长按左侧图标拖动排序 · 点按配置默认启动与模型</Text>
+        </View>
         <PressableScale style={styles.button} onPress={() => setShowCustomForm(!showCustomForm)}>
           <Text style={styles.link}>{showCustomForm ? '取消' : '添加命令'}</Text>
         </PressableScale>
       </View>
-      {showCustomForm && <View style={styles.card}>
-        <TextInput style={styles.input} value={customName} placeholder="名称" placeholderTextColor={ui.textMuted} onChangeText={setCustomName} />
-        <TextInput style={styles.input} value={customCmd} placeholder="启动命令" placeholderTextColor={ui.textMuted} autoCapitalize="none" autoCorrect={false} onChangeText={setCustomCmd} />
-        <PressableScale style={styles.button} onPress={addCustomAgent}><Text style={styles.link}>添加到会话</Text></PressableScale>
-      </View>}
-      {agents.length > 0 && <View style={styles.card}>
-        {agents.map((ag, i) => (
-          <Animated.View key={ag.id} layout={LinearTransition.springify()} style={[styles.row, i > 0 && styles.rule]}>
-            <View style={{ flex: 1 }}>
-              <Text numberOfLines={2} style={styles.name}>{ag.displayName}</Text>
-              {!ag.installedOnHost && <Text style={styles.detail}>未安装</Text>}
-            </View>
-            {([-1, 1] as const).map(delta => {
-              const disabled = !agents[i + delta];
-              return (
+
+      {showCustomForm && (
+        <View style={[styles.card, { paddingVertical: 12, gap: 8 }]}>
+          <PressableScale
+            style={styles.dropdownTrigger}
+            onPress={() => setShowCmdPresets((v) => !v)}
+          >
+            <Text style={styles.dropdownTriggerText}>从常见启动命令下拉快选（如 YOLO）</Text>
+            <AppIcon
+              name={showCmdPresets ? 'chevronDown' : 'chevronRight'}
+              size={15}
+              color={ui.textMuted}
+            />
+          </PressableScale>
+          {showCmdPresets && (
+            <View style={styles.dropdownMenu}>
+              {COMMON_CUSTOM_COMMAND_PRESETS.map((preset) => (
                 <PressableScale
-                  key={delta}
-                  disabled={disabled}
-                  style={[styles.button, { width: 44, opacity: disabled ? 0.25 : 1 }]}
-                  accessibilityLabel={(delta < 0 ? '上移' : '下移') + ag.displayName}
-                  onPress={() => moveAgentOrder(i, delta)}
+                  key={preset.id}
+                  style={styles.dropdownItem}
+                  onPress={() => {
+                    setCustomName(preset.name);
+                    setCustomCmd(preset.command);
+                    setShowCmdPresets(false);
+                    haptic.selection();
+                  }}
                 >
-                  <View style={{ transform: [{ rotate: delta < 0 ? '180deg' : '0deg' }] }}>
-                    <AppIcon name="chevronDown" color={ui.textSecondary} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.dropdownItemText}>{preset.name}</Text>
+                    <Text style={styles.dropdownItemDesc}>{preset.command}</Text>
                   </View>
                 </PressableScale>
-              );
-            })}
-            <Switch value={ag.enabledInTabBar} accessibilityLabel={ag.displayName} trackColor={{ true: ui.primary }}
-              onValueChange={value => toggleAgentInMenu(ag.id, value)} />
-          </Animated.View>
-        ))}
-      </View>}
+              ))}
+            </View>
+          )}
+          <TextInput style={styles.input} value={customName} placeholder="名称（如 Claude YOLO）" placeholderTextColor={ui.textMuted} onChangeText={setCustomName} />
+          <TextInput style={styles.input} value={customCmd} placeholder="启动命令（如 claude --dangerously-skip-permissions）" placeholderTextColor={ui.textMuted} autoCapitalize="none" autoCorrect={false} onChangeText={setCustomCmd} />
+          <PressableScale style={styles.button} onPress={addCustomAgent}><Text style={styles.link}>添加到会话</Text></PressableScale>
+        </View>
+      )}
+
+      {localAgents.length > 0 && (
+        <View style={styles.card}>
+          {localAgents.map((ag, i) => (
+            <DraggableAgentItem
+              key={ag.id}
+              agent={ag}
+              index={i}
+              total={localAgents.length}
+              expanded={expandedAgentId === ag.id}
+              isDraggingAny={isDragging}
+              onToggleExpand={() =>
+                setExpandedAgentId((cur) => (cur === ag.id ? null : ag.id))
+              }
+              onToggleEnabled={(value) => toggleAgentInMenu(ag.id, value)}
+              onDragStart={handleDragStart}
+              onDragStep={handleDragStep}
+              onDragEnd={handleDragEnd}
+              onUpdateAgent={(patch) => updateAgentConfig(ag.id, patch)}
+              ui={ui}
+              styles={styles}
+            />
+          ))}
+        </View>
+      )}
+
+      <Text style={styles.heading}>多 Agent 编排模板</Text>
+      <View style={styles.card}>
+        <PressableScale
+          style={styles.row}
+          scaleTo={0.98}
+          onPress={() => setShowPipelineSheet(true)}
+        >
+          <View style={{ flex: 1 }}>
+            <Text style={styles.name}>管理固定编排模板与步骤模型</Text>
+            <Text style={styles.detail}>
+              已沉淀 {snapshot?.pipelines.length ?? 0} 个模板
+            </Text>
+          </View>
+          <AppIcon name="chevronRight" size={17} color={ui.textMuted} />
+        </PressableScale>
+      </View>
 
       <Text style={styles.heading}>主机</Text>
       <View style={styles.card}>
@@ -248,6 +697,12 @@ export function ConfigScreen({ onAddAnotherHost }: { onAddAnotherHost: () => voi
         </View>
       </View>
       </Pressable>
+
+      <PipelineSheet
+        visible={showPipelineSheet}
+        initialCwd={snapshot?.recentDirs[0] ?? '~'}
+        onClose={() => setShowPipelineSheet(false)}
+      />
     </ScrollView>
   );
 }
@@ -264,13 +719,105 @@ const createStyles = (ui: UiColors) => StyleSheet.create({
   selected: { backgroundColor: ui.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: ui.borderStrong },
   choiceName: { ...TYPOGRAPHY.bodyMedium, color: ui.textSecondary },
   card: { backgroundColor: ui.surface, paddingHorizontal: 14, borderRadius: RADIUS.lg, ...cardElevation(ui) },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 56, paddingVertical: 6 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 58, paddingVertical: 6 },
   rule: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: ui.border },
   button: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   sample: { width: 22, height: 22, borderRadius: 7, borderWidth: 2, marginRight: 6 },
-  name: { ...TYPOGRAPHY.body, color: ui.text },
+  dragHandle: {
+    width: 30,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 3.5,
+  },
+  gripBar: {
+    width: 16,
+    height: 2,
+    borderRadius: 1,
+    backgroundColor: ui.textMuted,
+    opacity: 0.75,
+  },
+  agentMainTap: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    minHeight: 44,
+  },
+  agentConfigPanel: {
+    paddingBottom: 14,
+    paddingTop: 4,
+    paddingLeft: 4,
+    paddingRight: 2,
+  },
+  configLabel: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: ui.textMuted,
+    marginBottom: 6,
+  },
+  dropdownTrigger: {
+    minHeight: 42,
+    borderRadius: RADIUS.md,
+    borderWidth: 1,
+    borderColor: ui.border,
+    backgroundColor: ui.bg,
+    paddingHorizontal: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  dropdownTriggerText: { fontSize: 14, color: ui.text, fontWeight: '500', flex: 1 },
+  dropdownMenu: {
+    marginTop: 6,
+    backgroundColor: ui.bg,
+    borderRadius: RADIUS.md,
+    borderWidth: 1,
+    borderColor: ui.border,
+    padding: 6,
+    gap: 4,
+  },
+  dropdownItem: {
+    minHeight: 40,
+    borderRadius: RADIUS.sm,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  dropdownItemText: { fontSize: 14, color: ui.text, fontWeight: '500' },
+  dropdownItemDesc: { fontSize: 12, color: ui.textMuted, marginTop: 1 },
+  customInlineRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 4,
+  },
+  inlineInput: {
+    minHeight: 38,
+    borderRadius: RADIUS.sm,
+    backgroundColor: ui.surface,
+    borderWidth: 1,
+    borderColor: ui.border,
+    paddingHorizontal: 10,
+    color: ui.text,
+    fontSize: 13.5,
+  },
+  inlineSaveBtn: {
+    minHeight: 38,
+    paddingHorizontal: 12,
+    borderRadius: RADIUS.sm,
+    backgroundColor: ui.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  inlineSaveText: { color: ui.onPrimary, fontSize: 13, fontWeight: '700' },
+  name: { ...TYPOGRAPHY.body, color: ui.text, fontWeight: '600' },
   text: { ...TYPOGRAPHY.body, color: ui.text, flex: 1 },
   link: { ...TYPOGRAPHY.bodyMedium, color: ui.accentText },
   detail: { ...TYPOGRAPHY.caption, color: ui.textMuted },
-  input: { minHeight: 48, borderRadius: 10, backgroundColor: ui.surfaceElevated, paddingHorizontal: 12, marginTop: 10, color: ui.text, fontSize: 16 },
+  input: { minHeight: 46, borderRadius: 10, backgroundColor: ui.surfaceElevated, paddingHorizontal: 12, color: ui.text, fontSize: 15 },
 });

@@ -163,8 +163,9 @@ export function buildDefaultPipelines(): PipelineTemplate[] {
     {
       pipelineId: 'pipe_claude_to_codex_review',
       name: 'Claude 编码实现 → Codex 独立审查与单测',
-      description: '参考 OC/OpenClaw 链路式编排：第 1 棒由 Claude 完成方案与代码，自动提取 Handoff 摘要与 Git Diff 交由 Codex 审查补测。',
+      description: '第 1 棒由 Claude 完成方案与代码，自动提取 Handoff 摘要与 Git Diff 交由 Codex 审查补测。',
       autoAdvance: false,
+      isBuiltin: true,
       steps: [
         {
           stepIndex: 0,
@@ -185,6 +186,7 @@ export function buildDefaultPipelines(): PipelineTemplate[] {
       name: 'OC 快速检索定位 → Claude 深度重构',
       description: '先使用 OpenCode 快速梳理代码链路与受影响文件清单，再一键移交 Claude 执行精准重构。',
       autoAdvance: false,
+      isBuiltin: true,
       steps: [
         {
           stepIndex: 0,

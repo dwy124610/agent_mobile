@@ -735,6 +735,15 @@ export class AgentMobileHostDaemon {
           break;
         }
 
+        case 'config.savePipelines': {
+          const { pipelines } = p as { pipelines: HostPersistedState['pipelines'] };
+          this.state.pipelines = pipelines;
+          this.persistState();
+          this.broadcastSnapshot();
+          result = { pipelines: this.state.pipelines };
+          break;
+        }
+
         case 'session.listByAgent': {
           const { agentId, includeHistory } = p as { agentId: string; includeHistory: boolean };
           const active = this.ptyMgr.listSummaries(agentId);
@@ -757,6 +766,8 @@ export class AgentMobileHostDaemon {
             cwd: string;
             title?: string;
             customCommand?: string;
+            launchArgs?: string[];
+            model?: string;
             accountSlotId?: string;
             worktreeBranch?: string;
             initialPrompt?: string;
@@ -1034,7 +1045,7 @@ export class AgentMobileHostDaemon {
         }
 
         case 'quota.refresh': {
-          const analytics = await this.accountMgr.computeUsageAnalytics('today');
+          const analytics = await this.accountMgr.computeUsageAnalytics('today', undefined, true);
           this.broadcastSnapshot();
           result = { accounts: this.state.accounts, todayTotals: analytics.totals };
           break;

@@ -11,6 +11,8 @@ export const agentProfileConfigSchema = z.object({
   sortOrder: z.number().int().min(0),
   command: z.string().min(1).max(256),
   defaultArgs: z.array(z.string()),
+  defaultModel: z.string().max(128).optional(),
+  defaultLaunchPreset: z.string().max(48).optional(),
   envOverrides: z.record(z.string(), z.string()).optional(),
   installedOnHost: z.boolean(),
   resolvedBinaryPath: z.string().optional(),
@@ -138,6 +140,8 @@ export type ExtractedSkillDraft = z.infer<typeof extractedSkillDraftSchema>;
 export const pipelineStepSchema = z.object({
   stepIndex: z.number().int().nonnegative(),
   agentId: z.string(),
+  model: z.string().max(128).optional(),
+  launchArgs: z.array(z.string()).optional(),
   roleTitle: z.string(),
   promptTemplate: z.string(),
 });
@@ -147,6 +151,7 @@ export const pipelineTemplateSchema = z.object({
   name: z.string(),
   description: z.string(),
   autoAdvance: z.boolean(),
+  isBuiltin: z.boolean().optional(),
   steps: z.array(pipelineStepSchema).min(2).max(5),
 });
 export type PipelineTemplate = z.infer<typeof pipelineTemplateSchema>;

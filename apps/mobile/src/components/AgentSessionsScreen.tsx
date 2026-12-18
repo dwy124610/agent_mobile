@@ -15,10 +15,6 @@ import {
 import Animated, {
   FadeOut,
   LinearTransition,
-  interpolate,
-  useAnimatedScrollHandler,
-  useAnimatedStyle,
-  useSharedValue,
 } from 'react-native-reanimated';
 import type {
   AgentAccountSlot,
@@ -27,6 +23,12 @@ import type {
   PipelineRunState,
   TerminalSessionSummary,
 } from '@agent-mobile/protocol';
+import {
+  detectLaunchPresetId,
+  formatModelLabel,
+  getLaunchPresetsForAgent,
+  getModelPresetsForAgent,
+} from '../agentPresets';
 import { useStableSafeAreaInsets } from '../layoutHooks';
 import { enterUp, haptic } from '../motion';
 import { EMPTY_HISTORY_LIST, useAgentMobileStore } from '../store';
@@ -45,6 +47,7 @@ import {
 } from '../sessionFormat';
 import { AppIcon } from './AppIcons';
 import { DirectoryTreePicker } from './DirectoryTreePicker';
+import { PipelineSheet } from './PipelineSheet';
 import { PressableScale, PulseDot, Sheet } from './motion';
 
 export function AgentSessionsScreen({
@@ -57,20 +60,6 @@ export function AgentSessionsScreen({
   const { ui } = useAppTheme();
   const insets = useStableSafeAreaInsets();
   const styles = useMemo(() => createStyles(ui), [ui]);
-
-  const scrollY = useSharedValue(0);
-  const scrollHandler = useAnimatedScrollHandler({
-    onScroll: (e) => {
-      'worklet';
-      scrollY.value = e.contentOffset.y;
-    },
-  });
-  const headerHairlineStyle = useAnimatedStyle(() => {
-    'worklet';
-    return {
-      opacity: interpolate(scrollY.value, [0, 12], [0, 1], 'clamp'),
-    };
-  });
 
   const snapshot = useAgentMobileStore((s) => s.snapshot);
   const hostOnline = useAgentMobileStore((s) => s.hostOnline);
@@ -95,11 +84,14 @@ export function AgentSessionsScreen({
   const [useWorktree, setUseWorktree] = useState(false);
   const [worktreeBranch, setWorktreeBranch] = useState('');
   const [selectedSlotId, setSelectedSlotId] = useState<string | undefined>(undefined);
-  const [initialPrompt, setInitialPrompt] = useState('');
-  const [pipelineGoal, setPipelineGoal] = useState('');
-  const [selectedPipelineId, setSelectedPipelineId] = useState(
-    snapshot?.pipelines[0]?.pipelineId ?? 'pipe_claude_to_codex_review',
+  const [selectedLaunchArgs, setSelectedLaunchArgs] = useState<string[]>(agent.defaultArgs ?? []);
+  const [selectedLaunchPresetId, setSelectedLaunchPresetId] = useState<string>(() =>
+    detectLaunchPresetId(agent.id, agent.defaultArgs ?? [], agent.defaultLaunchPreset),
   );
+  const [selectedModel, setSelectedModel] = useState<string>(agent.defaultModel ?? '');
+  const [launchDropdownOpen, setLaunchDropdownOpen] = useState(false);
+  const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
+  const [initialPrompt, setInitialPrompt] = useState('');
 
   // Fetch active agent history on mount / tab switch / reconnect without storming all agents on every snapshot revision
   useEffect(() => {
@@ -165,11 +157,21 @@ export function AgentSessionsScreen({
     );
   };
 
+  const launchPresets = useMemo(() => getLaunchPresetsForAgent(agent.id), [agent.id]);
+  const modelPresets = useMemo(() => getModelPresetsForAgent(agent.id), [agent.id]);
+
   const openNewSessionSheet = () => {
     Keyboard.dismiss();
     const startDir = snapshot?.recentDirs[0] ?? '~';
     setCwdInput(startDir);
     setSelectedSlotId(defaultAccount?.slotId);
+    setSelectedLaunchArgs(agent.defaultArgs ?? []);
+    setSelectedLaunchPresetId(
+      detectLaunchPresetId(agent.id, agent.defaultArgs ?? [], agent.defaultLaunchPreset),
+    );
+    setSelectedModel(agent.defaultModel ?? '');
+    setLaunchDropdownOpen(false);
+    setModelDropdownOpen(false);
     setShowCreateModal(true);
   };
 
@@ -192,6 +194,8 @@ export function AgentSessionsScreen({
         agentId: agent.id,
         cwd: cwdInput.trim() || '~',
         accountSlotId: selectedSlotId,
+        launchArgs: selectedLaunchArgs,
+        model: selectedModel.trim() || undefined,
         worktreeBranch: useWorktree && worktreeBranch.trim() ? worktreeBranch.trim() : undefined,
         initialPrompt: initialPrompt.trim() || undefined,
         cols: 72,
@@ -268,88 +272,14 @@ export function AgentSessionsScreen({
       });
   };
 
-  const handleStartPipeline = async () => {
-    if (launching.current || !pipelineGoal.trim()) return;
-    Keyboard.dismiss();
-    launching.current = true;
-    setLaunchingKey('pipeline');
-    haptic.light();
-    try {
-      const res = await callRpc<{ pipelineRun: PipelineRunState }>('pipeline.start', {
-        pipelineId: selectedPipelineId,
-        cwd: cwdInput.trim() || snapshot?.recentDirs[0] || '~',
-        initialGoal: pipelineGoal.trim(),
-      });
-      setShowPipelineModal(false);
-      setPipelineGoal('');
-      if (res.pipelineRun.activeSessionId) {
-        openSessionWorkspace(res.pipelineRun.activeSessionId);
-      }
-    } catch (err) {
-      Alert.alert('启动失败', err instanceof Error ? err.message : '');
-    } finally {
-      launching.current = false;
-      setLaunchingKey(null);
-    }
-  };
-
   const tabsRef = React.useRef<React.ComponentRef<typeof ScrollView>>(null);
   const activePipelines = (snapshot?.activePipelines ?? []).filter((p) => p.status !== 'completed');
+  const selectedLaunchLabel =
+    launchPresets.find((p) => p.id === selectedLaunchPresetId)?.label ??
+    (selectedLaunchArgs.length > 0 ? `自定义 (${selectedLaunchArgs.join(' ')})` : '标准模式');
 
   return (
     <View style={styles.root}>
-      <View style={styles.pageHeader}>
-        <View style={styles.headerTopRow}>
-          <View style={styles.titleWrap}>
-            <Text style={styles.pageTitle} numberOfLines={1}>会话</Text>
-          </View>
-          <View style={styles.rowCenter}>
-            <PressableScale
-              style={styles.outlineBtn}
-              activeOpacity={0.78}
-              onPress={openPipelineSheet}
-            >
-              <AppIcon name="workflow" size={15} color={ui.textSecondary} />
-              <Text style={styles.outlineBtnText}>编排</Text>
-            </PressableScale>
-            {activeSessions.length > 0 && <PressableScale
-              style={[styles.newBtn, { backgroundColor: ui.primary }]}
-              activeOpacity={0.85}
-              onPress={openNewSessionSheet}
-            >
-              <AppIcon name="plus" size={15} color="#FFFFFF" />
-              <Text style={styles.newBtnText}>新建</Text>
-            </PressableScale>}
-          </View>
-        </View>
-
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} ref={tabsRef}
-          contentInsetAdjustmentBehavior="never" automaticallyAdjustContentInsets={false}
-          contentContainerStyle={styles.agentTabs} style={{ flexGrow: 0 }}>
-          {enabled.map(item => {
-            const selected = item.id === agent.id;
-            const running = snapshot?.sessions.filter(s => s.agentId === item.id && s.status !== 'exited') ?? [];
-            const waiting = running.filter(s => s.status === 'waiting_input').length;
-            const hasExternalActive = (historyByAgent[item.id] ?? EMPTY_HISTORY_LIST).some(h => h.externallyActive);
-            return (
-              <PressableScale key={item.id} accessibilityRole="tab" accessibilityState={{ selected }}
-                accessibilityLabel={item.displayName} onLayout={e => {
-                  if (selected) tabsRef.current?.scrollTo({ x: Math.max(0, e.nativeEvent.layout.x - 100), animated: false });
-                }}
-                onPress={() => setActiveTab({ kind: 'agent', agentId: item.id })}
-                style={[styles.agentTab, selected && { borderBottomColor: ui.accentText }]}>
-                <Text numberOfLines={1} style={[TYPOGRAPHY.bodyMedium, { color: selected ? ui.accentText : ui.textMuted }]}>
-                  {item.shortLabel}
-                </Text>
-                {waiting > 0 ? <Text style={styles.pending}>{waiting}</Text> :
-                  (running.length > 0 || hasExternalActive) ? <View style={styles.readyDot} /> : null}
-              </PressableScale>
-            );
-          })}
-        </ScrollView>
-        <Animated.View style={[styles.headerHairline, headerHairlineStyle]} />
-      </View>
-
       <Animated.ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
@@ -358,8 +288,6 @@ export function AgentSessionsScreen({
         showsVerticalScrollIndicator={false}
         keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
-        scrollEventThrottle={16}
-        onScroll={scrollHandler}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -368,28 +296,92 @@ export function AgentSessionsScreen({
           />
         }
       >
+        <View style={styles.pageHeader}>
+          <View style={styles.headerTopRow}>
+            <View style={styles.titleWrap}>
+              <Text style={styles.pageTitle} numberOfLines={1}>会话</Text>
+            </View>
+            <View style={styles.rowCenter}>
+              <PressableScale
+                style={styles.outlineBtn}
+                activeOpacity={0.78}
+                onPress={openPipelineSheet}
+              >
+                <AppIcon name="workflow" size={15} color={ui.textSecondary} />
+                <Text style={styles.outlineBtnText}>编排</Text>
+              </PressableScale>
+              {activeSessions.length > 0 && <PressableScale
+                style={[styles.newBtn, { backgroundColor: ui.primary }]}
+                activeOpacity={0.85}
+                onPress={openNewSessionSheet}
+              >
+                <AppIcon name="plus" size={15} color="#FFFFFF" />
+                <Text style={styles.newBtnText}>新建</Text>
+              </PressableScale>}
+            </View>
+          </View>
+
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} ref={tabsRef}
+            contentInsetAdjustmentBehavior="never" automaticallyAdjustContentInsets={false}
+            contentContainerStyle={styles.agentTabs} style={{ flexGrow: 0 }}>
+            {enabled.map(item => {
+              const selected = item.id === agent.id;
+              const running = snapshot?.sessions.filter(s => s.agentId === item.id && s.status !== 'exited') ?? [];
+              const waiting = running.filter(s => s.status === 'waiting_input').length;
+              const hasExternalActive = (historyByAgent[item.id] ?? EMPTY_HISTORY_LIST).some(h => h.externallyActive);
+              return (
+                <PressableScale key={item.id} accessibilityRole="tab" accessibilityState={{ selected }}
+                  accessibilityLabel={item.displayName} onLayout={e => {
+                    if (selected) tabsRef.current?.scrollTo({ x: Math.max(0, e.nativeEvent.layout.x - 100), animated: false });
+                  }}
+                  onPress={() => setActiveTab({ kind: 'agent', agentId: item.id })}
+                  style={[styles.agentTab, selected && { borderBottomColor: ui.accentText }]}>
+                  <Text numberOfLines={1} style={[TYPOGRAPHY.bodyMedium, { color: selected ? ui.accentText : ui.textMuted }]}>
+                    {item.shortLabel}
+                  </Text>
+                  {waiting > 0 ? <Text style={styles.pending}>{waiting}</Text> :
+                    (running.length > 0 || hasExternalActive) ? <View style={styles.readyDot} /> : null}
+                </PressableScale>
+              );
+            })}
+          </ScrollView>
+        </View>
+
         {defaultAccount && <PressableScale style={styles.accountStrip} scaleTo={0.98} onPress={() => setActiveTab({ kind: 'quota' })}>
           <Text numberOfLines={1} style={styles.accountStripText}>{defaultAccount.label}</Text>
           {!!fiveHourWindow && <Text style={styles.accountLink}>{fiveHourWindow.label} 剩余 {Math.max(0, 100 - fiveHourWindow.usedPercent).toFixed(0)}%</Text>}
           <AppIcon name="chevronRight" size={16} color={ui.textMuted} />
         </PressableScale>}
-        {activePipelines.map((pipe) => (
-          <View key={pipe.runId} style={styles.pipelineCard}>
-            <View style={styles.rowBetween}>
-              <Text style={styles.pipeTitle} numberOfLines={1}>
-                {pipe.pipelineName} ({pipe.currentStepIndex + 1}/{pipe.totalSteps})
-              </Text>
-              <PressableScale
-                style={styles.approveChip}
-                activeOpacity={0.82}
-                haptic="medium"
-                onPress={() => handleAdvancePipeline(pipe.runId)}
-              >
-                <Text style={styles.approveChipText}>下一棒</Text>
-              </PressableScale>
+        {activePipelines.map((pipe) => {
+          const tpl = snapshot?.pipelines.find((p) => p.pipelineId === pipe.pipelineId);
+          const currentStep = tpl?.steps[pipe.currentStepIndex];
+          const nextStep = tpl?.steps[pipe.currentStepIndex + 1];
+          return (
+            <View key={pipe.runId} style={styles.pipelineCard}>
+              <View style={styles.rowBetween}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.pipeTitle} numberOfLines={1}>
+                    {pipe.pipelineName} ({pipe.currentStepIndex + 1}/{pipe.totalSteps})
+                  </Text>
+                  {!!currentStep && (
+                    <Text style={styles.pipeSub} numberOfLines={1}>
+                      当前：{currentStep.roleTitle}
+                      {nextStep ? ` → 下一步：${nextStep.roleTitle}` : ' · 最后一棒'}
+                    </Text>
+                  )}
+                </View>
+                <PressableScale
+                  style={styles.approveChip}
+                  activeOpacity={0.82}
+                  haptic="medium"
+                  onPress={() => handleAdvancePipeline(pipe.runId)}
+                >
+                  <Text style={styles.approveChipText}>{nextStep ? '下一棒' : '完成'}</Text>
+                </PressableScale>
+              </View>
             </View>
-          </View>
-        ))}
+          );
+        })}
 
         <View style={styles.sectionHeaderRow}>
           <Text style={styles.sectionHeader}>活跃会话</Text>
@@ -729,6 +721,113 @@ export function AgentSessionsScreen({
               </>
             )}
 
+            <Text style={styles.fieldLabel}>启动方式</Text>
+            <PressableScale
+              style={styles.dropdownTrigger}
+              onPress={() => {
+                Keyboard.dismiss();
+                setLaunchDropdownOpen((v) => !v);
+                setModelDropdownOpen(false);
+              }}
+            >
+              <Text style={styles.dropdownTriggerText} numberOfLines={1}>
+                {selectedLaunchLabel}
+              </Text>
+              <AppIcon
+                name={launchDropdownOpen ? 'chevronDown' : 'chevronRight'}
+                size={15}
+                color={ui.textMuted}
+              />
+            </PressableScale>
+            {launchDropdownOpen && (
+              <View style={styles.dropdownMenu}>
+                {launchPresets.map((preset) => {
+                  const active = selectedLaunchPresetId === preset.id;
+                  return (
+                    <PressableScale
+                      key={preset.id}
+                      style={[styles.dropdownItem, active && { backgroundColor: ui.primarySoft }]}
+                      onPress={() => {
+                        setSelectedLaunchPresetId(preset.id);
+                        setSelectedLaunchArgs(preset.args);
+                        setLaunchDropdownOpen(false);
+                        haptic.selection();
+                      }}
+                    >
+                      <View style={{ flex: 1 }}>
+                        <Text
+                          style={[
+                            styles.dropdownItemTitle,
+                            active && { color: ui.accentText, fontWeight: '700' },
+                          ]}
+                        >
+                          {preset.label}
+                        </Text>
+                        <Text style={styles.dropdownItemDesc}>{preset.description}</Text>
+                      </View>
+                      {active && <AppIcon name="check" size={15} color={ui.accentText} />}
+                    </PressableScale>
+                  );
+                })}
+              </View>
+            )}
+
+            <Text style={styles.fieldLabel}>模型选择</Text>
+            <PressableScale
+              style={styles.dropdownTrigger}
+              onPress={() => {
+                Keyboard.dismiss();
+                setModelDropdownOpen((v) => !v);
+                setLaunchDropdownOpen(false);
+              }}
+            >
+              <Text style={styles.dropdownTriggerText} numberOfLines={1}>
+                {formatModelLabel(agent.id, selectedModel)}
+              </Text>
+              <AppIcon
+                name={modelDropdownOpen ? 'chevronDown' : 'chevronRight'}
+                size={15}
+                color={ui.textMuted}
+              />
+            </PressableScale>
+            {modelDropdownOpen && (
+              <View style={styles.dropdownMenu}>
+                {modelPresets.map((m) => {
+                  const active = selectedModel === m.value;
+                  return (
+                    <PressableScale
+                      key={m.id}
+                      style={[styles.dropdownItem, active && { backgroundColor: ui.primarySoft }]}
+                      onPress={() => {
+                        setSelectedModel(m.value);
+                        setModelDropdownOpen(false);
+                        haptic.selection();
+                      }}
+                    >
+                      <Text
+                        style={[
+                          styles.dropdownItemTitle,
+                          active && { color: ui.accentText, fontWeight: '700' },
+                        ]}
+                      >
+                        {m.label}
+                      </Text>
+                      {active && <AppIcon name="check" size={15} color={ui.accentText} />}
+                    </PressableScale>
+                  );
+                })}
+                <TextInput
+                  style={[styles.modalInput, { marginTop: 6, minHeight: 38, paddingVertical: 6 }]}
+                  value={selectedModel}
+                  onChangeText={setSelectedModel}
+                  placeholder="或输入自定义模型名"
+                  placeholderTextColor={ui.textMuted}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+              </View>
+            )}
+
             <View style={[styles.rowBetween, { marginTop: SPACING.md }]}>
               <Text style={styles.switchLabel}>使用独立 Git Worktree</Text>
               <Switch value={useWorktree} onValueChange={setUseWorktree} />
@@ -780,91 +879,12 @@ export function AgentSessionsScreen({
         </View>
       </Sheet>
 
-      {/* 多 Agent 编排抽屉 */}
-      <Sheet
-        variant="bottom"
+      {/* 多 Agent 编排抽屉（清晰步骤分工 + 沉淀固定模板） */}
+      <PipelineSheet
         visible={showPipelineModal}
+        initialCwd={cwdInput}
         onClose={() => setShowPipelineModal(false)}
-        contentStyle={[styles.modalSheet, { paddingBottom: Math.max(SPACING.xl, insets.bottom) }]}
-      >
-        <View style={styles.rowBetween}>
-          <Text style={styles.modalTitle}>多 Agent 编排</Text>
-          <PressableScale
-            style={styles.modalCloseBtn}
-            onPress={() => setShowPipelineModal(false)}
-          >
-            <AppIcon name="close" size={18} color={ui.textMuted} />
-          </PressableScale>
-        </View>
-
-        <ScrollView
-          style={{ maxHeight: 490 }}
-          showsVerticalScrollIndicator={false}
-          keyboardDismissMode="on-drag"
-          keyboardShouldPersistTaps="handled"
-        >
-          <Pressable accessible={false} onPress={Keyboard.dismiss}>
-            {(snapshot?.pipelines ?? []).map((tpl) => {
-              const selected = selectedPipelineId === tpl.pipelineId;
-              return (
-                <PressableScale
-                  key={tpl.pipelineId}
-                  scaleTo={0.98}
-                  style={[
-                    styles.pipelineOption,
-                    selected && { borderColor: ui.primary, backgroundColor: ui.primarySoft },
-                  ]}
-                  onPress={() => {
-                    Keyboard.dismiss();
-                    setSelectedPipelineId(tpl.pipelineId);
-                  }}
-                >
-                  <Text style={styles.sessionTitle}>{tpl.name}</Text>
-                  <Text style={[TYPOGRAPHY.caption, { color: ui.textMuted, marginTop: 4 }]}>
-                    {tpl.description}
-                  </Text>
-                </PressableScale>
-              );
-            })}
-
-            <Text style={styles.fieldLabel}>工作目录</Text>
-            <DirectoryTreePicker value={cwdInput} onChange={setCwdInput} maxHeight={190} />
-
-            <Text style={styles.fieldLabel}>任务目标</Text>
-            <TextInput
-              style={[styles.modalInput, { minHeight: 76, textAlignVertical: 'top' }]}
-              value={pipelineGoal}
-              onChangeText={setPipelineGoal}
-              placeholder="描述需要接力完成的开发与审查任务"
-              placeholderTextColor={ui.textMuted}
-              multiline
-            />
-          </Pressable>
-        </ScrollView>
-
-        <View style={styles.modalActions}>
-          <PressableScale
-            style={styles.cancelBtn}
-            onPress={() => {
-              Keyboard.dismiss();
-              setShowPipelineModal(false);
-            }}
-          >
-            <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.textSecondary }]}>取消</Text>
-          </PressableScale>
-          <PressableScale
-            style={styles.confirmBtn}
-            disabled={launchingKey === 'pipeline'}
-            onPress={handleStartPipeline}
-          >
-            {launchingKey === 'pipeline' ? (
-              <ActivityIndicator size="small" color={ui.onPrimary} />
-            ) : (
-              <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.onPrimary }]}>启动编排</Text>
-            )}
-          </PressableScale>
-        </View>
-      </Sheet>
+      />
     </View>
   );
 }
@@ -873,20 +893,10 @@ const createStyles = (ui: UiColors) =>
   StyleSheet.create({
     root: { flex: 1, backgroundColor: ui.bg },
     pageHeader: {
-      backgroundColor: ui.bg,
-      paddingHorizontal: SPACING.lg,
-      paddingTop: SPACING.md,
-      paddingBottom: 0,
       gap: 6,
-      position: 'relative',
-    },
-    headerHairline: {
-      position: 'absolute',
-      left: 0,
-      right: 0,
-      bottom: 0,
-      height: StyleSheet.hairlineWidth,
-      backgroundColor: ui.border,
+      marginBottom: SPACING.md,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: ui.border,
     },
     headerTopRow: {
       flexDirection: 'row',
@@ -966,7 +976,8 @@ const createStyles = (ui: UiColors) =>
       borderColor: ui.primary,
       borderWidth: 1,
     },
-    pipeTitle: { color: ui.accentText, fontSize: 14, fontWeight: '700', flex: 1 },
+    pipeTitle: { color: ui.accentText, fontSize: 14, fontWeight: '700' },
+    pipeSub: { color: ui.textSecondary, fontSize: 12, marginTop: 3 },
     compactEmptyCard: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -1198,14 +1209,39 @@ const createStyles = (ui: UiColors) =>
       borderRadius: RADIUS.sm,
     },
     dirChipText: { color: ui.text, fontSize: 13, fontWeight: '500' },
-    pipelineOption: {
-      backgroundColor: ui.bg,
-      borderColor: ui.border,
-      borderWidth: 1,
+    dropdownTrigger: {
+      minHeight: 42,
       borderRadius: RADIUS.md,
-      padding: SPACING.md,
-      marginTop: SPACING.sm,
+      borderWidth: 1,
+      borderColor: ui.border,
+      backgroundColor: ui.bg,
+      paddingHorizontal: 12,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
     },
+    dropdownTriggerText: { fontSize: 14, color: ui.text, fontWeight: '500', flex: 1 },
+    dropdownMenu: {
+      marginTop: 6,
+      backgroundColor: ui.bg,
+      borderRadius: RADIUS.md,
+      borderWidth: 1,
+      borderColor: ui.border,
+      padding: 6,
+      gap: 4,
+    },
+    dropdownItem: {
+      minHeight: 40,
+      borderRadius: RADIUS.sm,
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
+    dropdownItemTitle: { fontSize: 13.5, color: ui.text, fontWeight: '500' },
+    dropdownItemDesc: { fontSize: 11.5, color: ui.textMuted, marginTop: 2 },
     modalActions: {
       flexDirection: 'row',
       gap: SPACING.sm,
