@@ -9,6 +9,7 @@ import {
   generateEd25519KeyPair,
   generateX25519KeyPair,
   hostIdFromSigningPubKey,
+  migrateRelayEndpoint,
   normalizeRelayEndpoints,
   otpHashFromClaimToken,
   parsePairingUri,
@@ -41,7 +42,7 @@ describe('@agent-mobile/protocol crypto & wire', () => {
     expect(() => decryptEnvelope(hostSessionKey, env, 'attacker_id_12345', hostId)).toThrow();
   });
 
-  test('validates Ed25519 relay challenge and pairing URI with am.dyyrjj.xyz', () => {
+  test('validates Ed25519 relay challenge, direct IP default and legacy domain migration', () => {
     const hostSign = generateEd25519KeyPair();
     const hostKem = generateX25519KeyPair();
     const hostId = hostIdFromSigningPubKey(hostSign.publicKey);
@@ -60,8 +61,14 @@ describe('@agent-mobile/protocol crypto & wire', () => {
       name: 'Example-Mac',
     });
     const parsed = parsePairingUri(uri);
-    expect(parsed.relay).toBe('am.dyyrjj.xyz');
+    expect(parsed.relay).toBe('http://121.41.12.23:8790');
     expect(parsed.hostId).toBe(hostId);
+
+    // Migrates retired domain to the direct IP relay while preserving custom endpoints
+    expect(migrateRelayEndpoint('am.dyyrjj.xyz')).toBe('http://121.41.12.23:8790');
+    expect(migrateRelayEndpoint('https://am.dyyrjj.xyz:443/')).toBe('http://121.41.12.23:8790');
+    expect(migrateRelayEndpoint('wss://am.dyyrjj.xyz')).toBe('http://121.41.12.23:8790');
+    expect(migrateRelayEndpoint('relay.custom.example:8443')).toBe('relay.custom.example:8443');
 
     const claimToken = relayClaimTokenFromSecret(qrSecret);
     expect(otpHashFromClaimToken(claimToken).length).toBeGreaterThan(20);
@@ -77,7 +84,14 @@ describe('@agent-mobile/protocol crypto & wire', () => {
     expect(createPairProof(qrSecret, randomId(), device)).not.toBe(proof);
 
     const ep = normalizeRelayEndpoints(DEFAULT_RELAY_DOMAIN);
-    expect(ep.displayHost).toBe('am.dyyrjj.xyz');
-    expect(ep.isSecure).toBe(true);
+    expect(ep.displayHost).toBe('121.41.12.23:8790');
+    expect(ep.httpBase).toBe('http://121.41.12.23:8790');
+    expect(ep.wsBase).toBe('ws://121.41.12.23:8790');
+    expect(ep.isSecure).toBe(false);
+
+    // Bare IPv4 defaults to ws/http while domain names still default to wss/https
+    expect(normalizeRelayEndpoints('121.41.12.23:8790').wsBase).toBe('ws://121.41.12.23:8790');
+    expect(normalizeRelayEndpoints('wss://121.41.12.23:8443').wsBase).toBe('wss://121.41.12.23:8443');
+    expect(normalizeRelayEndpoints('relay.example.com').wsBase).toBe('wss://relay.example.com');
   });
 });

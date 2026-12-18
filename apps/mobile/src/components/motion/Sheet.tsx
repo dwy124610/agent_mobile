@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Keyboard,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -193,7 +194,10 @@ export function Sheet({
           <Pressable
             style={StyleSheet.absoluteFill}
             accessibilityLabel="关闭弹窗"
-            onPress={onClose}
+            onPress={() => {
+              Keyboard.dismiss();
+              onClose();
+            }}
           />
         </Animated.View>
 
@@ -208,9 +212,9 @@ export function Sheet({
           <Animated.View style={[contentStyle, styles.curve, cardAnimStyle]}>
             {isBottom && (
               <GestureDetector gesture={pan}>
-                <View style={styles.grabberArea}>
+                <Pressable accessible={false} style={styles.grabberArea} onPress={Keyboard.dismiss}>
                   <View style={[styles.grabber, { backgroundColor: ui.borderStrong }]} />
-                </View>
+                </Pressable>
               </GestureDetector>
             )}
             {children}

@@ -1,8 +1,11 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 import { randomId } from '@agent-mobile/protocol';
+
+const execFileAsync = promisify(execFile);
 import type {
   AgentProfileConfig,
   DirectoryListing,
@@ -51,6 +54,35 @@ function runGitSafe(cwd: string, args: string[]): string | undefined {
   }
 }
 
+async function runGitSafeAsync(cwd: string, args: string[]): Promise<string | undefined> {
+  try {
+    const { stdout } = await execFileAsync('git', args, {
+      cwd,
+      encoding: 'utf-8',
+      timeout: 3000,
+    });
+    return stdout.trimEnd();
+  } catch {
+    return undefined;
+  }
+}
+
+function hasVisibleSubdir(dirPath: string): boolean {
+  try {
+    for (const name of readdirSync(dirPath)) {
+      if (name.startsWith('.') || name === 'node_modules') continue;
+      try {
+        if (statSync(join(dirPath, name)).isDirectory()) return true;
+      } catch {
+        // ignore unreadable child
+      }
+    }
+  } catch {
+    // ignore permission error
+  }
+  return false;
+}
+
 export class PtySessionManager {
   private readonly hostId: string;
   private readonly dashboardPort: number;
@@ -71,11 +103,56 @@ export class PtySessionManager {
     this.accountMgr = accountMgr;
     this.callbacks = callbacks;
     this.tmuxBin = resolveExecutableOnHost('tmux');
-    this.rssTimer = setInterval(() => this.refreshMemoryMetrics(), 10_000);
+    this.rssTimer = setInterval(() => {
+      void this.refreshMemoryMetricsAsync();
+    }, 10_000);
   }
 
   get isTmuxAvailable(): boolean {
     return Boolean(this.tmuxBin);
+  }
+
+  async getActiveSessionRefs(agentFilter?: string): Promise<{ resumeIds: Set<string>; pids: Set<number> }> {
+    const resumeIds = new Set<string>();
+    const rootPids = new Set<number>();
+    for (const s of this.sessions.values()) {
+      if (s.summary.status === 'exited') continue;
+      if (agentFilter && s.summary.agentId !== agentFilter) continue;
+      if (s.summary.resumeToken) resumeIds.add(s.summary.resumeToken);
+      if (s.proc.pid && s.proc.pid > 0) rootPids.add(s.proc.pid);
+    }
+    const allPids = new Set<number>(rootPids);
+    if (rootPids.size > 0) {
+      try {
+        const { stdout } = await execFileAsync('ps', ['-eo', 'pid=,ppid='], {
+          encoding: 'utf-8',
+          timeout: 1500,
+        });
+        const childrenByParent = new Map<number, number[]>();
+        for (const line of stdout.split('\n')) {
+          const m = line.match(/^\s*(\d+)\s+(\d+)\s*$/);
+          if (!m) continue;
+          const pid = Number(m[1]);
+          const ppid = Number(m[2]);
+          const list = childrenByParent.get(ppid) ?? [];
+          list.push(pid);
+          childrenByParent.set(ppid, list);
+        }
+        const queue = Array.from(rootPids);
+        while (queue.length > 0) {
+          const cur = queue.shift()!;
+          for (const child of childrenByParent.get(cur) ?? []) {
+            if (!allPids.has(child)) {
+              allPids.add(child);
+              queue.push(child);
+            }
+          }
+        }
+      } catch {
+        // ignore ps failure
+      }
+    }
+    return { resumeIds, pids: allPids };
   }
 
   listSummaries(agentFilter?: string): TerminalSessionSummary[] {
@@ -412,7 +489,11 @@ export class PtySessionManager {
     if (cols && rows && (cols !== s.summary.cols || rows !== s.summary.rows)) {
       this.resizeSession(sessionId, cols, rows);
     }
-    const replayChunk = s.ring.readSince(sessionId, lastKnownOffset);
+    const replayChunk = s.ring.readSince(
+      sessionId,
+      lastKnownOffset,
+      lastKnownOffset === undefined ? 65_536 : undefined,
+    );
     s.subscribers.set(mobileId, { ack: replayChunk.startOffset, sent: replayChunk.endOffset });
     return {
       summary: { ...s.summary, latestOffset: s.ring.latestOffset },
@@ -556,6 +637,26 @@ export class PtySessionManager {
       : undefined;
     const branches = branchesOut ? branchesOut.split('\n').filter(Boolean).slice(0, 30) : [];
 
+    const subdirs = this.scanSubdirs(currentPath);
+    return { currentPath, parentPath, isGitRepo, currentBranch, branches, subdirs };
+  }
+
+  async listDirectoriesAsync(basePath?: string): Promise<DirectoryListing> {
+    const home = homedir();
+    const rawTarget = basePath ? basePath.replace(/^~(?=$|\/)/, home) : home;
+    const currentPath = existsSync(rawTarget) ? resolve(rawTarget) : home;
+    const parentPath = dirname(currentPath) !== currentPath ? dirname(currentPath) : undefined;
+    const subdirs = this.scanSubdirs(currentPath);
+    const currentBranch = await runGitSafeAsync(currentPath, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    const isGitRepo = Boolean(currentBranch);
+    const branchesOut = isGitRepo
+      ? await runGitSafeAsync(currentPath, ['branch', '--format=%(refname:short)'])
+      : undefined;
+    const branches = branchesOut ? branchesOut.split('\n').filter(Boolean).slice(0, 30) : [];
+    return { currentPath, parentPath, isGitRepo, currentBranch, branches, subdirs };
+  }
+
+  private scanSubdirs(currentPath: string): DirectoryListing['subdirs'] {
     const subdirs: DirectoryListing['subdirs'] = [];
     try {
       for (const name of readdirSync(currentPath)) {
@@ -567,6 +668,7 @@ export class PtySessionManager {
               name,
               path: subFull,
               isGitRepo: existsSync(join(subFull, '.git')),
+              hasSubdirs: hasVisibleSubdir(subFull),
             });
           }
         } catch {
@@ -577,7 +679,7 @@ export class PtySessionManager {
       // ignore
     }
     subdirs.sort((a, b) => Number(b.isGitRepo) - Number(a.isGitRepo) || a.name.localeCompare(b.name));
-    return { currentPath, parentPath, isGitRepo, currentBranch, branches, subdirs: subdirs.slice(0, 60) };
+    return subdirs.slice(0, 100);
   }
 
   getGitDiff(sessionId: string): GitDiffFileItem[] {
@@ -607,21 +709,31 @@ export class PtySessionManager {
     return items;
   }
 
-  private refreshMemoryMetrics(): void {
-    for (const s of this.sessions.values()) {
-      if (s.summary.status === 'exited') continue;
-      try {
-        const out = execFileSync('ps', ['-o', 'rss=', '-p', String(s.proc.pid)], {
-          encoding: 'utf-8',
-          stdio: ['ignore', 'pipe', 'ignore'],
-        }).trimEnd();
-        const kb = Number(out);
-        if (Number.isFinite(kb) && kb > 0) {
+  private async refreshMemoryMetricsAsync(): Promise<void> {
+    const active = Array.from(this.sessions.values()).filter(
+      (s) => s.summary.status !== 'exited' && s.proc.pid && s.proc.pid > 0,
+    );
+    if (active.length === 0) return;
+    const pids = active.map((s) => String(s.proc.pid)).join(',');
+    try {
+      const { stdout } = await execFileAsync('ps', ['-o', 'pid=,rss=', '-p', pids], {
+        encoding: 'utf-8',
+        timeout: 2000,
+      });
+      const rssByPid = new Map<number, number>();
+      for (const line of stdout.split('\n')) {
+        const m = line.match(/^\s*(\d+)\s+(\d+)\s*$/);
+        if (!m) continue;
+        rssByPid.set(Number(m[1]), Number(m[2]));
+      }
+      for (const s of active) {
+        const kb = rssByPid.get(s.proc.pid);
+        if (kb && Number.isFinite(kb) && kb > 0) {
           s.summary.memoryRssMb = Math.max(1, Math.round(kb / 1024));
         }
-      } catch {
-        // ignore exited process
       }
+    } catch {
+      // ignore exited process
     }
   }
 

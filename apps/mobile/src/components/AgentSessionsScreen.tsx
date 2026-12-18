@@ -1,6 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
+  Keyboard,
+  Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -20,7 +23,6 @@ import Animated, {
 import type {
   AgentAccountSlot,
   AgentProfileConfig,
-  DirectoryListing,
   HistoricalSessionEntry,
   PipelineRunState,
   TerminalSessionSummary,
@@ -42,6 +44,7 @@ import {
   formatReadableSessionTitle,
 } from '../sessionFormat';
 import { AppIcon } from './AppIcons';
+import { DirectoryTreePicker } from './DirectoryTreePicker';
 import { PressableScale, PulseDot, Sheet } from './motion';
 
 export function AgentSessionsScreen({
@@ -70,20 +73,25 @@ export function AgentSessionsScreen({
   });
 
   const snapshot = useAgentMobileStore((s) => s.snapshot);
+  const hostOnline = useAgentMobileStore((s) => s.hostOnline);
   const historyByAgent = useAgentMobileStore((s) => s.historyByAgent);
+  const historyLoading = useAgentMobileStore((s) => Boolean(s.historyLoadingByAgent[agent.id]));
+  const historyLoaded = useAgentMobileStore((s) => Boolean(s.historyLoadedByAgent[agent.id]));
   const rawHistory = historyByAgent[agent.id];
   const history = rawHistory ?? EMPTY_HISTORY_LIST;
   const loadHistory = useAgentMobileStore((s) => s.loadHistoryForAgent);
+  const upsertSessionSummary = useAgentMobileStore((s) => s.upsertSessionSummary);
   const openSessionWorkspace = useAgentMobileStore((s) => s.openSessionWorkspace);
   const setActiveTab = useAgentMobileStore((s) => s.setActiveTab);
   const callRpc = useAgentMobileStore((s) => s.callRpc);
 
   const [refreshing, setRefreshing] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const launching = React.useRef(false);
+  const [launchingKey, setLaunchingKey] = useState<string | null>(null);
+  const launching = useRef(false);
+  const prewarmedRef = useRef(false);
   const [showPipelineModal, setShowPipelineModal] = useState(false);
   const [cwdInput, setCwdInput] = useState(snapshot?.recentDirs[0] ?? '~');
-  const [dirListing, setDirListing] = useState<DirectoryListing | null>(null);
   const [useWorktree, setUseWorktree] = useState(false);
   const [worktreeBranch, setWorktreeBranch] = useState('');
   const [selectedSlotId, setSelectedSlotId] = useState<string | undefined>(undefined);
@@ -93,26 +101,42 @@ export function AgentSessionsScreen({
     snapshot?.pipelines[0]?.pipelineId ?? 'pipe_claude_to_codex_review',
   );
 
+  // Fetch active agent history on mount / tab switch / reconnect without storming all agents on every snapshot revision
   useEffect(() => {
-    loadHistory(agent.id);
-    const others = (snapshot?.agents ?? []).filter(
-      (a) => a.enabledInTabBar && a.supportsResumeHistory && a.id !== agent.id && !historyByAgent[a.id],
-    );
-    for (const other of others) {
-      void loadHistory(other.id);
+    if (!hostOnline) return;
+    void loadHistory(agent.id, !historyLoaded);
+    if (!prewarmedRef.current && snapshot?.agents) {
+      prewarmedRef.current = true;
+      const others = snapshot.agents.filter(
+        (a) => a.enabledInTabBar && a.supportsResumeHistory && a.id !== agent.id,
+      );
+      const timers = others.map((other, idx) =>
+        setTimeout(() => {
+          void loadHistory(other.id);
+        }, 250 * (idx + 1)),
+      );
+      return () => timers.forEach(clearTimeout);
     }
-  }, [agent.id, snapshot?.revision, loadHistory]);
+  }, [agent.id, hostOnline, loadHistory]);
 
   const enabled = (snapshot?.agents ?? []).filter(a => a.enabledInTabBar).sort((a, b) => a.sortOrder - b.sortOrder);
   const activeSessions = (snapshot?.sessions ?? [])
     .filter(s => s.agentId === agent.id && s.status !== 'exited')
     .sort((a, b) => Number(b.status === 'waiting_input') - Number(a.status === 'waiting_input'));
+  const activeResumeIds = useMemo(
+    () => new Set(activeSessions.map((s) => s.resumeToken).filter((t): t is string => Boolean(t))),
+    [activeSessions],
+  );
   const agentAccounts = (snapshot?.accounts ?? []).filter((a) => a.agentId === agent.id);
   const defaultAccount = agentAccounts.find((a) => a.isDefaultActive) ?? agentAccounts[0];
   const fiveHourWindow = defaultAccount?.quotaWindows[0];
 
-  const externalActiveSessions = history.filter((h) => h.externallyActive);
-  const pastHistorySessions = history.filter((h) => !h.externallyActive);
+  const dedupedHistory = useMemo(
+    () => history.filter((h) => !activeResumeIds.has(h.resumeId)),
+    [history, activeResumeIds],
+  );
+  const externalActiveSessions = dedupedHistory.filter((h) => h.externallyActive);
+  const pastHistorySessions = dedupedHistory.filter((h) => !h.externallyActive);
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -123,7 +147,7 @@ export function AgentSessionsScreen({
             useAgentMobileStore.setState({ snapshot: snap as NonNullable<typeof snapshot> });
           }
         }),
-        loadHistory(agent.id),
+        loadHistory(agent.id, true),
       ]);
     } finally {
       setRefreshing(false);
@@ -141,34 +165,28 @@ export function AgentSessionsScreen({
     );
   };
 
-  const openNewSessionSheet = async () => {
+  const openNewSessionSheet = () => {
+    Keyboard.dismiss();
     const startDir = snapshot?.recentDirs[0] ?? '~';
     setCwdInput(startDir);
     setSelectedSlotId(defaultAccount?.slotId);
     setShowCreateModal(true);
-    try {
-      const listing = await callRpc<DirectoryListing>('fs.listDirs', { basePath: startDir });
-      setDirListing(listing);
-      setCwdInput(listing.currentPath);
-    } catch {
-      // ignore offline
-    }
   };
 
-  const browseToDir = async (targetPath: string) => {
-    setCwdInput(targetPath);
-    try {
-      const listing = await callRpc<DirectoryListing>('fs.listDirs', { basePath: targetPath });
-      setDirListing(listing);
-      setCwdInput(listing.currentPath);
-    } catch {
-      // ignore
+  const openPipelineSheet = () => {
+    Keyboard.dismiss();
+    if (!cwdInput || cwdInput === '~') {
+      setCwdInput(snapshot?.recentDirs[0] ?? '~');
     }
+    setShowPipelineModal(true);
   };
 
   const handleCreateSession = async () => {
     if (launching.current) return;
+    Keyboard.dismiss();
     launching.current = true;
+    setLaunchingKey('create');
+    haptic.light();
     try {
       const res = await callRpc<{ session: TerminalSessionSummary }>('session.create', {
         agentId: agent.id,
@@ -179,6 +197,7 @@ export function AgentSessionsScreen({
         cols: 72,
         rows: 30,
       });
+      upsertSessionSummary(res.session);
       setShowCreateModal(false);
       setInitialPrompt('');
       setWorktreeBranch('');
@@ -188,12 +207,16 @@ export function AgentSessionsScreen({
       Alert.alert('启动失败', err instanceof Error ? err.message : '无法启动会话');
     } finally {
       launching.current = false;
+      setLaunchingKey(null);
     }
   };
 
   const handleResumeHistory = async (item: HistoricalSessionEntry, displayTitle: string) => {
     if (launching.current) return;
+    Keyboard.dismiss();
     launching.current = true;
+    setLaunchingKey(item.resumeId);
+    haptic.selection();
     try {
       const res = await callRpc<{ session: TerminalSessionSummary }>('session.resume', {
         agentId: agent.id,
@@ -205,11 +228,14 @@ export function AgentSessionsScreen({
         cols: 72,
         rows: 30,
       });
+      upsertSessionSummary(res.session);
+      haptic.success();
       openSessionWorkspace(res.session.sessionId);
     } catch (err) {
       Alert.alert('恢复失败', err instanceof Error ? err.message : '无法恢复历史会话');
     } finally {
       launching.current = false;
+      setLaunchingKey(null);
     }
   };
 
@@ -244,7 +270,10 @@ export function AgentSessionsScreen({
 
   const handleStartPipeline = async () => {
     if (launching.current || !pipelineGoal.trim()) return;
+    Keyboard.dismiss();
     launching.current = true;
+    setLaunchingKey('pipeline');
+    haptic.light();
     try {
       const res = await callRpc<{ pipelineRun: PipelineRunState }>('pipeline.start', {
         pipelineId: selectedPipelineId,
@@ -260,6 +289,7 @@ export function AgentSessionsScreen({
       Alert.alert('启动失败', err instanceof Error ? err.message : '');
     } finally {
       launching.current = false;
+      setLaunchingKey(null);
     }
   };
 
@@ -277,7 +307,7 @@ export function AgentSessionsScreen({
             <PressableScale
               style={styles.outlineBtn}
               activeOpacity={0.78}
-              onPress={() => setShowPipelineModal(true)}
+              onPress={openPipelineSheet}
             >
               <AppIcon name="workflow" size={15} color={ui.textSecondary} />
               <Text style={styles.outlineBtnText}>编排</Text>
@@ -326,6 +356,8 @@ export function AgentSessionsScreen({
         contentInsetAdjustmentBehavior="never"
         automaticallyAdjustContentInsets={false}
         showsVerticalScrollIndicator={false}
+        keyboardDismissMode="on-drag"
+        keyboardShouldPersistTaps="handled"
         scrollEventThrottle={16}
         onScroll={scrollHandler}
         refreshControl={
@@ -554,7 +586,11 @@ export function AgentSessionsScreen({
                         </View>
                       </View>
                       <View style={[styles.resumePill, { backgroundColor: ui.successSoft }]}>
-                        <Text style={[styles.resumeLink, { color: ui.success }]}>继续</Text>
+                        {launchingKey === h.resumeId ? (
+                          <ActivityIndicator size="small" color={ui.success} />
+                        ) : (
+                          <Text style={[styles.resumeLink, { color: ui.success }]}>继续</Text>
+                        )}
                       </View>
                     </PressableScale>
                   </Animated.View>
@@ -570,7 +606,14 @@ export function AgentSessionsScreen({
               <Text style={styles.sectionHeader}>历史会话</Text>
               <Text style={styles.sectionCount}>{pastHistorySessions.length}</Text>
             </View>
-            {pastHistorySessions.length === 0 ? (
+            {!historyLoaded && historyLoading ? (
+              <View style={styles.emptyHistoryBox}>
+                <View style={styles.rowCenter}>
+                  <ActivityIndicator size="small" color={ui.primary} />
+                  <Text style={styles.compactEmptyText}>正在加载 {agent.shortLabel} 会话…</Text>
+                </View>
+              </View>
+            ) : pastHistorySessions.length === 0 ? (
               <View style={styles.emptyHistoryBox}>
                 <Text style={styles.compactEmptyText}>暂无 {agent.shortLabel} 历史会话</Text>
               </View>
@@ -610,7 +653,11 @@ export function AgentSessionsScreen({
                           </View>
                         </View>
                         <View style={styles.resumePill}>
-                          <Text style={styles.resumeLink}>恢复</Text>
+                          {launchingKey === h.resumeId ? (
+                            <ActivityIndicator size="small" color={ui.accentText} />
+                          ) : (
+                            <Text style={styles.resumeLink}>恢复</Text>
+                          )}
                         </View>
                       </PressableScale>
                     </Animated.View>
@@ -636,122 +683,99 @@ export function AgentSessionsScreen({
           </PressableScale>
         </View>
 
-        <ScrollView style={{ maxHeight: 460 }} showsVerticalScrollIndicator={false}>
-          <Text style={styles.fieldLabel}>工作目录</Text>
-          <View style={styles.rowCenter}>
-            <TextInput
-              style={[styles.modalInput, { flex: 1 }]}
-              value={cwdInput}
-              onChangeText={setCwdInput}
-              onBlur={() => browseToDir(cwdInput)}
-              autoCapitalize="none"
-            />
-            {dirListing?.parentPath && (
-              <PressableScale
-                style={styles.outlineBtn}
-                onPress={() => browseToDir(dirListing.parentPath!)}
-              >
-                <Text style={styles.outlineBtnText}>上级</Text>
-              </PressableScale>
-            )}
-          </View>
+        <ScrollView
+          style={{ maxHeight: 490 }}
+          showsVerticalScrollIndicator={false}
+          keyboardDismissMode="on-drag"
+          keyboardShouldPersistTaps="handled"
+        >
+          <Pressable accessible={false} onPress={Keyboard.dismiss}>
+            <Text style={styles.fieldLabel}>工作目录</Text>
+            <DirectoryTreePicker value={cwdInput} onChange={setCwdInput} maxHeight={210} />
 
-          {dirListing && dirListing.subdirs.length > 0 && (
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              style={{ marginTop: SPACING.sm }}
-            >
-              <View style={styles.rowCenter}>
-                {dirListing.subdirs.slice(0, 16).map((d) => (
-                  <PressableScale
-                    key={d.path}
-                    style={styles.dirChip}
-                    onPress={() => browseToDir(d.path)}
-                  >
-                    <AppIcon
-                      name={d.isGitRepo ? 'branch' : 'folder'}
-                      size={12}
-                      color={ui.textMuted}
-                    />
-                    <Text style={styles.dirChipText}>{d.name}</Text>
-                  </PressableScale>
-                ))}
-              </View>
-            </ScrollView>
-          )}
-
-          {agentAccounts.length > 0 && (
-            <>
-              <Text style={styles.fieldLabel}>绑定账号</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                <View style={styles.rowCenter}>
-                  {agentAccounts.map((acc: AgentAccountSlot) => {
-                    const active = selectedSlotId === acc.slotId;
-                    return (
-                      <PressableScale
-                        key={acc.slotId}
-                        style={[
-                          styles.dirChip,
-                          active && { borderColor: ui.primary, backgroundColor: ui.primarySoft },
-                        ]}
-                        onPress={() => setSelectedSlotId(acc.slotId)}
-                      >
-                        <Text
+            {agentAccounts.length > 0 && (
+              <>
+                <Text style={styles.fieldLabel}>绑定账号</Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+                  <View style={styles.rowCenter}>
+                    {agentAccounts.map((acc: AgentAccountSlot) => {
+                      const active = selectedSlotId === acc.slotId;
+                      return (
+                        <PressableScale
+                          key={acc.slotId}
                           style={[
-                            styles.dirChipText,
-                            active && { color: ui.accentText, fontWeight: '700' },
+                            styles.dirChip,
+                            active && { borderColor: ui.primary, backgroundColor: ui.primarySoft },
                           ]}
+                          onPress={() => {
+                            Keyboard.dismiss();
+                            setSelectedSlotId(acc.slotId);
+                          }}
                         >
-                          {acc.label}
-                          {acc.quotaWindows[0] ? ` · ${acc.quotaWindows[0].usedPercent}%` : ''}
-                        </Text>
-                      </PressableScale>
-                    );
-                  })}
-                </View>
-              </ScrollView>
-            </>
-          )}
+                          <Text
+                            style={[
+                              styles.dirChipText,
+                              active && { color: ui.accentText, fontWeight: '700' },
+                            ]}
+                          >
+                            {acc.label}
+                            {acc.quotaWindows[0] ? ` · ${acc.quotaWindows[0].usedPercent}%` : ''}
+                          </Text>
+                        </PressableScale>
+                      );
+                    })}
+                  </View>
+                </ScrollView>
+              </>
+            )}
 
-          <View style={[styles.rowBetween, { marginTop: SPACING.md }]}>
-            <Text style={styles.switchLabel}>使用独立 Git Worktree</Text>
-            <Switch value={useWorktree} onValueChange={setUseWorktree} />
-          </View>
-          {useWorktree && (
+            <View style={[styles.rowBetween, { marginTop: SPACING.md }]}>
+              <Text style={styles.switchLabel}>使用独立 Git Worktree</Text>
+              <Switch value={useWorktree} onValueChange={setUseWorktree} />
+            </View>
+            {useWorktree && (
+              <TextInput
+                style={[styles.modalInput, { marginTop: SPACING.sm }]}
+                value={worktreeBranch}
+                onChangeText={setWorktreeBranch}
+                placeholder="新分支名，如 feat/mobile-fix"
+                placeholderTextColor={ui.textMuted}
+                autoCapitalize="none"
+              />
+            )}
+
+            <Text style={styles.fieldLabel}>初始指令（可选）</Text>
             <TextInput
-              style={[styles.modalInput, { marginTop: SPACING.sm }]}
-              value={worktreeBranch}
-              onChangeText={setWorktreeBranch}
-              placeholder="新分支名，如 feat/mobile-fix"
+              style={[styles.modalInput, { minHeight: 72, textAlignVertical: 'top' }]}
+              value={initialPrompt}
+              onChangeText={setInitialPrompt}
+              placeholder="启动后自动发送的任务内容"
               placeholderTextColor={ui.textMuted}
-              autoCapitalize="none"
+              multiline
             />
-          )}
-
-          <Text style={styles.fieldLabel}>初始指令（可选）</Text>
-          <TextInput
-            style={[styles.modalInput, { minHeight: 72, textAlignVertical: 'top' }]}
-            value={initialPrompt}
-            onChangeText={setInitialPrompt}
-            placeholder="启动后自动发送的任务内容"
-            placeholderTextColor={ui.textMuted}
-            multiline
-          />
+          </Pressable>
         </ScrollView>
 
         <View style={styles.modalActions}>
           <PressableScale
             style={styles.cancelBtn}
-            onPress={() => setShowCreateModal(false)}
+            onPress={() => {
+              Keyboard.dismiss();
+              setShowCreateModal(false);
+            }}
           >
             <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.textSecondary }]}>取消</Text>
           </PressableScale>
           <PressableScale
             style={[styles.confirmBtn, { backgroundColor: ui.primary }]}
+            disabled={launchingKey === 'create'}
             onPress={handleCreateSession}
           >
-            <Text style={[TYPOGRAPHY.bodyMedium, { color: '#FFFFFF' }]}>启动会话</Text>
+            {launchingKey === 'create' ? (
+              <ActivityIndicator size="small" color="#FFFFFF" />
+            ) : (
+              <Text style={[TYPOGRAPHY.bodyMedium, { color: '#FFFFFF' }]}>启动会话</Text>
+            )}
           </PressableScale>
         </View>
       </Sheet>
@@ -773,54 +797,71 @@ export function AgentSessionsScreen({
           </PressableScale>
         </View>
 
-        <ScrollView style={{ maxHeight: 460 }} showsVerticalScrollIndicator={false}>
-          {(snapshot?.pipelines ?? []).map((tpl) => {
-            const selected = selectedPipelineId === tpl.pipelineId;
-            return (
-              <PressableScale
-                key={tpl.pipelineId}
-                scaleTo={0.98}
-                style={[
-                  styles.pipelineOption,
-                  selected && { borderColor: ui.primary, backgroundColor: ui.primarySoft },
-                ]}
-                onPress={() => setSelectedPipelineId(tpl.pipelineId)}
-              >
-                <Text style={styles.sessionTitle}>{tpl.name}</Text>
-                <Text style={[TYPOGRAPHY.caption, { color: ui.textMuted, marginTop: 4 }]}>
-                  {tpl.description}
-                </Text>
-              </PressableScale>
-            );
-          })}
+        <ScrollView
+          style={{ maxHeight: 490 }}
+          showsVerticalScrollIndicator={false}
+          keyboardDismissMode="on-drag"
+          keyboardShouldPersistTaps="handled"
+        >
+          <Pressable accessible={false} onPress={Keyboard.dismiss}>
+            {(snapshot?.pipelines ?? []).map((tpl) => {
+              const selected = selectedPipelineId === tpl.pipelineId;
+              return (
+                <PressableScale
+                  key={tpl.pipelineId}
+                  scaleTo={0.98}
+                  style={[
+                    styles.pipelineOption,
+                    selected && { borderColor: ui.primary, backgroundColor: ui.primarySoft },
+                  ]}
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    setSelectedPipelineId(tpl.pipelineId);
+                  }}
+                >
+                  <Text style={styles.sessionTitle}>{tpl.name}</Text>
+                  <Text style={[TYPOGRAPHY.caption, { color: ui.textMuted, marginTop: 4 }]}>
+                    {tpl.description}
+                  </Text>
+                </PressableScale>
+              );
+            })}
 
-          <Text style={styles.fieldLabel}>工作目录</Text>
-          <TextInput
-            style={styles.modalInput}
-            value={cwdInput}
-            onChangeText={setCwdInput}
-            autoCapitalize="none"
-          />
-          <Text style={styles.fieldLabel}>任务目标</Text>
-          <TextInput
-            style={[styles.modalInput, { minHeight: 76, textAlignVertical: 'top' }]}
-            value={pipelineGoal}
-            onChangeText={setPipelineGoal}
-            placeholder="描述需要接力完成的开发与审查任务"
-            placeholderTextColor={ui.textMuted}
-            multiline
-          />
+            <Text style={styles.fieldLabel}>工作目录</Text>
+            <DirectoryTreePicker value={cwdInput} onChange={setCwdInput} maxHeight={190} />
+
+            <Text style={styles.fieldLabel}>任务目标</Text>
+            <TextInput
+              style={[styles.modalInput, { minHeight: 76, textAlignVertical: 'top' }]}
+              value={pipelineGoal}
+              onChangeText={setPipelineGoal}
+              placeholder="描述需要接力完成的开发与审查任务"
+              placeholderTextColor={ui.textMuted}
+              multiline
+            />
+          </Pressable>
         </ScrollView>
 
         <View style={styles.modalActions}>
           <PressableScale
             style={styles.cancelBtn}
-            onPress={() => setShowPipelineModal(false)}
+            onPress={() => {
+              Keyboard.dismiss();
+              setShowPipelineModal(false);
+            }}
           >
             <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.textSecondary }]}>取消</Text>
           </PressableScale>
-          <PressableScale style={styles.confirmBtn} onPress={handleStartPipeline}>
-            <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.onPrimary }]}>启动编排</Text>
+          <PressableScale
+            style={styles.confirmBtn}
+            disabled={launchingKey === 'pipeline'}
+            onPress={handleStartPipeline}
+          >
+            {launchingKey === 'pipeline' ? (
+              <ActivityIndicator size="small" color={ui.onPrimary} />
+            ) : (
+              <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.onPrimary }]}>启动编排</Text>
+            )}
           </PressableScale>
         </View>
       </Sheet>

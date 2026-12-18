@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
+  Keyboard,
+  Platform,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -151,17 +153,37 @@ function MainShell() {
   const { ui, isDark } = useAppTheme();
   const insets = useStableSafeAreaInsets();
   const styles = useMemo(() => createStyles(ui), [ui]);
-  const safeRootStyle = useMemo(
+  const safeShellStyle = useMemo(
     () => [
       styles.root,
       {
         paddingTop: insets.top,
-        paddingBottom: insets.bottom,
         paddingLeft: insets.left,
         paddingRight: insets.right,
       },
     ],
-    [styles.root, insets.top, insets.bottom, insets.left, insets.right],
+    [styles.root, insets.top, insets.left, insets.right],
+  );
+  const safeRootStyle = useMemo(
+    () => [
+      ...safeShellStyle,
+      {
+        paddingBottom: insets.bottom,
+      },
+    ],
+    [safeShellStyle, insets.bottom],
+  );
+  const bottomBarSafeStyle = useMemo(
+    () => [
+      styles.bottomBar,
+      {
+        paddingBottom:
+          Platform.OS === 'ios'
+            ? Math.max(8, insets.bottom - 14)
+            : Math.max(8, insets.bottom),
+      },
+    ],
+    [styles.bottomBar, insets.bottom],
   );
 
   const initialized = useAgentMobileStore((s) => s.initialized);
@@ -374,7 +396,7 @@ function MainShell() {
   };
 
   return (
-    <View style={safeRootStyle}>
+    <View style={openedSession ? safeRootStyle : safeShellStyle}>
       <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
       {openedSession ? (
         <Animated.View
@@ -436,7 +458,7 @@ function MainShell() {
             <ErrorBoundary key={currentHost.hostId + activeTab.kind} ui={ui}>{renderMainBody()}</ErrorBoundary>
           </Animated.View>
 
-          <View style={styles.bottomBar} accessibilityRole="tablist">
+          <View style={bottomBarSafeStyle} accessibilityRole="tablist">
             {tabs.map(tab => {
               const selected = activeTab.kind === tab.kind;
               return (
@@ -448,6 +470,7 @@ function MainShell() {
                   ui={ui}
                   styles={styles}
                   onPress={() => {
+                    Keyboard.dismiss();
                     if (activeTab.kind !== tab.kind) {
                       haptic.selection();
                     }
@@ -665,13 +688,13 @@ const createStyles = (ui: UiColors) =>
       borderTopWidth: StyleSheet.hairlineWidth,
       borderTopColor: ui.borderStrong,
       flexDirection: 'row',
-      paddingVertical: 6,
+      paddingTop: 6,
     },
-    tabItem: { flex: 1, minHeight: 54, alignItems: 'center', justifyContent: 'center', gap: 3 },
+    tabItem: { flex: 1, minHeight: 48, alignItems: 'center', justifyContent: 'center', gap: 2 },
     tabIconWrap: {
-      width: 54,
-      height: 30,
-      borderRadius: 16,
+      width: 52,
+      height: 28,
+      borderRadius: 15,
       alignItems: 'center',
       justifyContent: 'center',
       position: 'relative',

@@ -21,6 +21,7 @@ import type {
   PtyStreamChunk,
   SimulatorAiActionOverlay,
   SimulatorFramePacket,
+  TerminalSessionSummary,
   UsageAnalyticsOverview,
   UsagePeriod,
 } from '@agent-mobile/protocol';
@@ -69,11 +70,12 @@ export interface MobileAppState {
   lastConnectionError: string | null;
   snapshot: HostSystemSnapshot | null;
   historyByAgent: Record<string, HistoricalSessionEntry[]>;
+  historyLoadingByAgent: Record<string, boolean>;
+  historyLoadedByAgent: Record<string, boolean>;
   usageAnalytics: UsageAnalyticsOverview | null;
 
   activeTab: ActiveBottomTab;
   openedSessionId: string | null;
-  sessionOffsets: Record<string, number>;
   queuedPrompts: Record<string, string[]>;
   pendingEchoText: string | null;
 
@@ -96,7 +98,9 @@ export interface MobileAppState {
   retryConnection: () => void;
   handleAppForeground: () => void;
   setSessionTerminalDims: (sessionId: string, cols: number, rows: number) => void;
+  setSessionOffset: (sessionId: string, offset: number) => void;
   clearSessionOffset: (sessionId: string) => void;
+  upsertSessionSummary: (session: TerminalSessionSummary) => void;
   unbindCurrentHost: () => Promise<void>;
   setActiveTab: (tab: ActiveBottomTab) => void;
   openSessionWorkspace: (sessionId: string | null) => void;
@@ -110,7 +114,7 @@ export interface MobileAppState {
   setSimPaneLayout: (layout: 'split' | 'pip') => void;
   setSimTouchEnabled: (enabled: boolean) => void;
   selectSimDevice: (deviceId: string | null) => void;
-  loadHistoryForAgent: (agentId: string) => Promise<void>;
+  loadHistoryForAgent: (agentId: string, force?: boolean) => Promise<void>;
   loadUsageAnalytics: (period: UsagePeriod, selectedDate?: string) => Promise<void>;
   updateUiPrefs: (
     patch: Partial<
@@ -129,6 +133,11 @@ let pingTimer: ReturnType<typeof setInterval> | null = null;
 const pendingRpcs = new Map<string, PendingRpc>();
 const ptyListeners = new Map<string, Set<PtyChunkListener>>();
 const sessionTerminalDims = new Map<string, { cols: number; rows: number }>();
+// Keep byte offsets off Zustand state so 60Hz PTY streaming never triggers React re-renders
+const sessionOffsetsMap = new Map<string, number>();
+const inflightHistory = new Map<string, Promise<void>>();
+const lastHistoryFetchAt = new Map<string, number>();
+let reconnectAttempts = 0;
 let foregroundProbeInFlight = false;
 
 function isValidThemeMode(value: unknown): value is AppThemeMode {
@@ -151,9 +160,13 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
   let channel: { channelId: string; seq: number } | undefined;
 
   function resetHostView() {
+    sessionOffsetsMap.clear();
+    inflightHistory.clear();
+    lastHistoryFetchAt.clear();
     return {
       snapshot: null, openedSessionId: null, lastConnectionError: null,
-      historyByAgent: {}, sessionOffsets: {}, queuedPrompts: {}, pendingEchoText: null,
+      historyByAgent: {}, historyLoadingByAgent: {}, historyLoadedByAgent: {},
+      queuedPrompts: {}, pendingEchoText: null,
       simPaneOpen: false, selectedSimDeviceId: null, latestSimFrame: null, recentSimActions: [],
       usageAnalytics: null, activeTab: { kind: 'agent', agentId: '' } as const,
     };
@@ -284,14 +297,18 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
       const ctrl = ctrlParsed.data;
       if (ctrl.type === 'relay.authenticated') {
         clearConnectionTimers();
+        reconnectAttempts = 0;
         set({ relayConnected: true, lastConnectionError: null });
-        pingTimer = setInterval(() => {
+        const measureRtt = () => {
           const t0 = Date.now();
           get()
             .callRpc('host.ping', { clientSentAt: t0 })
             .then(() => set({ rttMs: Date.now() - t0 }))
             .catch(() => {});
-        }, 12_000);
+        };
+        pingTimer = setInterval(measureRtt, 12_000);
+      } else if (ctrl.type === 'relay.pong') {
+        return;
       } else if (ctrl.type === 'host.presence') {
         if (!ctrl.online) {
           channel = undefined;
@@ -317,7 +334,9 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
       clearConnectionTimers();
       set({ relayConnected: false, hostOnline: false });
       rejectAllPendingRpcs('连接已断开');
-      reconnectTimer = setTimeout(() => connectActiveHostSocket(), 2200);
+      const delayMs = Math.min(2500, 600 * Math.pow(2, reconnectAttempts));
+      reconnectAttempts = Math.min(reconnectAttempts + 1, 3);
+      reconnectTimer = setTimeout(() => connectActiveHostSocket(), delayMs);
     };
     authenticateMobileSocket(ws, profile, () => activeSocket === ws);
   }
@@ -345,10 +364,10 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
 
   function dispatchPtyChunk(chunk: PtyStreamChunk) {
     if (!chunk) return;
-    set((s) => ({
-      sessionOffsets: { ...s.sessionOffsets, [chunk.sessionId]: chunk.endOffset },
-      pendingEchoText: chunk.echoAckId ? null : s.pendingEchoText,
-    }));
+    sessionOffsetsMap.set(chunk.sessionId, chunk.endOffset);
+    if (chunk.echoAckId && get().pendingEchoText !== null) {
+      set({ pendingEchoText: null });
+    }
     const setForSession = ptyListeners.get(chunk.sessionId);
     if (setForSession) {
       for (const fn of setForSession) fn(chunk);
@@ -359,6 +378,11 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
     if (frame.event === 'host.ready') {
       channel = { channelId: frame.data.channelId, seq: 0 };
       set({ hostOnline: true, lastConnectionError: null });
+      const pingT0 = Date.now();
+      get()
+        .callRpc('host.ping', { clientSentAt: pingT0 })
+        .then(() => set({ rttMs: Date.now() - pingT0 }))
+        .catch(() => {});
       if (get().simPaneOpen) get().setSimPaneOpen(true);
       const sessionId = get().openedSessionId;
       if (sessionId) {
@@ -366,12 +390,17 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
         get()
           .callRpc<{ replayChunk: PtyStreamChunk }>('pty.attach', {
             sessionId,
-            lastKnownOffset: get().sessionOffsets[sessionId],
+            lastKnownOffset: sessionOffsetsMap.get(sessionId),
             cols: dims?.cols,
             rows: dims?.rows,
           })
           .then(({ replayChunk }) => dispatchPtyChunk(replayChunk))
           .catch(() => {});
+      } else {
+        const curTab = get().activeTab;
+        if (curTab.kind === 'agent' && curTab.agentId) {
+          void get().loadHistoryForAgent(curTab.agentId, true);
+        }
       }
       return;
     }
@@ -457,11 +486,12 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
     lastConnectionError: null,
     snapshot: null,
     historyByAgent: {},
+    historyLoadingByAgent: {},
+    historyLoadedByAgent: {},
     usageAnalytics: null,
 
     activeTab: { kind: 'agent', agentId: '' },
     openedSessionId: null,
-    sessionOffsets: {},
     queuedPrompts: {},
     pendingEchoText: null,
 
@@ -552,12 +582,24 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
       sessionTerminalDims.set(sessionId, { cols, rows });
     },
 
+    setSessionOffset: (sessionId, offset) => {
+      sessionOffsetsMap.set(sessionId, offset);
+    },
+
     clearSessionOffset: (sessionId) => {
-      set((s) => {
-        if (!(sessionId in s.sessionOffsets)) return s;
-        const next = { ...s.sessionOffsets };
-        delete next[sessionId];
-        return { sessionOffsets: next };
+      sessionOffsetsMap.delete(sessionId);
+    },
+
+    upsertSessionSummary: (session) => {
+      set((st) => {
+        if (!st.snapshot) return st;
+        const others = st.snapshot.sessions.filter((s) => s.sessionId !== session.sessionId);
+        return {
+          snapshot: {
+            ...st.snapshot,
+            sessions: [session, ...others],
+          },
+        };
       });
     },
 
@@ -583,7 +625,7 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
           set({ rttMs: Date.now() - t0 });
           const tab = get().activeTab;
           if (tab.kind === 'agent' && tab.agentId) {
-            void get().loadHistoryForAgent(tab.agentId);
+            void get().loadHistoryForAgent(tab.agentId, true);
           }
         })
         .catch(() => {
@@ -741,18 +783,41 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
       }
     },
 
-    loadHistoryForAgent: async (agentId) => {
-      try {
-        const res = await get().callRpc<{ history: HistoricalSessionEntry[] }>('session.listByAgent', {
-          agentId,
-          includeHistory: true,
-        });
-        set((s) => ({
-          historyByAgent: { ...s.historyByAgent, [agentId]: res.history ?? EMPTY_HISTORY_LIST },
-        }));
-      } catch {
-        // ignore offline
+    loadHistoryForAgent: async (agentId, force = false) => {
+      if (!agentId) return;
+      const existing = inflightHistory.get(agentId);
+      if (existing) return existing;
+      const lastAt = lastHistoryFetchAt.get(agentId) ?? 0;
+      if (!force && get().historyLoadedByAgent[agentId] && Date.now() - lastAt < 3000) {
+        return;
       }
+
+      const task = (async () => {
+        set((s) => ({
+          historyLoadingByAgent: { ...s.historyLoadingByAgent, [agentId]: true },
+        }));
+        try {
+          const res = await get().callRpc<{ history: HistoricalSessionEntry[] }>('session.listByAgent', {
+            agentId,
+            includeHistory: true,
+          });
+          lastHistoryFetchAt.set(agentId, Date.now());
+          const nextList = Array.isArray(res.history) ? res.history : EMPTY_HISTORY_LIST;
+          set((s) => ({
+            historyByAgent: { ...s.historyByAgent, [agentId]: nextList },
+            historyLoadedByAgent: { ...s.historyLoadedByAgent, [agentId]: true },
+          }));
+        } catch {
+          // Preserve previous history cache on transient offline/disconnect errors
+        } finally {
+          inflightHistory.delete(agentId);
+          set((s) => ({
+            historyLoadingByAgent: { ...s.historyLoadingByAgent, [agentId]: false },
+          }));
+        }
+      })();
+      inflightHistory.set(agentId, task);
+      return task;
     },
 
     loadUsageAnalytics: async (period, selectedDate) => {

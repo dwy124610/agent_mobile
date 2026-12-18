@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator, AppState, Image, Linking,
+  ActivityIndicator, AppState, Image, Keyboard, Linking, Pressable,
   ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'expo-camera';
@@ -132,8 +132,10 @@ export function PairingScreen({ onCancel }: { onCancel?: () => void }) {
         contentContainerStyle={[styles.content, keyboardPadding > 0 && { justifyContent: 'flex-start', paddingBottom: 24 }]}
         contentInsetAdjustmentBehavior="never"
         automaticallyAdjustContentInsets={false}
+        keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
       >
+        <Pressable accessible={false} style={{ width: '100%', alignItems: 'center' }} onPress={Keyboard.dismiss}>
         {step === 'camera' ? <View style={styles.column}>
           <Text style={styles.heading}>扫描配对码</Text>
           <View style={styles.preview}>
@@ -184,6 +186,7 @@ export function PairingScreen({ onCancel }: { onCancel?: () => void }) {
             <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.accentText }]}>打开设置</Text>
           </PressableScale>}
         </View>}
+        </Pressable>
       </ScrollView>
     </View>
   );

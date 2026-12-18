@@ -3,7 +3,9 @@ import {
   Alert,
   AppState,
   Image,
+  Keyboard,
   Platform,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -26,7 +28,7 @@ import type {
   SimulatorDeviceItem,
   TerminalSessionSummary,
 } from '@agent-mobile/protocol';
-import { enterUp } from '../motion';
+import { enterUp, haptic } from '../motion';
 import { EMPTY_PROMPT_QUEUE, useAgentMobileStore } from '../store';
 import { useIosKeyboardPadding, useStableSafeAreaInsets } from '../layoutHooks';
 import { formatReadableSessionTitle } from '../sessionFormat';
@@ -80,7 +82,9 @@ export function TerminalWorkspaceScreen({
   const removeQueuedPrompt = useAgentMobileStore((s) => s.removeQueuedPrompt);
   const pendingEchoText = useAgentMobileStore((s) => s.pendingEchoText);
   const openSessionWorkspace = useAgentMobileStore((s) => s.openSessionWorkspace);
+  const upsertSessionSummary = useAgentMobileStore((s) => s.upsertSessionSummary);
   const setSessionTerminalDims = useAgentMobileStore((s) => s.setSessionTerminalDims);
+  const setSessionOffset = useAgentMobileStore((s) => s.setSessionOffset);
   const clearSessionOffset = useAgentMobileStore((s) => s.clearSessionOffset);
 
   const simPaneOpen = useAgentMobileStore((s) => s.simPaneOpen);
@@ -98,8 +102,11 @@ export function TerminalWorkspaceScreen({
   const defaultFontSize = useAgentMobileStore((s) => s.defaultFontSize);
 
   const webViewRef = useRef<TerminalWebViewHandle>(null);
+  const composerInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const measuredDimsRef = useRef<{ cols: number; rows: number } | null>(null);
   const loadFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const webViewReadyRef = useRef(false);
+  const pendingChunksRef = useRef<PtyStreamChunk[]>([]);
   const [webViewReady, setWebViewReady] = useState(false);
   const [inputText, setInputText] = useState('');
   const [readerMode, setReaderMode] = useState(false);
@@ -135,22 +142,29 @@ export function TerminalWorkspaceScreen({
     webViewRef.current?.postMessage(JSON.stringify(payload));
   };
 
+  const deliverChunkToTerminal = (chunk: PtyStreamChunk) => {
+    if (!chunk) return;
+    if (!webViewReadyRef.current) {
+      pendingChunksRef.current.push(chunk);
+      return;
+    }
+    postToTerminal({
+      type: 'ptyChunk',
+      isSnapshotReset: chunk.isSnapshotReset,
+      dataBase64: chunk.dataBase64,
+      endOffset: chunk.endOffset,
+    });
+  };
+
+  // Start pty.attach and stream subscription immediately on mount in parallel with WKWebView boot
   useEffect(() => {
-    if (!webViewReady) return;
-    postToTerminal({ type: 'reset' });
+    let disposed = false;
+    pendingChunksRef.current = [];
 
     const unsub = subscribePty(session.sessionId, (chunk: PtyStreamChunk) => {
-      postToTerminal({
-        type: 'ptyChunk',
-        isSnapshotReset: chunk.isSnapshotReset,
-        dataBase64: chunk.dataBase64,
-        endOffset: chunk.endOffset,
-      });
+      if (!disposed) deliverChunkToTerminal(chunk);
     });
 
-    // A reset WebView has no previous screen. Only a live view reconnecting in
-    // store.ts can use lastKnownOffset; reopening a tab needs the full ring.
-    let disposed = false;
     const dims = measuredDimsRef.current;
     callRpc<{ replayChunk: PtyStreamChunk }>('pty.attach', {
       sessionId: session.sessionId,
@@ -159,18 +173,33 @@ export function TerminalWorkspaceScreen({
     })
       .then(({ replayChunk }) => {
         if (disposed || !replayChunk) return;
-        useAgentMobileStore.setState((st) => ({
-          sessionOffsets: { ...st.sessionOffsets, [session.sessionId]: replayChunk.endOffset },
-        }));
-        if (replayChunk.dataBase64) postToTerminal({ type: 'ptyChunk', ...replayChunk });
+        setSessionOffset(session.sessionId, replayChunk.endOffset);
+        if (replayChunk.dataBase64) deliverChunkToTerminal(replayChunk);
       })
       .catch(() => {});
 
     return () => {
       disposed = true;
+      pendingChunksRef.current = [];
       unsub();
     };
-  }, [session.sessionId, webViewReady]);
+  }, [session.sessionId]);
+
+  useEffect(() => {
+    webViewReadyRef.current = webViewReady;
+    if (!webViewReady) return;
+    postToTerminal({ type: 'reset' });
+    const queued = pendingChunksRef.current;
+    pendingChunksRef.current = [];
+    for (const chunk of queued) {
+      postToTerminal({
+        type: 'ptyChunk',
+        isSnapshotReset: chunk.isSnapshotReset,
+        dataBase64: chunk.dataBase64,
+        endOffset: chunk.endOffset,
+      });
+    }
+  }, [webViewReady]);
 
   useEffect(() => {
     return () => {
@@ -198,9 +227,10 @@ export function TerminalWorkspaceScreen({
     if (webViewReady) postToTerminal({ type: 'setPalette', id: palette.id });
   }, [webViewReady, palette.id]);
 
-  const handleSendText = async (forceNow = false) => {
+  const handleSendText = (forceNow = false) => {
     const trimmed = inputText;
     if (!trimmed.trim()) return;
+    haptic.light();
 
     if (session.status === 'working' && !forceNow && session.agentId !== 'shell') {
       enqueuePrompt(session.sessionId, trimmed);
@@ -209,16 +239,14 @@ export function TerminalWorkspaceScreen({
     }
 
     setInputText('');
-    try {
-      await callRpc('pty.input', {
-        sessionId: session.sessionId,
-        text: trimmed,
-        submit: true,
-        bracketedPaste: true,
-      });
-    } catch (err) {
+    void callRpc('pty.input', {
+      sessionId: session.sessionId,
+      text: trimmed,
+      submit: true,
+      bracketedPaste: true,
+    }).catch((err) => {
       Alert.alert('发送失败', err instanceof Error ? err.message : '');
-    }
+    });
   };
 
   const handleSendRawKey = (seq: string) => {
@@ -277,6 +305,7 @@ export function TerminalWorkspaceScreen({
           targetSlotId: slot.slotId,
         },
       );
+      upsertSessionSummary(res.newSession);
       openSessionWorkspace(res.newSession.sessionId);
     } catch (err) {
       Alert.alert('热切账号失败', err instanceof Error ? err.message : '');
@@ -473,10 +502,17 @@ export function TerminalWorkspaceScreen({
   return (
     <View style={[styles.root, { paddingBottom: keyboardPadding }]}>
       <View style={styles.topBar}>
-        <PressableScale accessibilityLabel="返回列表" style={styles.icon} onPress={onClose}>
+        <PressableScale
+          accessibilityLabel="返回列表"
+          style={styles.icon}
+          onPress={() => {
+            Keyboard.dismiss();
+            onClose();
+          }}
+        >
           <AppIcon name="chevronLeft" color={ui.text} size={22} />
         </PressableScale>
-        <View style={styles.sessionSwitcher}>
+        <Pressable accessible={false} style={styles.sessionSwitcher} onPress={Keyboard.dismiss}>
           {currentIdx > 0 && <PressableScale accessibilityLabel="上一个会话" style={styles.icon}
             onPress={() => openSessionWorkspace(allActiveSessions[currentIdx - 1]!.sessionId)}>
             <AppIcon name="chevronLeft" color={ui.textMuted} />
@@ -487,11 +523,11 @@ export function TerminalWorkspaceScreen({
               onPress={() => openSessionWorkspace(allActiveSessions[currentIdx + 1]!.sessionId)}>
               <AppIcon name="chevronRight" color={ui.textMuted} />
             </PressableScale>}
-        </View>
-        <PressableScale accessibilityLabel="模拟器" style={styles.icon} onPress={() => setSimPaneOpen(!simPaneOpen)}>
+        </Pressable>
+        <PressableScale accessibilityLabel="模拟器" style={styles.icon} onPress={() => { Keyboard.dismiss(); setSimPaneOpen(!simPaneOpen); }}>
           <AppIcon name="phone" color={simPaneOpen ? ui.accentText : ui.textSecondary} size={21} />
         </PressableScale>
-        <PressableScale accessibilityLabel="更多操作" style={styles.icon} onPress={() => setShowTools(true)}>
+        <PressableScale accessibilityLabel="更多操作" style={styles.icon} onPress={() => { Keyboard.dismiss(); setShowTools(true); }}>
           <AppIcon name="more" color={ui.text} size={23} />
         </PressableScale>
       </View>
@@ -547,11 +583,12 @@ export function TerminalWorkspaceScreen({
           }}
           onLoad={() => {
             if (loadFallbackTimerRef.current) clearTimeout(loadFallbackTimerRef.current);
-            loadFallbackTimerRef.current = setTimeout(() => setWebViewReady(true), 260);
+            loadFallbackTimerRef.current = setTimeout(() => setWebViewReady(true), 120);
           }}
           onContentProcessDidTerminate={() => {
             if (loadFallbackTimerRef.current) clearTimeout(loadFallbackTimerRef.current);
             measuredDimsRef.current = null;
+            webViewReadyRef.current = false;
             setWebViewReady(false);
             clearSessionOffset(session.sessionId);
             webViewRef.current?.reload();
@@ -570,6 +607,16 @@ export function TerminalWorkspaceScreen({
                 measuredDimsRef.current = { cols: msg.cols, rows: msg.rows };
                 setSessionTerminalDims(session.sessionId, msg.cols, msg.rows);
                 setWebViewReady(true);
+                if (msg.cols !== session.cols || msg.rows !== session.rows) {
+                  callRpc('pty.resize', {
+                    sessionId: session.sessionId,
+                    cols: msg.cols,
+                    rows: msg.rows,
+                  }).catch(() => {});
+                }
+              } else if (msg.type === 'tapViewport') {
+                composerInputRef.current?.blur();
+                Keyboard.dismiss();
               } else if (msg.type === 'resize' && msg.cols && msg.rows) {
                 measuredDimsRef.current = { cols: msg.cols, rows: msg.rows };
                 setSessionTerminalDims(session.sessionId, msg.cols, msg.rows);
@@ -624,7 +671,7 @@ export function TerminalWorkspaceScreen({
 
       {/* 运行中待发指令队列条（Queue）与弱网预测回显胶囊 */}
       {(queuedPrompts.length > 0 || pendingEchoText) && (
-        <ScrollView style={styles.queueStrip} contentContainerStyle={{ gap: 4 }}>
+        <ScrollView style={styles.queueStrip} contentContainerStyle={{ gap: 4 }} keyboardShouldPersistTaps="handled">
           {pendingEchoText && (
             <Text style={styles.echoPill} numberOfLines={1}>
               发送中 · {pendingEchoText}
@@ -648,7 +695,7 @@ export function TerminalWorkspaceScreen({
       {showAccountSwapBar && sameAgentAccounts.length > 0 && (
         <View style={styles.swapAccountBar}>
           <Text style={{ color: ui.textMuted, fontSize: 13 }}>切换账号</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled">
             <View style={styles.rowCenter}>
               {sameAgentAccounts.map((slot) => (
                 <PressableScale
@@ -668,7 +715,7 @@ export function TerminalWorkspaceScreen({
 
       {/* 第 4 层：账号额度微胶囊 + 虚拟快捷键 & 斜杠命令横滑栏 */}
       <View style={styles.shortcutStrip}>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled">
           <View style={styles.rowCenter}>
             {boundAccount && (
               <PressableScale
@@ -724,6 +771,7 @@ export function TerminalWorkspaceScreen({
         </PressableScale>
 
         <TextInput
+          ref={composerInputRef}
           style={styles.composerInput}
           value={inputText}
           onChangeText={setInputText}

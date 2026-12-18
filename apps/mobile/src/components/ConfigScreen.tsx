@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import {
   Alert,
+  Keyboard,
+  Pressable,
   ScrollView,
   StyleSheet,
   Switch,
@@ -101,8 +103,10 @@ export function ConfigScreen({ onAddAnotherHost }: { onAddAnotherHost: () => voi
       contentContainerStyle={styles.content}
       contentInsetAdjustmentBehavior="never"
       automaticallyAdjustContentInsets={false}
+      keyboardDismissMode="on-drag"
       keyboardShouldPersistTaps="handled"
     >
+      <Pressable accessible={false} style={{ gap: 10 }} onPress={Keyboard.dismiss}>
       <Text style={styles.title}>设置</Text>
       <Text style={styles.heading}>外观</Text>
       <View style={styles.segment}>
@@ -243,6 +247,7 @@ export function ConfigScreen({ onAddAnotherHost }: { onAddAnotherHost: () => voi
           }} />
         </View>
       </View>
+      </Pressable>
     </ScrollView>
   );
 }

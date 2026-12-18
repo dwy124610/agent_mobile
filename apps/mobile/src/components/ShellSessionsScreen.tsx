@@ -1,6 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
+  Keyboard,
+  Pressable,
   RefreshControl,
   StyleSheet,
   Text,
@@ -28,6 +31,7 @@ import {
 } from '../theme';
 import { formatLocalDateTime, formatShortPath } from '../sessionFormat';
 import { AppIcon } from './AppIcons';
+import { DirectoryTreeSheet } from './DirectoryTreePicker';
 import { PressableScale } from './motion';
 
 export function ShellSessionsScreen() {
@@ -35,11 +39,14 @@ export function ShellSessionsScreen() {
   const styles = useMemo(() => createStyles(ui), [ui]);
 
   const snapshot = useAgentMobileStore((s) => s.snapshot);
+  const upsertSessionSummary = useAgentMobileStore((s) => s.upsertSessionSummary);
   const openSessionWorkspace = useAgentMobileStore((s) => s.openSessionWorkspace);
   const callRpc = useAgentMobileStore((s) => s.callRpc);
 
-  const [cwd, setCwd] = useState(formatShortPath(snapshot?.recentDirs[0] ?? '~'));
+  const [cwd, setCwd] = useState(snapshot?.recentDirs[0] ?? '~');
+  const [showDirPicker, setShowDirPicker] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [creatingShell, setCreatingShell] = useState(false);
   const [tmuxAttachName, setTmuxAttachName] = useState('');
   const [newSnippetLabel, setNewSnippetLabel] = useState('');
   const [newSnippetCmd, setNewSnippetCmd] = useState('');
@@ -65,7 +72,10 @@ export function ShellSessionsScreen() {
 
   const createMacShell = async (initialCommand?: string) => {
     if (launching.current) return;
+    Keyboard.dismiss();
     launching.current = true;
+    setCreatingShell(true);
+    haptic.light();
     try {
       const res = await callRpc<{ session: TerminalSessionSummary }>('session.create', {
         agentId: 'shell',
@@ -74,23 +84,27 @@ export function ShellSessionsScreen() {
         cols: 76,
         rows: 30,
       });
+      upsertSessionSummary(res.session);
       haptic.success();
       openSessionWorkspace(res.session.sessionId);
     } catch (err) {
       Alert.alert('新建终端失败', err instanceof Error ? err.message : '');
     } finally {
       launching.current = false;
+      setCreatingShell(false);
     }
   };
 
   const adoptExistingTmux = async () => {
     if (launching.current || !tmuxAttachName.trim()) return;
+    Keyboard.dismiss();
     launching.current = true;
     try {
       const res = await callRpc<{ session: TerminalSessionSummary }>('session.adoptTmux', {
         tmuxSessionName: tmuxAttachName.trim(),
         agentId: 'shell',
       });
+      upsertSessionSummary(res.session);
       setTmuxAttachName('');
       openSessionWorkspace(res.session.sessionId);
     } catch (err) {
@@ -154,6 +168,8 @@ export function ShellSessionsScreen() {
         contentInsetAdjustmentBehavior="never"
         automaticallyAdjustContentInsets={false}
         showsVerticalScrollIndicator={false}
+        keyboardDismissMode="on-drag"
+        keyboardShouldPersistTaps="handled"
         scrollEventThrottle={16}
         onScroll={scrollHandler}
         refreshControl={
@@ -164,23 +180,38 @@ export function ShellSessionsScreen() {
           />
         }
       >
+        <Pressable accessible={false} onPress={Keyboard.dismiss}>
         <View style={styles.card}>
           <View style={styles.inputRow}>
-            <TextInput
-              style={styles.input}
-              value={cwd}
-              onChangeText={setCwd}
-              placeholder="工作目录，如 ~/projects"
-              placeholderTextColor={ui.textMuted}
-              autoCapitalize="none"
-            />
+            <PressableScale
+              accessibilityLabel="选择工作目录"
+              style={styles.dirPickerBtn}
+              scaleTo={0.985}
+              onPress={() => {
+                Keyboard.dismiss();
+                setShowDirPicker(true);
+              }}
+            >
+              <AppIcon name="folder" size={15} color={ui.accentText} />
+              <Text numberOfLines={1} style={styles.dirPickerText}>
+                {formatShortPath(cwd)}
+              </Text>
+              <AppIcon name="chevronDown" size={14} color={ui.textMuted} />
+            </PressableScale>
             <PressableScale
               style={styles.primaryBtn}
               activeOpacity={0.85}
+              disabled={creatingShell}
               onPress={() => createMacShell()}
             >
-              <AppIcon name="plus" size={15} color={ui.onPrimary} />
-              <Text style={styles.primaryText}>新建</Text>
+              {creatingShell ? (
+                <ActivityIndicator size="small" color={ui.onPrimary} />
+              ) : (
+                <>
+                  <AppIcon name="plus" size={15} color={ui.onPrimary} />
+                  <Text style={styles.primaryText}>新建</Text>
+                </>
+              )}
             </PressableScale>
           </View>
 
@@ -327,7 +358,16 @@ export function ShellSessionsScreen() {
             </Animated.View>
           ))
         )}
+        </Pressable>
       </Animated.ScrollView>
+
+      <DirectoryTreeSheet
+        visible={showDirPicker}
+        value={cwd}
+        title="选择终端工作目录"
+        onSelect={setCwd}
+        onClose={() => setShowDirPicker(false)}
+      />
     </View>
   );
 }
@@ -360,6 +400,24 @@ const createStyles = (ui: UiColors) =>
       ...cardElevation(ui),
     },
     inputRow: { flexDirection: 'row', gap: SPACING.sm, alignItems: 'center' },
+    dirPickerBtn: {
+      flex: 1,
+      minHeight: 44,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      backgroundColor: ui.bg,
+      borderColor: ui.border,
+      borderWidth: 1,
+      borderRadius: RADIUS.md,
+      paddingHorizontal: SPACING.md,
+    },
+    dirPickerText: {
+      flex: 1,
+      color: ui.text,
+      fontSize: 14,
+      fontWeight: '500',
+    },
     input: {
       flex: 1,
       minHeight: 44,

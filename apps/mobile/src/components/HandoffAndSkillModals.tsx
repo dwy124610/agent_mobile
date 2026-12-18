@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
+  Keyboard,
+  Pressable,
   ScrollView,
   StyleSheet,
   Switch,
@@ -44,6 +46,7 @@ export function HandoffModal({
   const insets = useSafeAreaInsets();
   const snapshot = useAgentMobileStore((s) => s.snapshot);
   const callRpc = useAgentMobileStore((s) => s.callRpc);
+  const upsertSessionSummary = useAgentMobileStore((s) => s.upsertSessionSummary);
   const openSessionWorkspace = useAgentMobileStore((s) => s.openSessionWorkspace);
 
   const [draft, setDraft] = useState<HandoffBriefDraft | null>(null);
@@ -98,6 +101,7 @@ export function HandoffModal({
         cols: 72,
         rows: 30,
       });
+      upsertSessionSummary(res.newSession);
       onClose();
       openSessionWorkspace(res.newSession.sessionId);
     } catch (err) {
@@ -115,7 +119,8 @@ export function HandoffModal({
       contentStyle={[styles.sheet, { paddingBottom: Math.max(16, insets.bottom) }]}
     >
       <Text style={styles.title}>转移会话</Text>
-      <ScrollView style={{ maxHeight: 490 }}>
+      <ScrollView style={{ maxHeight: 490 }} keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled">
+        <Pressable accessible={false} onPress={Keyboard.dismiss}>
         <Text style={styles.label}>目标 Agent</Text>
         <ScrollView horizontal showsHorizontalScrollIndicator={false}>
           <View style={styles.rowCenter}>
@@ -231,6 +236,7 @@ export function HandoffModal({
             </View>
           </>
         )}
+        </Pressable>
       </ScrollView>
 
       <View style={[styles.rowBetween, { marginTop: 14 }]}>
@@ -301,7 +307,8 @@ export function SkillExtractModal({
     >
       <Text style={styles.title}>提取技能</Text>
       {draft && (
-        <ScrollView style={{ maxHeight: 460 }}>
+        <ScrollView style={{ maxHeight: 460 }} keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled">
+          <Pressable accessible={false} onPress={Keyboard.dismiss}>
           <Text style={styles.label}>技能标识</Text>
           <TextInput
             style={styles.input}
@@ -336,6 +343,7 @@ export function SkillExtractModal({
             onChangeText={(markdownContent) => setDraft({ ...draft, markdownContent })}
             multiline
           />
+          </Pressable>
         </ScrollView>
       )}
       <View style={[styles.rowBetween, { marginTop: 14 }]}>
@@ -415,7 +423,8 @@ export function GitDiffReviewModal({
         </View>
       </ScrollView>
 
-      <ScrollView style={styles.diffBox}>
+      <ScrollView style={styles.diffBox} keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled">
+        <Pressable accessible={false} onPress={Keyboard.dismiss}>
         {activeDiff ? (
           activeDiff.patch.split('\n').map((line, i) => {
             const isAdd = line.startsWith('+') && !line.startsWith('+++');
@@ -437,6 +446,7 @@ export function GitDiffReviewModal({
         ) : (
           <Text style={{ color: ui.textMuted, padding: 12 }}>暂无变更</Text>
         )}
+        </Pressable>
       </ScrollView>
 
       {selectedLineSnippet ? (

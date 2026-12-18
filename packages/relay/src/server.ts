@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import type { ServerWebSocket } from 'bun';
 import {
   DEFAULT_RELAY_DOMAIN,
@@ -64,12 +66,22 @@ export interface StartRelayOptions {
   hostname?: string;
   port?: number;
   publicDomain?: string;
+  siteDir?: string;
 }
+
+const STATIC_SITE_FILES: Record<string, string> = {
+  '/': 'index.html',
+  '/style.css': 'style.css',
+  '/site.js': 'site.js',
+};
+
+const RELEASE_FILE_RE = /^\/releases\/(agent-mobile-host-[0-9]+\.[0-9]+\.[0-9]+\.tgz(?:\.sha256)?)$/;
 
 export function startAgentMobileRelay({
   hostname = '127.0.0.1',
   port = 8790,
   publicDomain = DEFAULT_RELAY_DOMAIN,
+  siteDir,
 }: StartRelayOptions = {}) {
   const rooms = new Map<string, RelayRoom>();
 
@@ -220,6 +232,39 @@ export function startAgentMobileRelay({
       if (pathname === '/pair/claim' && request.method === 'POST') {
         return handlePairClaim(request);
       }
+      if (siteDir && request.method === 'GET') {
+        const staticName = STATIC_SITE_FILES[pathname];
+        if (staticName) {
+          const full = join(siteDir, staticName);
+          if (existsSync(full)) {
+            const type = staticName.endsWith('.html')
+              ? 'text/html; charset=utf-8'
+              : staticName.endsWith('.css')
+                ? 'text/css; charset=utf-8'
+                : 'text/javascript; charset=utf-8';
+            return new Response(Bun.file(full), {
+              headers: {
+                'Content-Type': type,
+                'Cache-Control': 'no-store',
+                'X-Content-Type-Options': 'nosniff',
+              },
+            });
+          }
+        }
+        const relMatch = RELEASE_FILE_RE.exec(pathname);
+        if (relMatch) {
+          const full = join(siteDir, 'releases', relMatch[1]!);
+          if (existsSync(full)) {
+            return new Response(Bun.file(full), {
+              headers: {
+                'Content-Type': relMatch[1]!.endsWith('.sha256') ? 'text/plain; charset=utf-8' : 'application/octet-stream',
+                'Cache-Control': 'public, max-age=300',
+                'X-Content-Type-Options': 'nosniff',
+              },
+            });
+          }
+        }
+      }
       const wsMatch = /^\/ws\/(host|mobile)\/([A-Za-z0-9_-]+)$/.exec(pathname);
       if (wsMatch && request.method === 'GET' && transportIdSchema.safeParse(wsMatch[2]).success) {
         const upgraded = srv.upgrade(request, {
@@ -264,6 +309,12 @@ export function startAgentMobileRelay({
           return;
         }
         if (role === 'host' ? room.host !== socket : room.onlineMobiles.get(mobileId!) !== socket) {
+          return;
+        }
+
+        if (typeof msg === 'object' && msg !== null && (msg as { type?: unknown }).type === 'relay.ping') {
+          const ts = typeof (msg as { ts?: unknown }).ts === 'number' ? (msg as { ts: number }).ts : undefined;
+          sendPacket(socket, ts !== undefined ? { type: 'relay.pong', ts } : { type: 'relay.pong' });
           return;
         }
 

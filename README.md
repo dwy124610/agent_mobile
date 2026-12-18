@@ -2,17 +2,17 @@
 
 在 macOS 或 Linux 上运行宿主服务，用浏览器管理本机脚本、授权设备和 Agent 菜单。配对后的 iOS 或 Android 客户端可通过加密中继操作终端、接力会话和查看模拟器。
 
-[安装与连接](https://am.dyyrjj.xyz/) · [中继健康检查](https://am.dyyrjj.xyz/health) · [验收报告](docs/VERIFICATION.md) · [发布与部署](docs/RELEASE.md)
+[安装与连接](http://121.41.12.23:8790/) · [中继健康检查](http://121.41.12.23:8790/health) · [验收报告](docs/VERIFICATION.md) · [发布与部署](docs/RELEASE.md)
 
 ## 一键安装和启动
 
 需要 Node.js 20+ 和 npm。支持 macOS / Linux 的 x64、arm64。可在项目目录运行以下命令，预置脚本会以该目录为默认工作目录。
 
 ```sh
-npm install -g --allow-remote=root https://am.dyyrjj.xyz/releases/agent-mobile-host-1.0.4.tgz && am start
+npm install -g --allow-remote=root http://121.41.12.23:8790/releases/agent-mobile-host-1.0.5.tgz && am start
 ```
 
-安装包由本站通过 HTTPS 分发，npm 会按平台安装固定版本的 Bun 运行时，无需预装 Bun。命令中的 `--allow-remote=root` 仅用于此次 URL 安装。也可以先下载 [安装包](https://am.dyyrjj.xyz/releases/agent-mobile-host-1.0.4.tgz)，对照 [SHA-256](https://am.dyyrjj.xyz/releases/agent-mobile-host-1.0.4.tgz.sha256) 后运行 `npm install -g ./agent-mobile-host-1.0.4.tgz`。尚未将该包发布到 npm 公共注册表。
+安装包由本站分发，npm 会按平台安装固定版本的 Bun 运行时，无需预装 Bun。命令中的 `--allow-remote=root` 仅用于此次 URL 安装。也可以先下载 [安装包](http://121.41.12.23:8790/releases/agent-mobile-host-1.0.5.tgz)，对照 [SHA-256](http://121.41.12.23:8790/releases/agent-mobile-host-1.0.5.tgz.sha256) 后运行 `npm install -g ./agent-mobile-host-1.0.5.tgz`。尚未将该包发布到 npm 公共注册表。
 
 `am start` 在前台运行并自动打开浏览器。请保持该进程运行。按 Ctrl+C 停止服务及其托管任务。已经运行时使用 `am open` 重新打开已授权的控制台。
 

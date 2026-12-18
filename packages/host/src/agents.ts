@@ -1,7 +1,8 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
+import { promisify } from 'node:util';
 import { Database } from 'bun:sqlite';
 import type {
   AgentProfileConfig,
@@ -9,6 +10,8 @@ import type {
   PipelineTemplate,
   ShellSnippetItem,
 } from '@agent-mobile/protocol';
+
+const execFileAsync = promisify(execFile);
 
 const EXTRA_BIN_DIRS = [
   '/opt/homebrew/bin',
@@ -439,7 +442,7 @@ export function parseAgyConversationsOutput(output: string): Array<{
   const rows: Array<{ id: string; modifiedMs: number; active: boolean; title?: string }> = [];
   for (const line of output.split('\n')) {
     const match = line.match(
-      /^([0-9a-f]{8}-[0-9a-f-]{27})\s+\S+\s+\S+\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+(active|idle)\s+(.*)$/i,
+      /^([0-9a-f]{8}-[0-9a-f-]{27})\s+\S+(?:\s+\S+)?\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+(active|idle)(?:\s+(.*))?$/i,
     );
     if (!match) continue;
     const id = match[1]!;
@@ -451,11 +454,173 @@ export function parseAgyConversationsOutput(output: string): Array<{
   return rows;
 }
 
+export function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === 'EPERM';
+  }
+}
+
+export function parseLsofLockHolders(output: string): Array<{ pid: number; fileName: string }> {
+  const holders: Array<{ pid: number; fileName: string }> = [];
+  let currentPid = 0;
+  for (const rawLine of output.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith('p')) {
+      const parsed = Number(line.slice(1));
+      currentPid = Number.isInteger(parsed) && parsed > 0 ? parsed : 0;
+    } else if (line.startsWith('n') && currentPid > 0) {
+      const filePath = line.slice(1);
+      if (filePath.endsWith('.lock')) {
+        holders.push({ pid: currentPid, fileName: basename(filePath) });
+      }
+    }
+  }
+  return holders;
+}
+
+async function listLockHoldersAsync(
+  dir: string,
+  targetPids?: number[],
+): Promise<Array<{ pid: number; fileName: string }>> {
+  if (!existsSync(dir)) return [];
+  if (targetPids && targetPids.length === 0) return [];
+
+  const lockFiles: Array<{ path: string; mtimeMs: number }> = [];
+  try {
+    for (const name of readdirSync(dir)) {
+      if (!name.endsWith('.lock') || name.startsWith('.')) continue;
+      const full = join(dir, name);
+      try {
+        lockFiles.push({ path: full, mtimeMs: statSync(full).mtimeMs });
+      } catch {
+        // ignore vanished lock file
+      }
+    }
+  } catch {
+    return [];
+  }
+  if (lockFiles.length === 0) return [];
+  const recentPaths = lockFiles
+    .sort((a, b) => b.mtimeMs - a.mtimeMs)
+    .slice(0, 60)
+    .map((f) => f.path);
+
+  const lsofArgs =
+    targetPids && targetPids.length > 0
+      ? ['-Fn', '-n', '-P', '-a', '-p', targetPids.join(','), '--', ...recentPaths]
+      : ['-Fn', '-n', '-P', '--', ...recentPaths];
+
+  try {
+    const { stdout } = await execFileAsync('lsof', lsofArgs, {
+      encoding: 'utf8',
+      timeout: 2000,
+      maxBuffer: 2 * 1024 * 1024,
+    });
+    return parseLsofLockHolders(stdout);
+  } catch (err) {
+    // lsof exits with code 1 when no open files match; parse any partial stdout safely
+    const stdout = typeof (err as { stdout?: unknown })?.stdout === 'string' ? (err as { stdout: string }).stdout : '';
+    return stdout ? parseLsofLockHolders(stdout) : [];
+  }
+}
+
+let cachedProcs: { time: number; list: Array<{ pid: number; args: string }> } | undefined;
+let procsInFlight: Promise<Array<{ pid: number; args: string }>> | undefined;
+
+async function listProcessesAsync(): Promise<Array<{ pid: number; args: string }>> {
+  if (cachedProcs && Date.now() - cachedProcs.time < 1500) return cachedProcs.list;
+  if (procsInFlight) return procsInFlight;
+  procsInFlight = (async () => {
+    try {
+      const { stdout } = await execFileAsync('ps', ['-eo', 'pid=,args='], {
+        encoding: 'utf8',
+        timeout: 2000,
+        maxBuffer: 4 * 1024 * 1024,
+      });
+      const result: Array<{ pid: number; args: string }> = [];
+      for (const line of stdout.split('\n')) {
+        const m = line.match(/^\s*(\d+)\s+(.*)$/);
+        if (!m) continue;
+        const pid = Number(m[1]);
+        if (Number.isInteger(pid) && pid > 0) {
+          result.push({ pid, args: m[2]! });
+        }
+      }
+      cachedProcs = { time: Date.now(), list: result };
+      return result;
+    } catch {
+      return [];
+    }
+  })().finally(() => {
+    procsInFlight = undefined;
+  });
+  return procsInFlight;
+}
+
+function parseAgyWorkspaceUris(raw: string | null | undefined): string | undefined {
+  if (!raw) return undefined;
+  let uris: string[] = [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed)) {
+      uris = parsed.filter((x): x is string => typeof x === 'string');
+    } else if (typeof parsed === 'string') {
+      uris = [parsed];
+    }
+  } catch {
+    uris = raw.match(/file:\/\/\/[^\s"',\]]+/g) ?? [];
+  }
+  for (const uri of uris) {
+    const stripped = uri.startsWith('file://') ? uri.slice('file://'.length) : uri;
+    try {
+      const candidate = decodeURIComponent(stripped).replace(/\/+$/, '');
+      if (candidate && existsSync(candidate) && statSync(candidate).isDirectory()) {
+        return candidate;
+      }
+    } catch {
+      // ignore invalid URI encoding
+    }
+  }
+  return undefined;
+}
+
+function parseAgyTimestampMs(raw: string | null | undefined): number {
+  if (!raw) return 0;
+  const normalized = raw.trim().replace(' ', 'T');
+  const ms = Date.parse(normalized);
+  if (!Number.isFinite(ms) || ms < Date.UTC(2000, 0, 1)) return 0;
+  return ms;
+}
+
+function getAgyConversationMtimeMs(convDir: string, id: string): number {
+  let latest = 0;
+  for (const suffix of ['.db-wal', '.db']) {
+    const p = join(convDir, `${id}${suffix}`);
+    try {
+      if (existsSync(p)) {
+        const st = statSync(p);
+        if (st.size > 0 || suffix === '.db') {
+          latest = Math.max(latest, st.mtimeMs);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return latest;
+}
+
 function extractAgyConversationCwd(dbPath: string): string | undefined {
   if (!existsSync(dbPath)) return undefined;
   let db: Database | undefined;
   try {
     db = new Database(dbPath, { readonly: true });
+    db.run('PRAGMA busy_timeout = 1000');
     const row = db.query('SELECT data FROM trajectory_metadata_blob LIMIT 1').get() as
       | { data?: Uint8Array }
       | null;
@@ -493,7 +658,207 @@ function fallbackSessionTitle(cwd: string, home: string, agentLabel: string): st
   return name ? `${name} 会话` : `${agentLabel} 会话`;
 }
 
-function scanAgySessions(limit: number, home: string): HistoricalSessionEntry[] {
+interface AgySummaryRow {
+  conversation_id: string;
+  title: string | null;
+  preview: string | null;
+  last_modified_time: string | null;
+  workspace_uris: string | null;
+  status: string | null;
+  not_fully_idle: number | boolean | null;
+}
+
+function scanAgyFromSummariesDb(
+  limit: number,
+  home: string,
+  externalActiveIds: Set<string>,
+  hasExternalAgyProcess: boolean,
+  excludeIds: Set<string>,
+): HistoricalSessionEntry[] | null {
+  const agyRoot = join(home, '.gemini', 'antigravity-cli');
+  const summariesDb = join(agyRoot, 'conversation_summaries.db');
+  const convDir = join(agyRoot, 'conversations');
+  if (!existsSync(summariesDb)) return null;
+
+  let db: Database | undefined;
+  try {
+    db = new Database(summariesDb, { readonly: true });
+    db.run('PRAGMA busy_timeout = 1500');
+    const queryLimit = Math.max(limit * 4, 60);
+    const rows = db
+      .query(
+        `SELECT conversation_id, title, preview, last_modified_time, workspace_uris, status, not_fully_idle
+         FROM conversation_summaries
+         WHERE (parent_conversation_id IS NULL OR parent_conversation_id = '')
+           AND (killed IS NULL OR killed = 0)
+         ORDER BY last_modified_time DESC
+         LIMIT ?`,
+      )
+      .all(queryLimit) as AgySummaryRow[];
+
+    const byId = new Map<string, AgySummaryRow>();
+    for (const r of rows) {
+      if (r.conversation_id) byId.set(r.conversation_id, r);
+    }
+
+    // Ensure every active presence-locked conversation is included even if its timestamp isn't in top-N yet
+    if (externalActiveIds.size > 0) {
+      const fetchOne = db.query(
+        `SELECT conversation_id, title, preview, last_modified_time, workspace_uris, status, not_fully_idle
+         FROM conversation_summaries
+         WHERE conversation_id = ? LIMIT 1`,
+      );
+      for (const activeId of externalActiveIds) {
+        if (excludeIds.has(activeId) || byId.has(activeId)) continue;
+        const found = fetchOne.get(activeId) as AgySummaryRow | null;
+        if (found) {
+          byId.set(activeId, found);
+        } else {
+          byId.set(activeId, {
+            conversation_id: activeId,
+            title: '',
+            preview: '',
+            last_modified_time: null,
+            workspace_uris: null,
+            status: 'CASCADE_RUN_STATUS_RUNNING',
+            not_fully_idle: 1,
+          });
+        }
+      }
+    }
+
+    const candidates: Array<HistoricalSessionEntry & { mtimeMs: number; active: boolean }> = [];
+    for (const row of byId.values()) {
+      const id = row.conversation_id;
+      if (!id || excludeIds.has(id)) continue;
+      const dbPath = join(convDir, `${id}.db`);
+      const fileMtimeMs = getAgyConversationMtimeMs(convDir, id);
+      const summaryMtimeMs = parseAgyTimestampMs(row.last_modified_time);
+      const mtimeMs = Math.max(summaryMtimeMs, fileMtimeMs);
+      const isRunningStatus = row.status === 'CASCADE_RUN_STATUS_RUNNING' || Boolean(row.not_fully_idle);
+      const active = externalActiveIds.has(id) || (hasExternalAgyProcess && isRunningStatus);
+
+      // Skip empty abandoned conversations unless currently active
+      if (!active && summaryMtimeMs === 0 && !cleanSessionTitle(row.title) && !cleanSessionTitle(row.preview)) {
+        continue;
+      }
+
+      const cwd =
+        parseAgyWorkspaceUris(row.workspace_uris) ??
+        (existsSync(dbPath) ? extractAgyConversationCwd(dbPath) : undefined) ??
+        home;
+      const title =
+        cleanSessionTitle(row.title) ??
+        cleanSessionTitle(row.preview) ??
+        fallbackSessionTitle(cwd, home, 'AGY');
+
+      candidates.push({
+        resumeId: id,
+        agentId: 'agy',
+        title,
+        cwd,
+        updatedAt: new Date(mtimeMs || Date.now()).toISOString(),
+        resumeArgs: ['--resume', id],
+        externallyActive: active ? true : undefined,
+        mtimeMs,
+        active,
+      });
+    }
+
+    return candidates
+      .sort((a, b) => Number(b.active) - Number(a.active) || b.mtimeMs - a.mtimeMs)
+      .slice(0, limit)
+      .map(({ mtimeMs: _m, active: _a, ...entry }) => entry);
+  } catch {
+    return null;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function scanAgySessionsAsync(
+  limit: number,
+  home: string,
+  excludeResumeIds: Set<string>,
+  excludePids: Set<number>,
+  procs: Array<{ pid: number; args: string }>,
+): Promise<HistoricalSessionEntry[] | null> {
+  const agyRoot = join(home, '.gemini', 'antigravity-cli');
+  const convDir = join(agyRoot, 'conversations');
+  const presenceDir = join(agyRoot, 'presence');
+  if (!existsSync(convDir) && !existsSync(join(agyRoot, 'conversation_summaries.db'))) return [];
+
+  const agyPids = procs
+    .filter((p) => /(?:^|\/)agy(?:\s|$)/.test(p.args))
+    .map((p) => p.pid);
+  const lockHolders = await listLockHoldersAsync(presenceDir, agyPids.length > 0 ? agyPids : undefined);
+  const managedIds = new Set(excludeResumeIds);
+  const externalActiveIds = new Set<string>();
+  for (const holder of lockHolders) {
+    const id = basename(holder.fileName, '.lock');
+    if (!id) continue;
+    if (excludePids.has(holder.pid)) {
+      managedIds.add(id);
+    } else {
+      externalActiveIds.add(id);
+    }
+  }
+
+  const hasExternalAgyProcess =
+    externalActiveIds.size > 0 ||
+    procs.some((p) => !excludePids.has(p.pid) && /(?:^|\/)agy(?:\s|$)/.test(p.args));
+
+  // Primary fast path: SQLite conversation_summaries.db (<10ms, avoids spawning 298MB binary)
+  const fromDb = scanAgyFromSummariesDb(limit, home, externalActiveIds, hasExternalAgyProcess, managedIds);
+  if (fromDb !== null) return fromDb;
+
+  // Fallback path: async agy CLI
+  const agyBin = resolveExecutableOnHost('agy');
+  if (!agyBin) return null;
+
+  let stdout = '';
+  try {
+    const res = await execFileAsync(agyBin, ['conversations', 'list', '--sort', 'age', '--limit', '0'], {
+      encoding: 'utf8',
+      timeout: 8000,
+      maxBuffer: 4 * 1024 * 1024,
+      env: { ...process.env, HOME: home },
+    });
+    stdout = res.stdout;
+  } catch {
+    return null;
+  }
+
+  const parsed = parseAgyConversationsOutput(stdout).filter((r) => !managedIds.has(r.id));
+  const sorted = parsed
+    .sort((a, b) => Number(b.active || externalActiveIds.has(b.id)) - Number(a.active || externalActiveIds.has(a.id)) || b.modifiedMs - a.modifiedMs)
+    .slice(0, limit);
+
+  return sorted.map((row) => {
+    const dbPath = join(convDir, `${row.id}.db`);
+    const mtimeMs = Math.max(row.modifiedMs, getAgyConversationMtimeMs(convDir, row.id));
+    const cwd = extractAgyConversationCwd(dbPath) ?? home;
+    const isActive = row.active || externalActiveIds.has(row.id);
+    return {
+      resumeId: row.id,
+      agentId: 'agy',
+      title: row.title ?? fallbackSessionTitle(cwd, home, 'AGY'),
+      cwd,
+      updatedAt: new Date(mtimeMs || Date.now()).toISOString(),
+      resumeArgs: ['--resume', row.id],
+      externallyActive: isActive ? true : undefined,
+    };
+  });
+}
+
+function scanAgySessionsSync(limit: number, home: string, excludeIds = new Set<string>()): HistoricalSessionEntry[] {
+  const fromDb = scanAgyFromSummariesDb(limit, home, new Set(), false, excludeIds);
+  if (fromDb !== null) return fromDb;
+
   const convDir = join(home, '.gemini', 'antigravity-cli', 'conversations');
   if (!existsSync(convDir)) return [];
 
@@ -505,26 +870,21 @@ function scanAgySessions(limit: number, home: string): HistoricalSessionEntry[] 
     stdout = execFileSync(agyBin, ['conversations', 'list', '--sort', 'age', '--limit', '0'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 4000,
+      timeout: 6000,
       env: { ...process.env, HOME: home },
     });
   } catch {
     return [];
   }
 
-  const parsed = parseAgyConversationsOutput(stdout);
+  const parsed = parseAgyConversationsOutput(stdout).filter((r) => !excludeIds.has(r.id));
   const sorted = parsed
     .sort((a, b) => Number(b.active) - Number(a.active) || b.modifiedMs - a.modifiedMs)
     .slice(0, limit);
 
   return sorted.map((row) => {
     const dbPath = join(convDir, `${row.id}.db`);
-    let mtimeMs = row.modifiedMs;
-    try {
-      if (existsSync(dbPath)) mtimeMs = Math.max(mtimeMs, statSync(dbPath).mtimeMs);
-    } catch {
-      // ignore
-    }
+    const mtimeMs = Math.max(row.modifiedMs, getAgyConversationMtimeMs(convDir, row.id));
     const cwd = extractAgyConversationCwd(dbPath) ?? home;
     return {
       resumeId: row.id,
@@ -712,54 +1072,355 @@ function scanGrokSessions(limit: number, home: string): HistoricalSessionEntry[]
     });
 }
 
-export function scanHistoricalSessions(agentId: string, limit = 15, home = homedir()): HistoricalSessionEntry[] {
-  if (agentId === 'agy') return scanAgySessions(limit, home);
-  if (agentId === 'opencode') return scanOpenCodeSessions(limit, home);
-  if (agentId === 'grok') return scanGrokSessions(limit, home);
+interface ClaudeActiveMeta {
+  sessionId: string;
+  cwd?: string;
+  updatedAtMs: number;
+  name?: string;
+  status?: string;
+}
 
-  const entries: Array<HistoricalSessionEntry & { mtimeMs: number; source: string }> = [];
+function collectClaudeActiveSessions(
+  home: string,
+  excludePids: Set<number>,
+  procs: Array<{ pid: number; args: string }>,
+  aliveCheck: (pid: number) => boolean = isPidAlive,
+): { externalActive: Map<string, ClaudeActiveMeta>; managedSessionIds: Set<string> } {
+  const externalActive = new Map<string, ClaudeActiveMeta>();
+  const managedSessionIds = new Set<string>();
+  const pidsWithSessionFile = new Set<number>();
+  const sessionsDir = join(home, '.claude', 'sessions');
 
-  if (agentId === 'claude') {
-    const projectsRoot = join(home, '.claude', 'projects');
-    if (existsSync(projectsRoot)) {
-      try {
-        for (const projDir of readdirSync(projectsRoot)) {
-          const fullProj = join(projectsRoot, projDir);
-          if (!statSync(fullProj).isDirectory()) continue;
-          const guessedCwd = projDir.startsWith('-') ? projDir.replace(/-/g, '/') : home;
-          for (const file of readdirSync(fullProj)) {
-            if (!file.endsWith('.jsonl')) continue;
-            const sessionUuid = basename(file, '.jsonl');
-            const st = statSync(join(fullProj, file));
-            entries.push({
-              source: join(fullProj, file),
-              resumeId: sessionUuid,
-              agentId: 'claude',
-              title: `${basename(guessedCwd) || 'Claude'} 会话`,
-              cwd: existsSync(guessedCwd) ? guessedCwd : home,
-              updatedAt: st.mtime.toISOString(),
-              resumeArgs: ['--resume', sessionUuid],
-              mtimeMs: st.mtimeMs,
+  if (existsSync(sessionsDir)) {
+    try {
+      for (const file of readdirSync(sessionsDir)) {
+        if (!file.endsWith('.json')) continue;
+        try {
+          const parsed = JSON.parse(readFileSync(join(sessionsDir, file), 'utf8')) as {
+            pid?: number;
+            sessionId?: string;
+            cwd?: string;
+            status?: string;
+            updatedAt?: number;
+            startedAt?: number;
+            name?: string;
+            entrypoint?: string;
+          };
+          const pid = Number(parsed.pid);
+          const sessionId = typeof parsed.sessionId === 'string' ? parsed.sessionId.trim() : '';
+          if (!sessionId || !Number.isInteger(pid) || pid <= 0) continue;
+          if (!aliveCheck(pid)) continue;
+          pidsWithSessionFile.add(pid);
+          if (excludePids.has(pid)) {
+            managedSessionIds.add(sessionId);
+            continue;
+          }
+          // Skip headless root-dir SDK sidecars (e.g. editor background plugins with cwd="/")
+          const cwd = typeof parsed.cwd === 'string' ? parsed.cwd.trim() : undefined;
+          if (parsed.entrypoint === 'sdk-ts' && (!cwd || cwd === '/')) continue;
+          const updatedAtMs = Math.max(
+            typeof parsed.updatedAt === 'number' ? parsed.updatedAt : 0,
+            typeof parsed.startedAt === 'number' ? parsed.startedAt : 0,
+          );
+          const prev = externalActive.get(sessionId);
+          if (!prev || updatedAtMs >= prev.updatedAtMs) {
+            externalActive.set(sessionId, {
+              sessionId,
+              cwd: cwd && existsSync(cwd) ? cwd : undefined,
+              updatedAtMs,
+              name: typeof parsed.name === 'string' ? parsed.name : undefined,
+              status: typeof parsed.status === 'string' ? parsed.status : undefined,
             });
           }
+        } catch {
+          // ignore malformed session json
         }
-      } catch {
-        // ignore scan permission errors
       }
+    } catch {
+      // ignore unreadable sessions dir
     }
-  } else if (agentId === 'codex') {
-    const codexSessions = join(home, '.codex', 'sessions');
-    if (existsSync(codexSessions)) {
-      try {
-        const walk = (dir: string, depth = 0) => {
-          if (depth > 3) return;
-          for (const item of readdirSync(dir)) {
-            const p = join(dir, item);
-            const st = statSync(p);
-            if (st.isDirectory()) walk(p, depth + 1);
-            else if (item.endsWith('.jsonl')) {
-              const id = basename(item, '.jsonl').replace(/^rollout-.*?([0-9a-f]{8}-[0-9a-f-]{27})$/i, '$1');
-              entries.push({
+  }
+
+  // Fallback: detect live `claude ... --resume <uuid>` CLI processes lacking a sessions/<pid>.json file
+  for (const proc of procs) {
+    if (pidsWithSessionFile.has(proc.pid)) continue;
+    if (!/(?:^|\/)claude(?:\s|$)/.test(proc.args)) continue;
+    const m = proc.args.match(/--resume\s+([0-9a-f]{8}-[0-9a-f-]{27})/i);
+    if (!m) continue;
+    const sid = m[1]!;
+    if (excludePids.has(proc.pid)) {
+      managedSessionIds.add(sid);
+    } else if (!externalActive.has(sid)) {
+      externalActive.set(sid, { sessionId: sid, updatedAtMs: Date.now() });
+    }
+  }
+
+  return { externalActive, managedSessionIds };
+}
+
+interface CodexDbThread {
+  id: string;
+  cwd: string;
+  title?: string;
+  updatedAtMs: number;
+  rolloutPath?: string;
+}
+
+function readCodexStateDbThreads(home: string, limit: number): Map<string, CodexDbThread> {
+  const result = new Map<string, CodexDbThread>();
+  const codexRoot = join(home, '.codex');
+  if (!existsSync(codexRoot)) return result;
+
+  // Prefer highest numbered state_*.sqlite (e.g. state_5.sqlite)
+  let dbPath: string | undefined;
+  try {
+    const candidates = readdirSync(codexRoot)
+      .filter((f) => /^state_\d+\.sqlite$/.test(f))
+      .sort((a, b) => Number(b.match(/\d+/)?.[0] ?? 0) - Number(a.match(/\d+/)?.[0] ?? 0));
+    if (candidates[0]) dbPath = join(codexRoot, candidates[0]);
+  } catch {
+    return result;
+  }
+  if (!dbPath || !existsSync(dbPath)) return result;
+
+  let db: Database | undefined;
+  try {
+    db = new Database(dbPath, { readonly: true });
+    db.run('PRAGMA busy_timeout = 1500');
+    const rows = db
+      .query(
+        `SELECT id, rollout_path, cwd, title, first_user_message, updated_at, updated_at_ms
+         FROM threads
+         WHERE archived = 0
+         ORDER BY updated_at DESC
+         LIMIT ?`,
+      )
+      .all(Math.max(limit * 4, 60)) as Array<{
+      id: string;
+      rollout_path: string | null;
+      cwd: string | null;
+      title: string | null;
+      first_user_message: string | null;
+      updated_at: number | null;
+      updated_at_ms: number | null;
+    }>;
+
+    for (const r of rows) {
+      if (!r.id) continue;
+      const updatedMs =
+        typeof r.updated_at_ms === 'number' && r.updated_at_ms > 1e12
+          ? r.updated_at_ms
+          : typeof r.updated_at === 'number' && r.updated_at > 0
+            ? r.updated_at * 1000
+            : 0;
+      const rawCwd = typeof r.cwd === 'string' && r.cwd.trim() ? r.cwd.trim() : home;
+      const validCwd = existsSync(rawCwd) ? rawCwd : home;
+      const cleanedTitle = cleanSessionTitle(r.title) ?? cleanSessionTitle(r.first_user_message);
+      result.set(r.id, {
+        id: r.id,
+        cwd: validCwd,
+        title: cleanedTitle,
+        updatedAtMs: updatedMs,
+        rolloutPath: typeof r.rollout_path === 'string' && r.rollout_path ? r.rollout_path : undefined,
+      });
+    }
+  } catch {
+    // ignore sqlite version/schema differences and fall back to JSONL scan
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // ignore
+    }
+  }
+  return result;
+}
+
+function scanClaudeSessionsInternal(
+  limit: number,
+  home: string,
+  excludeResumeIds: Set<string>,
+  excludePids: Set<number>,
+  procs: Array<{ pid: number; args: string }>,
+  aliveCheck: (pid: number) => boolean,
+): HistoricalSessionEntry[] {
+  const { externalActive, managedSessionIds } = collectClaudeActiveSessions(
+    home,
+    excludePids,
+    procs,
+    aliveCheck,
+  );
+  const allExcluded = new Set<string>([...excludeResumeIds, ...managedSessionIds]);
+
+  const byId = new Map<
+    string,
+    HistoricalSessionEntry & { mtimeMs: number; source?: string; active: boolean }
+  >();
+
+  const projectsRoot = join(home, '.claude', 'projects');
+  if (existsSync(projectsRoot)) {
+    try {
+      for (const projDir of readdirSync(projectsRoot)) {
+        const fullProj = join(projectsRoot, projDir);
+        let projStat;
+        try {
+          projStat = statSync(fullProj);
+        } catch {
+          continue;
+        }
+        if (!projStat.isDirectory()) continue;
+        const guessedCwd = projDir.startsWith('-') ? projDir.replace(/-/g, '/') : home;
+        for (const file of readdirSync(fullProj)) {
+          if (!file.endsWith('.jsonl')) continue;
+          const sessionUuid = basename(file, '.jsonl');
+          if (allExcluded.has(sessionUuid)) continue;
+          let st;
+          try {
+            st = statSync(join(fullProj, file));
+          } catch {
+            continue;
+          }
+          const activeMeta = externalActive.get(sessionUuid);
+          const isActive = Boolean(activeMeta);
+          const mtimeMs = Math.max(st.mtimeMs, activeMeta?.updatedAtMs ?? 0);
+          const prev = byId.get(sessionUuid);
+          if (prev && prev.mtimeMs > mtimeMs) continue;
+          byId.set(sessionUuid, {
+            source: join(fullProj, file),
+            resumeId: sessionUuid,
+            agentId: 'claude',
+            title: `${basename(guessedCwd) || 'Claude'} 会话`,
+            cwd: activeMeta?.cwd ?? (existsSync(guessedCwd) ? guessedCwd : home),
+            updatedAt: new Date(mtimeMs).toISOString(),
+            resumeArgs: ['--resume', sessionUuid],
+            externallyActive: isActive ? true : undefined,
+            mtimeMs,
+            active: isActive,
+          });
+        }
+      }
+    } catch {
+      // ignore scan permission errors
+    }
+  }
+
+  // Synthesize any live external Claude sessions whose JSONL hasn't been created yet
+  for (const [sid, meta] of externalActive) {
+    if (allExcluded.has(sid) || byId.has(sid)) continue;
+    const cwd = meta.cwd ?? home;
+    byId.set(sid, {
+      resumeId: sid,
+      agentId: 'claude',
+      title: cleanSessionTitle(meta.name) ?? fallbackSessionTitle(cwd, home, 'Claude'),
+      cwd,
+      updatedAt: new Date(meta.updatedAtMs || Date.now()).toISOString(),
+      resumeArgs: ['--resume', sid],
+      externallyActive: true,
+      mtimeMs: meta.updatedAtMs || Date.now(),
+      active: true,
+    });
+  }
+
+  return Array.from(byId.values())
+    .sort((a, b) => Number(b.active) - Number(a.active) || b.mtimeMs - a.mtimeMs)
+    .slice(0, limit)
+    .map(({ mtimeMs: _m, source, active: _a, ...entry }) => {
+      if (source) {
+        const meta = extractClaudeSessionMeta(source);
+        if (meta.cwd) entry.cwd = meta.cwd;
+        entry.title = meta.title ?? fallbackSessionTitle(meta.cwd ?? meta.rawCwd ?? entry.cwd, home, 'Claude');
+      }
+      return entry;
+    });
+}
+
+function scanCodexSessionsInternal(
+  limit: number,
+  home: string,
+  excludeResumeIds: Set<string>,
+  excludePids: Set<number>,
+  lockHolders: Array<{ pid: number; fileName: string }>,
+  procs: Array<{ pid: number; args: string }>,
+): HistoricalSessionEntry[] {
+  const managedIds = new Set<string>(excludeResumeIds);
+  const externalActiveIds = new Set<string>();
+
+  for (const holder of lockHolders) {
+    const threadId = basename(holder.fileName, '.lock');
+    if (!threadId || threadId.startsWith('.')) continue;
+    if (excludePids.has(holder.pid)) {
+      managedIds.add(threadId);
+    } else {
+      externalActiveIds.add(threadId);
+    }
+  }
+  for (const proc of procs) {
+    if (!/(?:^|\/)codex(?:\s|$)/.test(proc.args)) continue;
+    const m = proc.args.match(/\bresume\s+([0-9a-f]{8}-[0-9a-f-]{27})/i);
+    if (!m) continue;
+    const tid = m[1]!;
+    if (excludePids.has(proc.pid)) {
+      managedIds.add(tid);
+    } else {
+      externalActiveIds.add(tid);
+    }
+  }
+
+  const codexIndex = loadCodexSessionIndex(home);
+  const dbThreads = readCodexStateDbThreads(home, limit);
+  const byId = new Map<
+    string,
+    HistoricalSessionEntry & { mtimeMs: number; source?: string; active: boolean; dbTitle?: string }
+  >();
+
+  // Seed from state_*.sqlite threads table (captures active/recent Codex app & CLI threads cleanly)
+  for (const t of dbThreads.values()) {
+    if (managedIds.has(t.id)) continue;
+    const isActive = externalActiveIds.has(t.id);
+    byId.set(t.id, {
+      resumeId: t.id,
+      agentId: 'codex',
+      title: codexIndex.get(t.id) ?? t.title ?? fallbackSessionTitle(t.cwd, home, 'Codex'),
+      cwd: t.cwd,
+      updatedAt: new Date(t.updatedAtMs || Date.now()).toISOString(),
+      resumeArgs: ['resume', t.id],
+      externallyActive: isActive ? true : undefined,
+      mtimeMs: t.updatedAtMs,
+      source: t.rolloutPath && existsSync(t.rolloutPath) ? t.rolloutPath : undefined,
+      active: isActive,
+      dbTitle: t.title,
+    });
+  }
+
+  const codexSessions = join(home, '.codex', 'sessions');
+  if (existsSync(codexSessions)) {
+    try {
+      const walk = (dir: string, depth = 0) => {
+        if (depth > 3) return;
+        for (const item of readdirSync(dir)) {
+          const p = join(dir, item);
+          let st;
+          try {
+            st = statSync(p);
+          } catch {
+            continue;
+          }
+          if (st.isDirectory()) walk(p, depth + 1);
+          else if (item.endsWith('.jsonl')) {
+            const id = basename(item, '.jsonl').replace(/^rollout-.*?([0-9a-f]{8}-[0-9a-f-]{27})$/i, '$1');
+            if (managedIds.has(id)) continue;
+            const isActive = externalActiveIds.has(id);
+            const existing = byId.get(id);
+            if (existing) {
+              existing.mtimeMs = Math.max(existing.mtimeMs, st.mtimeMs);
+              existing.updatedAt = new Date(existing.mtimeMs).toISOString();
+              if (!existing.source) existing.source = p;
+              if (isActive) {
+                existing.active = true;
+                existing.externallyActive = true;
+              }
+            } else {
+              byId.set(id, {
                 source: p,
                 resumeId: id,
                 agentId: 'codex',
@@ -767,38 +1428,128 @@ export function scanHistoricalSessions(agentId: string, limit = 15, home = homed
                 cwd: home,
                 updatedAt: st.mtime.toISOString(),
                 resumeArgs: ['resume', id],
+                externallyActive: isActive ? true : undefined,
                 mtimeMs: st.mtimeMs,
+                active: isActive,
               });
             }
           }
-        };
-        walk(codexSessions);
-      } catch {
-        // ignore
-      }
+        }
+      };
+      walk(codexSessions);
+    } catch {
+      // ignore
     }
   }
 
-  const codexIndex = agentId === 'codex' ? loadCodexSessionIndex(home) : undefined;
-
-  return entries
-    .sort((a, b) => b.mtimeMs - a.mtimeMs)
-    .slice(0, limit)
-    .map(({ mtimeMs: _m, source, ...entry }) => {
-      if (agentId === 'claude') {
-        const meta = extractClaudeSessionMeta(source);
-        if (meta.cwd) entry.cwd = meta.cwd;
-        entry.title = meta.title ?? fallbackSessionTitle(meta.cwd ?? meta.rawCwd ?? entry.cwd, home, 'Claude');
-      } else if (agentId === 'codex') {
-        const meta = extractCodexSessionMeta(source);
-        if (meta.cwd) entry.cwd = meta.cwd;
-        if (meta.id) {
-          entry.resumeId = meta.id;
-          entry.resumeArgs = ['resume', meta.id];
-        }
-        const indexedTitle = codexIndex?.get(entry.resumeId);
-        entry.title = indexedTitle ?? meta.title ?? fallbackSessionTitle(meta.cwd ?? meta.rawCwd ?? entry.cwd, home, 'Codex');
-      }
-      return entry;
+  // Synthesize any active locked thread not yet found in DB or JSONL
+  for (const tid of externalActiveIds) {
+    if (managedIds.has(tid) || byId.has(tid)) continue;
+    byId.set(tid, {
+      resumeId: tid,
+      agentId: 'codex',
+      title: codexIndex.get(tid) ?? 'Codex 会话',
+      cwd: home,
+      updatedAt: new Date().toISOString(),
+      resumeArgs: ['resume', tid],
+      externallyActive: true,
+      mtimeMs: Date.now(),
+      active: true,
     });
+  }
+
+  return Array.from(byId.values())
+    .sort((a, b) => Number(b.active) - Number(a.active) || b.mtimeMs - a.mtimeMs)
+    .slice(0, limit)
+    .map(({ mtimeMs: _m, source, active: _a, dbTitle, ...entry }) => {
+      const meta = source ? extractCodexSessionMeta(source) : {};
+      if (meta.cwd) entry.cwd = meta.cwd;
+      if (meta.id && !managedIds.has(meta.id)) {
+        entry.resumeId = meta.id;
+        entry.resumeArgs = ['resume', meta.id];
+      }
+      const indexedTitle = codexIndex.get(entry.resumeId);
+      entry.title =
+        indexedTitle ??
+        dbTitle ??
+        meta.title ??
+        fallbackSessionTitle(meta.cwd ?? meta.rawCwd ?? entry.cwd, home, 'Codex');
+      return entry;
+    })
+    .filter((entry) => !managedIds.has(entry.resumeId));
+}
+
+export interface ScanHistoryOptions {
+  limit?: number;
+  home?: string;
+  excludeResumeIds?: Set<string>;
+  excludePids?: Set<number>;
+  isPidAliveFn?: (pid: number) => boolean;
+  skipProcessProbe?: boolean;
+}
+
+const lastGoodHistoryCache = new Map<string, { time: number; entries: HistoricalSessionEntry[] }>();
+
+export async function scanHistoricalSessionsAsync(
+  agentId: string,
+  opts: ScanHistoryOptions = {},
+): Promise<HistoricalSessionEntry[]> {
+  const limit = opts.limit ?? 15;
+  const home = opts.home ?? homedir();
+  const excludeResumeIds = opts.excludeResumeIds ?? new Set<string>();
+  const excludePids = opts.excludePids ?? new Set<number>();
+  const aliveCheck = opts.isPidAliveFn ?? isPidAlive;
+  const cacheKey = `${home}::${agentId}`;
+
+  const procs = opts.skipProcessProbe ? [] : await listProcessesAsync();
+  let scanned: HistoricalSessionEntry[] | null = null;
+
+  if (agentId === 'agy') {
+    scanned = await scanAgySessionsAsync(limit, home, excludeResumeIds, excludePids, procs);
+  } else if (agentId === 'claude') {
+    scanned = scanClaudeSessionsInternal(limit, home, excludeResumeIds, excludePids, procs, aliveCheck);
+  } else if (agentId === 'codex') {
+    const codexPids = procs
+      .filter((p) => /(?:^|\/)codex(?:\s|$)/i.test(p.args))
+      .map((p) => p.pid);
+    const lockHolders = opts.skipProcessProbe
+      ? []
+      : await listLockHoldersAsync(
+          join(home, '.codex', 'thread-writer-locks'),
+          codexPids.length > 0 ? codexPids : undefined,
+        );
+    scanned = scanCodexSessionsInternal(limit, home, excludeResumeIds, excludePids, lockHolders, procs);
+  } else if (agentId === 'opencode') {
+    scanned = scanOpenCodeSessions(limit, home).filter((e) => !excludeResumeIds.has(e.resumeId));
+  } else if (agentId === 'grok') {
+    scanned = scanGrokSessions(limit, home).filter((e) => !excludeResumeIds.has(e.resumeId));
+  } else {
+    return [];
+  }
+
+  if (scanned === null) {
+    const fallback = lastGoodHistoryCache.get(cacheKey);
+    if (fallback) {
+      return fallback.entries.filter((e) => !excludeResumeIds.has(e.resumeId)).slice(0, limit);
+    }
+    return [];
+  }
+
+  if (scanned.length > 0) {
+    lastGoodHistoryCache.set(cacheKey, { time: Date.now(), entries: scanned });
+  }
+  return scanned;
+}
+
+export function scanHistoricalSessions(agentId: string, limit = 15, home = homedir()): HistoricalSessionEntry[] {
+  if (agentId === 'agy') return scanAgySessionsSync(limit, home);
+  if (agentId === 'opencode') return scanOpenCodeSessions(limit, home);
+  if (agentId === 'grok') return scanGrokSessions(limit, home);
+  if (agentId === 'claude') {
+    return scanClaudeSessionsInternal(limit, home, new Set(), new Set(), [], isPidAlive);
+  }
+  if (agentId === 'codex') {
+    return scanCodexSessionsInternal(limit, home, new Set(), new Set(), [], []);
+  }
+  return [];
 }

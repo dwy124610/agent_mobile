@@ -315,6 +315,7 @@ export const directoryListingSchema = z.object({
       name: z.string(),
       path: z.string(),
       isGitRepo: z.boolean(),
+      hasSubdirs: z.boolean().optional(),
     }),
   ),
 });

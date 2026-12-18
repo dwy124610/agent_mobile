@@ -25,7 +25,8 @@ describe('mobile pairing', () => {
     for (const value of ['192.168.0.3:8790', 'wss://relay.example.com:8443', DEFAULT_RELAY_DOMAIN]) {
       expect(migrateRelayEndpoint(value)).toBe(value);
     }
-    expect(readPairingCode(makeCode()).endpoint.wsBase).toBe('wss://am.dyyrjj.xyz');
+    expect(migrateRelayEndpoint('am.dyyrjj.xyz')).toBe(DEFAULT_RELAY_DOMAIN);
+    expect(readPairingCode(makeCode()).endpoint.wsBase).toBe('ws://121.41.12.23:8790');
     let invoked = false;
     await expect(claimHost('agent-mobile://pair?v=1', 'phone', defaultRandomBytes, async () => {
       invoked = true;

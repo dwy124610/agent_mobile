@@ -3,7 +3,7 @@
 set -eu
 source_package=${1:?Pass a .tgz file or an HTTPS release URL}
 case "$source_package" in
-  https://*|/*) ;;
+  https://*|http://*|/*) ;;
   *) source_package="$PWD/$source_package" ;;
 esac
 scratch=$(mktemp -d)
@@ -19,7 +19,7 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM
 cd "$scratch"
 case "$source_package" in
-  https://*) set -- --allow-remote=root ;;
+  https://*|http://*) set -- --allow-remote=root ;;
   *) set -- ;;
 esac
 npm install "$@" --global --prefix "$scratch/prefix" --include=optional --ignore-scripts --no-audit --no-fund --prefer-offline "$source_package"

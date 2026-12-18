@@ -4,7 +4,13 @@ import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
 import { expect, test } from 'bun:test';
 import { AccountAndQuotaManager } from './accounts';
-import { cleanSessionTitle, parseAgyConversationsOutput, scanHistoricalSessions } from './agents';
+import {
+  cleanSessionTitle,
+  parseAgyConversationsOutput,
+  parseLsofLockHolders,
+  scanHistoricalSessions,
+  scanHistoricalSessionsAsync,
+} from './agents';
 import { loadOrInitHostState, resolveHostDirectories } from './paths';
 import { dayKey } from './usage';
 
@@ -62,7 +68,7 @@ test('Claude & Codex daily totals, cache accounting, resume metadata and opt-in 
   }
 });
 
-test('scanHistoricalSessions extracts human-readable titles and real cwds for Claude and Codex', () => {
+test('scanHistoricalSessions extracts human-readable titles and real cwds for Claude and Codex', async () => {
   const root = mkdtempSync(join(tmpdir(), 'am-titles-'));
   try {
     const projectA = join(root, 'yt-erp');
@@ -169,16 +175,91 @@ test('scanHistoricalSessions extracts human-readable titles and real cwds for Cl
       externallyActive: true,
     });
 
-    // AGY CLI table parser
+    // AGY CLI table parser (including empty title lines)
     const agyParsed = parseAgyConversationsOutput([
-      'Saved conversations: 2',
+      'Saved conversations: 3',
       'ID                                    SIZE     MODIFIED          STATUS  TITLE',
       '49db17fc-502b-43de-8e19-e003274006be  20.4 MB  2026-12-17 23:56  active  Git Commit And Push To TF',
       'bd3814a6-a029-4a5e-8b88-764610b3806e  416 KB   2026-12-17 22:34  idle    (untitled)',
+      '11111111-2222-3333-4444-555555555555  128 KB   2026-12-17 22:00  idle',
     ].join('\n'));
-    expect(agyParsed).toHaveLength(2);
+    expect(agyParsed).toHaveLength(3);
     expect(agyParsed[0]).toMatchObject({ id: '49db17fc-502b-43de-8e19-e003274006be', active: true, title: 'Git Commit And Push To TF' });
     expect(agyParsed[1]).toMatchObject({ id: 'bd3814a6-a029-4a5e-8b88-764610b3806e', active: false, title: undefined });
+    expect(agyParsed[2]).toMatchObject({ id: '11111111-2222-3333-4444-555555555555', active: false, title: undefined });
+
+    // Claude active sessions from ~/.claude/sessions/*.json + managed PID deduplication
+    const claudeSessionsDir = join(root, '.claude/sessions');
+    mkdirSync(claudeSessionsDir, { recursive: true });
+    writeFileSync(join(claudeSessionsDir, '2001.json'), JSON.stringify({
+      pid: 2001, sessionId: 'c1111111-1111-1111-1111-111111111111', cwd: projectA,
+      status: 'busy', entrypoint: 'cli', updatedAt: Date.now(),
+    }));
+    writeFileSync(join(claudeSessionsDir, '2002.json'), JSON.stringify({
+      pid: 2002, sessionId: 'c2222222-2222-2222-2222-222222222222', cwd: projectB,
+      status: 'idle', entrypoint: 'cli', updatedAt: Date.now(),
+    }));
+    writeFileSync(join(claudeSessionsDir, '2003.json'), JSON.stringify({
+      pid: 2003, sessionId: 'c3333333-3333-3333-3333-333333333333', cwd: '/',
+      status: 'idle', entrypoint: 'sdk-ts', updatedAt: Date.now(),
+    }));
+    const claudeAsync = await scanHistoricalSessionsAsync('claude', {
+      limit: 10,
+      home: root,
+      excludePids: new Set([2002]),
+      isPidAliveFn: (pid) => pid === 2001 || pid === 2002 || pid === 2003,
+      skipProcessProbe: true,
+    });
+    expect(claudeAsync[0]).toMatchObject({
+      resumeId: 'c1111111-1111-1111-1111-111111111111',
+      externallyActive: true,
+    });
+    expect(claudeAsync.some((s) => s.resumeId === 'c2222222-2222-2222-2222-222222222222')).toBe(false);
+    expect(claudeAsync.some((s) => s.resumeId === 'c3333333-3333-3333-3333-333333333333')).toBe(false);
+
+    // lsof lock holder parser (Codex thread-writer-locks & AGY presence locks)
+    const lockHolders = parseLsofLockHolders([
+      'p38799',
+      'f45',
+      'n/Users/test/.codex/thread-writer-locks/01a28659-02b9-7d82-86bc-1210fbfba109.lock',
+      'p40215',
+      'f182',
+      'n/Users/test/.gemini/antigravity-cli/presence/b45e7de9-5f2f-49e6-9ae7-a52a3cb28302.lock',
+    ].join('\n'));
+    expect(lockHolders).toEqual([
+      { pid: 38799, fileName: '01a28659-02b9-7d82-86bc-1210fbfba109.lock' },
+      { pid: 40215, fileName: 'b45e7de9-5f2f-49e6-9ae7-a52a3cb28302.lock' },
+    ]);
+
+    // AGY fast SQLite conversation_summaries.db scanner + resumeId exclusion
+    const agyDir = join(root, '.gemini/antigravity-cli');
+    mkdirSync(join(agyDir, 'conversations'), { recursive: true });
+    const agyDb = new Database(join(agyDir, 'conversation_summaries.db'));
+    agyDb.run(`CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, last_modified_time TEXT,
+      workspace_uris TEXT, status TEXT, not_fully_idle INTEGER, killed INTEGER, parent_conversation_id TEXT
+    )`);
+    agyDb.run(
+      'INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      ['a1111111-1111-1111-1111-111111111111', '活跃任务', '', '2026-12-18 00:26:00+00:00', JSON.stringify([`file://${projectA}`]), 'CASCADE_RUN_STATUS_RUNNING', 1, 0, ''],
+    );
+    agyDb.run(
+      'INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      ['a2222222-2222-2222-2222-222222222222', '历史任务', '', '2026-12-17 12:00:00+00:00', JSON.stringify([`file://${projectB}`]), 'CASCADE_RUN_STATUS_IDLE', 0, 0, ''],
+    );
+    agyDb.close();
+    const agyList = await scanHistoricalSessionsAsync('agy', {
+      limit: 10,
+      home: root,
+      excludeResumeIds: new Set(['a1111111-1111-1111-1111-111111111111']),
+      skipProcessProbe: true,
+    });
+    expect(agyList).toHaveLength(1);
+    expect(agyList[0]).toMatchObject({
+      resumeId: 'a2222222-2222-2222-2222-222222222222',
+      title: '历史任务',
+      cwd: projectB,
+    });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

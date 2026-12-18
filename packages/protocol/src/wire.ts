@@ -2,7 +2,8 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { hex } from '@scure/base';
 import { z } from 'zod';
 
-export const DEFAULT_RELAY_DOMAIN = 'am.dyyrjj.xyz';
+export const DEFAULT_RELAY_DOMAIN = 'http://121.41.12.23:8790';
+export const DEFAULT_RELAY_ENDPOINT = DEFAULT_RELAY_DOMAIN;
 export const PAIR_DEEP_LINK_SCHEME = 'agent-mobile';
 export const MAX_ENVELOPE_BYTES = 1_572_864;
 
@@ -15,11 +16,26 @@ export interface NormalizedRelayEndpoints {
   isSecure: boolean;
 }
 
-// Match only the retired 1.0.1 default. Never migrate private servers or nonstandard ports.
+const RETIRED_DEFAULT_HASHES = new Set([
+  'b3db80e20b4b29aef91f1d55b0ad161621f68b997f33cbe4f24bcd32fbe430e1', // 1.0.1 retired domain
+]);
+const RETIRED_DEFAULT_HOSTS = new Set(['am.dyyrjj.xyz']);
+
+// Match only retired official defaults. Never migrate private servers or nonstandard ports.
 export function migrateRelayEndpoint(endpoint: string): string {
-  const name = endpoint.trim().toLowerCase().replace(/^(?:https|wss):\/\//, '').replace(/\/+$/, '').replace(/:443$/, '');
-  const retiredDefault = 'b3db80e20b4b29aef91f1d55b0ad161621f68b997f33cbe4f24bcd32fbe430e1';
-  return hex.encode(sha256(new TextEncoder().encode(name))) === retiredDefault ? DEFAULT_RELAY_DOMAIN : endpoint;
+  const name = endpoint
+    .trim()
+    .toLowerCase()
+    .replace(/^(?:https?|wss?):\/\//, '')
+    .replace(/\/+$/, '')
+    .replace(/:443$/, '');
+  if (
+    RETIRED_DEFAULT_HOSTS.has(name) ||
+    RETIRED_DEFAULT_HASHES.has(hex.encode(sha256(new TextEncoder().encode(name))))
+  ) {
+    return DEFAULT_RELAY_DOMAIN;
+  }
+  return endpoint;
 }
 
 export function normalizeRelayEndpoints(rawRelayInput?: string): NormalizedRelayEndpoints {
@@ -38,15 +54,19 @@ export function normalizeRelayEndpoints(rawRelayInput?: string): NormalizedRelay
     throw new Error('请填写有效的中继域名或 IP:端口，不要包含路径和账号');
   }
   const host = match[1]!.toLowerCase();
-  const isLocal = host === 'localhost' || host === '[::1]' ||
-    (/^\d+\.\d+\.\d+\.\d+$/.test(host) && /^(127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host));
+  const isIpv4 = /^\d+\.\d+\.\d+\.\d+$/.test(host);
+  const isPlainByDefault = host === 'localhost' || host === '[::1]' || isIpv4;
   try {
     new URL('https://' + hostPort);
   } catch {
     throw new Error('中继地址无效');
   }
   const isSecure =
-    scheme === 'wss' || scheme === 'https' ? true : scheme === 'ws' || scheme === 'http' ? false : !isLocal;
+    scheme === 'wss' || scheme === 'https'
+      ? true
+      : scheme === 'ws' || scheme === 'http'
+        ? false
+        : !isPlainByDefault;
 
   const wsProto = (isSecure ? 'wss' : 'ws') + PROTO_SEP;
   const httpProto = (isSecure ? 'https' : 'http') + PROTO_SEP;
@@ -145,6 +165,10 @@ export const mobileAuthSchema = z.object({
 
 export const hostRelayControlSchema = z.discriminatedUnion('type', [
   z.object({
+    type: z.literal('relay.ping'),
+    ts: z.number().optional(),
+  }),
+  z.object({
     type: z.literal('mobile.authorizations'),
     devices: z.array(z.object({ mobileId: transportIdSchema, authHash: base64TokenSchema })).max(64),
   }),
@@ -176,6 +200,7 @@ export type HostRelayControl = z.infer<typeof hostRelayControlSchema>;
 export const relayToPeerControlSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('relay.challenge'), nonce: base64TokenSchema }),
   z.object({ type: z.literal('relay.authenticated') }),
+  z.object({ type: z.literal('relay.pong'), ts: z.number().optional() }),
   z.object({ type: z.literal('host.presence'), online: z.boolean() }),
   z.object({ type: z.literal('mobile.presence'), mobileId: transportIdSchema, online: z.boolean() }),
   z.object({ type: z.literal('device.revoked') }),

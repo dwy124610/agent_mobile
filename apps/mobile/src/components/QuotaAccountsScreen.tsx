@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
+  Keyboard,
+  Pressable,
   ScrollView,
   StyleSheet,
   Switch,
@@ -144,12 +146,14 @@ export function QuotaAccountsScreen() {
 
       {subTab === 'accounts' ? (
         <ScrollView
+          keyboardDismissMode="on-drag"
           keyboardShouldPersistTaps="handled"
           contentInsetAdjustmentBehavior="never"
           automaticallyAdjustContentInsets={false}
           style={styles.scroll}
           contentContainerStyle={{ paddingBottom: 30 }}
         >
+          <Pressable accessible={false} onPress={Keyboard.dismiss}>
           <View style={styles.rowBetween}>
             <Text style={styles.sectionTitle}>{accounts.length} 个账号</Text>
             <View style={styles.rowCenter}>
@@ -337,15 +341,18 @@ export function QuotaAccountsScreen() {
               </Animated.View>
             );
           })}
+          </Pressable>
         </ScrollView>
       ) : (
         <ScrollView
+          keyboardDismissMode="on-drag"
           keyboardShouldPersistTaps="handled"
           contentInsetAdjustmentBehavior="never"
           automaticallyAdjustContentInsets={false}
           style={styles.scroll}
           contentContainerStyle={{ paddingBottom: 30 }}
         >
+          <Pressable accessible={false} onPress={Keyboard.dismiss}>
           {/* 周期切换胶囊 */}
           <View style={styles.rowBetween}>
             <View style={styles.rowCenter}>
@@ -479,6 +486,7 @@ export function QuotaAccountsScreen() {
               </View>
             ))}
           </View>}
+          </Pressable>
         </ScrollView>
       )}
     </View>

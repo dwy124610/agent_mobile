@@ -4,7 +4,7 @@ import { hkdf } from '@noble/hashes/hkdf.js';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { base64url, base64urlnopad } from '@scure/base';
-import { envelopeSchema } from './wire';
+import { MAX_ENVELOPE_BYTES } from './wire';
 import type { EncryptedEnvelope, EnvelopeQos, PairClaimRequest } from './wire';
 
 export type RandomBytesFn = (size: number) => Uint8Array;
@@ -138,14 +138,18 @@ export function encryptEnvelope(
   const iv = random(12);
   const cipher = gcm(sessionKey, iv, envelopeAAD(senderId, targetId));
   const ctBytes = cipher.encrypt(toUtf8(JSON.stringify(payload)));
-  return envelopeSchema.parse({
+  const ct = base64url.encode(ctBytes).replace(/=+$/, '');
+  if (ct.length > MAX_ENVELOPE_BYTES) {
+    throw new Error('Encrypted envelope exceeds maximum size');
+  }
+  return {
     v: 1,
     senderId,
     targetId,
     iv: encodeBase64Url(iv),
-    ct: base64url.encode(ctBytes).replace(/=+$/, ''),
+    ct,
     qos,
-  });
+  };
 }
 
 export function decryptEnvelope<T = unknown>(

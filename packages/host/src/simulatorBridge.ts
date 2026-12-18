@@ -42,6 +42,8 @@ export class MobileSimulatorBridge {
   private readonly xcrunBin: string | undefined;
   private readonly adbBin: string | undefined;
   private devicesCache?: { time: number; devices: SimulatorDeviceItem[] };
+  private refreshInFlight?: Promise<SimulatorDeviceItem[]>;
+  private static readonly DEVICES_CACHE_TTL_MS = 30_000;
 
   constructor(
     capturesDir: string,
@@ -56,6 +58,8 @@ export class MobileSimulatorBridge {
     this.xcrunBin = process.platform === 'darwin' ? resolveExecutableOnHost('xcrun') : undefined;
     this.adbBin = resolveExecutableOnHost('adb') ??
       resolveExecutableOnHost(join(process.env.ANDROID_HOME || join(homedir(), 'Library', 'Android', 'sdk'), 'platform-tools', 'adb'));
+    // Pre-warm simulator inventory asynchronously so buildSnapshot() never blocks the event loop
+    void this.refreshDevicesAsync();
   }
 
   get isIosSimctlAvailable(): boolean {
@@ -66,87 +70,138 @@ export class MobileSimulatorBridge {
     return Boolean(this.adbBin);
   }
 
+  /**
+   * Non-blocking device listing: returns cached simulators immediately and refreshes
+   * asynchronously in the background when the cache is stale.
+   */
   listDevices(): SimulatorDeviceItem[] {
-    if (this.devicesCache && Date.now() - this.devicesCache.time < 4000) return this.devicesCache.devices;
-    const list: SimulatorDeviceItem[] = [];
-    if (this.xcrunBin) {
-      try {
-        const raw = execFileSync(this.xcrunBin, ['simctl', 'list', 'devices', 'available', '--json'], {
-          encoding: 'utf-8',
-          stdio: ['ignore', 'pipe', 'ignore'],
-          timeout: 3500,
-        });
-        const parsed = JSON.parse(raw) as {
-          devices?: Record<
-            string,
-            Array<{ udid: string; name: string; state: string; isAvailable?: boolean }>
-          >;
-        };
-        for (const [runtime, devs] of Object.entries(parsed.devices ?? {})) {
-          const osVer = runtime.split('.').pop()?.replace(/-/g, ' ') ?? 'iOS';
-          for (const d of devs) {
-            if (d.isAvailable === false) continue;
-            if (!d.name.includes('iPhone') && !d.name.includes('iPad') && d.state !== 'Booted') {
-              continue;
+    const now = Date.now();
+    if (!this.devicesCache || now - this.devicesCache.time >= MobileSimulatorBridge.DEVICES_CACHE_TTL_MS) {
+      void this.refreshDevicesAsync();
+    }
+    return this.devicesCache?.devices ?? [];
+  }
+
+  async refreshDevicesAsync(force = false): Promise<SimulatorDeviceItem[]> {
+    if (
+      !force &&
+      this.devicesCache &&
+      Date.now() - this.devicesCache.time < MobileSimulatorBridge.DEVICES_CACHE_TTL_MS
+    ) {
+      return this.devicesCache.devices;
+    }
+    if (this.refreshInFlight) return this.refreshInFlight;
+
+    this.refreshInFlight = (async () => {
+      const list: SimulatorDeviceItem[] = [];
+      if (this.xcrunBin) {
+        try {
+          const { stdout: raw } = await capture(
+            this.xcrunBin,
+            ['simctl', 'list', 'devices', 'available', '--json'],
+            { encoding: 'utf-8', timeout: 3500, maxBuffer: 4 * 1024 * 1024 },
+          );
+          const parsed = JSON.parse(raw) as {
+            devices?: Record<
+              string,
+              Array<{ udid: string; name: string; state: string; isAvailable?: boolean }>
+            >;
+          };
+          for (const [runtime, devs] of Object.entries(parsed.devices ?? {})) {
+            const osVer = runtime.split('.').pop()?.replace(/-/g, ' ') ?? 'iOS';
+            for (const d of devs) {
+              if (d.isAvailable === false) continue;
+              if (!d.name.includes('iPhone') && !d.name.includes('iPad') && d.state !== 'Booted') {
+                continue;
+              }
+              list.push({
+                deviceId: d.udid,
+                platform: 'ios',
+                name: d.name,
+                osVersion: osVer,
+                state: d.state === 'Booted' ? 'booted' : 'shutdown',
+                screenWidth: 393,
+                screenHeight: 852,
+              });
             }
+          }
+        } catch {
+          // simctl not ready
+        }
+      }
+
+      if (this.adbBin) {
+        try {
+          const { stdout: out } = await capture(this.adbBin, ['devices', '-l'], {
+            encoding: 'utf-8',
+            timeout: 2500,
+          });
+          for (const line of out.split('\n').slice(1)) {
+            const trimmed = line.trim();
+            if (!/^\S+\s+device\b/.test(trimmed)) continue;
+            const serial = trimmed.split(/\s+/)[0]!;
+            let screenWidth = 412;
+            let screenHeight = 915;
+            try {
+              const { stdout: sizeOut } = await capture(this.adbBin, ['-s', serial, 'shell', 'wm', 'size'], {
+                timeout: 1200,
+                encoding: 'utf-8',
+              });
+              const size = sizeOut.trim().match(/(\d+)x(\d+)$/);
+              if (size) {
+                screenWidth = Number(size[1] || 412);
+                screenHeight = Number(size[2] || 915);
+              }
+            } catch {
+              // ignore wm size lookup failure
+            }
+            const modelMatch = /model:([^\s]+)/.exec(trimmed);
             list.push({
-              deviceId: d.udid,
-              platform: 'ios',
-              name: d.name,
-              osVersion: osVer,
-              state: d.state === 'Booted' ? 'booted' : 'shutdown',
-              screenWidth: 393,
-              screenHeight: 852,
+              deviceId: serial,
+              platform: 'android',
+              name: modelMatch?.[1]?.replace(/_/g, ' ') ?? serial,
+              osVersion: 'Android',
+              state: 'booted',
+              screenWidth,
+              screenHeight,
             });
           }
+        } catch {
+          // adb not running
         }
-      } catch {
-        // simctl not ready
       }
-    }
 
-    if (this.adbBin) {
-      try {
-        const out = execFileSync(this.adbBin, ['devices', '-l'], {
-          encoding: 'utf-8',
-          stdio: ['ignore', 'pipe', 'ignore'],
-          timeout: 2500,
-        });
-        for (const line of out.split('\n').slice(1)) {
-          const trimmed = line.trim();
-          if (!/^\S+\s+device\b/.test(trimmed)) continue;
-          const serial = trimmed.split(/\s+/)[0]!;
-          const size = execFileSync(this.adbBin, ['-s', serial, 'shell', 'wm', 'size'], {
-            timeout: 1200, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
-          }).trim().match(/(\d+)x(\d+)$/);
-          const modelMatch = /model:([^\s]+)/.exec(trimmed);
-          list.push({
-            deviceId: serial,
-            platform: 'android',
-            name: modelMatch?.[1]?.replace(/_/g, ' ') ?? serial,
-            osVersion: 'Android',
-            state: 'booted',
-            screenWidth: Number(size?.[1] || 412),
-            screenHeight: Number(size?.[2] || 915),
-          });
-        }
-      } catch {
-        // adb not running
-      }
-    }
+      const devices = list
+        .sort((a, b) => Number(b.state === 'booted') - Number(a.state === 'booted') || b.name.localeCompare(a.name))
+        .slice(0, 20);
+      this.devicesCache = { time: Date.now(), devices };
+      return devices;
+    })().finally(() => {
+      this.refreshInFlight = undefined;
+    });
 
-    // Booted 设备置顶，优先展示新款 iPhone / Pixel
-    const devices = list
-      .sort((a, b) => Number(b.state === 'booted') - Number(a.state === 'booted') || b.name.localeCompare(a.name))
-      .slice(0, 20);
-    this.devicesCache = { time: Date.now(), devices };
-    return devices;
+    return this.refreshInFlight;
+  }
+
+  async bootDeviceAsync(deviceId: string, platform: 'ios' | 'android'): Promise<SimulatorDeviceItem[]> {
+    const devices = await this.refreshDevicesAsync(false);
+    const target = devices.find((d) => d.deviceId === deviceId && d.platform === platform);
+    if (target?.state === 'booted') return devices;
+    if (!target || platform !== 'ios' || !this.xcrunBin) throw new Error('设备不可用，请检查模拟器安装与启动状态');
+    this.devicesCache = undefined;
+    await capture(this.xcrunBin, ['simctl', 'boot', deviceId], { timeout: 8000 });
+    try {
+      await capture('open', ['-a', 'Simulator'], { timeout: 3000 });
+    } catch {
+      // A headless simulator can still stream frames.
+    }
+    return this.refreshDevicesAsync(true);
   }
 
   bootDevice(deviceId: string, platform: 'ios' | 'android'): void {
     const target = this.listDevices().find((d) => d.deviceId === deviceId && d.platform === platform);
     if (target?.state === 'booted') return;
-    if (!target || platform !== 'ios' || !this.xcrunBin) throw new Error('设备不可用，请检查模拟器安装与启动状态');
+    if (platform !== 'ios' || !this.xcrunBin) throw new Error('设备不可用，请检查模拟器安装与启动状态');
     this.devicesCache = undefined;
     execFileSync(this.xcrunBin, ['simctl', 'boot', deviceId], { stdio: 'ignore', timeout: 8000 });
     try {

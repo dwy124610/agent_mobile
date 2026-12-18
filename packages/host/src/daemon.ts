@@ -38,7 +38,7 @@ import {
   buildDefaultPipelines,
   buildDefaultShellSnippets,
   refreshAgentInstallStatus,
-  scanHistoricalSessions,
+  scanHistoricalSessionsAsync,
 } from './agents';
 import { OcOrchestrationEngine } from './handoffAndSkills';
 import {
@@ -69,6 +69,10 @@ export class AgentMobileHostDaemon {
   private ws?: WebSocket;
   private relayAuthed = false;
   private reconnectTimer?: ReturnType<typeof setTimeout>;
+  private relayPingTimer?: ReturnType<typeof setInterval>;
+  private relayPongTimer?: ReturnType<typeof setTimeout>;
+  private snapshotDebounceTimer?: ReturnType<typeof setTimeout>;
+  private reconnectAttempts = 0;
   private stopped = false;
   private revision = 1;
   private readonly sessionKeys = new Map<string, Uint8Array>(); // mobileId -> 32B AES-GCM key
@@ -138,7 +142,7 @@ export class AgentMobileHostDaemon {
           );
         },
         onSessionListChanged: () => {
-          this.broadcastSnapshot();
+          this.scheduleBroadcastSnapshot();
         },
       },
     );
@@ -233,8 +237,45 @@ export class AgentMobileHostDaemon {
     this.connectRelay();
   }
 
+  private clearRelayKeepalive() {
+    if (this.relayPingTimer) {
+      clearInterval(this.relayPingTimer);
+      this.relayPingTimer = undefined;
+    }
+    if (this.relayPongTimer) {
+      clearTimeout(this.relayPongTimer);
+      this.relayPongTimer = undefined;
+    }
+  }
+
+  private startRelayKeepalive(ws: WebSocket) {
+    this.clearRelayKeepalive();
+    this.relayPingTimer = setInterval(() => {
+      if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) {
+        this.clearRelayKeepalive();
+        return;
+      }
+      this.sendControlRaw({ type: 'relay.ping', ts: Date.now() });
+      if (this.relayPongTimer) clearTimeout(this.relayPongTimer);
+      this.relayPongTimer = setTimeout(() => {
+        if (this.ws === ws) {
+          try {
+            ws.close(4000, 'keepalive_timeout');
+          } catch {
+            // ignore
+          }
+        }
+      }, 12_000);
+    }, 20_000);
+  }
+
   private resetRelayState() {
     this.relayAuthed = false;
+    this.clearRelayKeepalive();
+    if (this.snapshotDebounceTimer) {
+      clearTimeout(this.snapshotDebounceTimer);
+      this.snapshotDebounceTimer = undefined;
+    }
     this.activeQrOffer = undefined;
     for (const pending of this.pendingOtpRegistrations.values()) pending.reject(new Error('中继连接已断开'));
     this.pendingOtpRegistrations.clear();
@@ -258,6 +299,10 @@ export class AgentMobileHostDaemon {
 
     ws.onmessage = (ev) => {
       if (this.ws !== ws || this.stopped || typeof ev.data !== 'string') return;
+      if (this.relayPongTimer) {
+        clearTimeout(this.relayPongTimer);
+        this.relayPongTimer = undefined;
+      }
       let parsedJson: unknown;
       try {
         parsedJson = JSON.parse(ev.data);
@@ -291,7 +336,12 @@ export class AgentMobileHostDaemon {
         }
         case 'relay.authenticated': {
           this.relayAuthed = true;
+          this.reconnectAttempts = 0;
           this.syncAuthorizedDevicesToRelay();
+          this.startRelayKeepalive(ws);
+          break;
+        }
+        case 'relay.pong': {
           break;
         }
         case 'pair.otpRegistered': {
@@ -331,7 +381,9 @@ export class AgentMobileHostDaemon {
       if (this.ws !== ws) return;
       this.resetRelayState();
       if (!this.stopped) {
-        this.reconnectTimer = setTimeout(() => this.connectRelay(), 2000);
+        const delayMs = Math.min(4000, 500 * Math.pow(2, this.reconnectAttempts));
+        this.reconnectAttempts = Math.min(this.reconnectAttempts + 1, 4);
+        this.reconnectTimer = setTimeout(() => this.connectRelay(), delayMs);
       }
     };
 
@@ -590,6 +642,15 @@ export class AgentMobileHostDaemon {
     });
   }
 
+  private scheduleBroadcastSnapshot(): void {
+    if (this.onlineMobileIds.size === 0) return;
+    if (this.snapshotDebounceTimer) return;
+    this.snapshotDebounceTimer = setTimeout(() => {
+      this.snapshotDebounceTimer = undefined;
+      this.broadcastSnapshot();
+    }, 16);
+  }
+
   private handleIncomingEncryptedEnvelope(envelope: EncryptedEnvelope): void {
     const mobileId = envelope.senderId;
     const key = this.sessionKeys.get(mobileId);
@@ -676,10 +737,17 @@ export class AgentMobileHostDaemon {
 
         case 'session.listByAgent': {
           const { agentId, includeHistory } = p as { agentId: string; includeHistory: boolean };
-          result = {
-            active: this.ptyMgr.listSummaries(agentId),
-            history: includeHistory && agentId !== 'shell' ? scanHistoricalSessions(agentId) : [],
-          };
+          const active = this.ptyMgr.listSummaries(agentId);
+          let history: Awaited<ReturnType<typeof scanHistoricalSessionsAsync>> = [];
+          if (includeHistory && agentId !== 'shell') {
+            const { resumeIds, pids } = await this.ptyMgr.getActiveSessionRefs(agentId);
+            history = await scanHistoricalSessionsAsync(agentId, {
+              limit: 25,
+              excludeResumeIds: resumeIds,
+              excludePids: pids,
+            });
+          }
+          result = { active, history };
           break;
         }
 
@@ -823,7 +891,7 @@ export class AgentMobileHostDaemon {
 
         case 'fs.listDirs': {
           const { basePath } = p as { basePath?: string };
-          result = this.ptyMgr.listDirectories(basePath);
+          result = await this.ptyMgr.listDirectoriesAsync(basePath);
           break;
         }
 
@@ -982,15 +1050,15 @@ export class AgentMobileHostDaemon {
         }
 
         case 'sim.listDevices': {
-          result = { simulators: this.simBridge.listDevices() };
+          result = { simulators: await this.simBridge.refreshDevicesAsync(true) };
           break;
         }
 
         case 'sim.bootDevice': {
           const { deviceId, platform } = p as { deviceId: string; platform: 'ios' | 'android' };
-          this.simBridge.bootDevice(deviceId, platform);
+          const simulators = await this.simBridge.bootDeviceAsync(deviceId, platform);
           this.broadcastSnapshot();
-          result = { simulators: this.simBridge.listDevices() };
+          result = { simulators };
           break;
         }
 

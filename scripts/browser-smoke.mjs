@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
-import { DEFAULT_RELAY_DOMAIN } from '@agent-mobile/protocol';
+import { DEFAULT_RELAY_DOMAIN, normalizeRelayEndpoints } from '@agent-mobile/protocol';
 import { version } from '../distribution/package.json';
 import { AgentMobileHostDaemon } from '../packages/host/src/daemon';
 import { readDashboardToken } from '../packages/host/src/webDashboard';
@@ -135,7 +135,7 @@ try {
   }
   const install = await browser.newPage();
   install.on('pageerror', (err) => errors.push(err.message));
-  const site = 'https://' + DEFAULT_RELAY_DOMAIN;
+  const site = normalizeRelayEndpoints(DEFAULT_RELAY_DOMAIN).httpBase;
   await install.route('**/*', route => {
     const url = new URL(route.request().url());
     if (url.origin !== site) return route.abort();

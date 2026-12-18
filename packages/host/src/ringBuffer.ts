@@ -43,7 +43,7 @@ export class ByteOffsetRingBuffer {
     return { startOffset, endOffset: this.totalWritten };
   }
 
-  readSince(sessionId: string, lastKnownOffset?: number): PtyStreamChunk {
+  readSince(sessionId: string, lastKnownOffset?: number, maxInitialBytes?: number): PtyStreamChunk {
     const earliest = this.earliestOffset;
     const latest = this.totalWritten;
     if (this.length === 0 || lastKnownOffset === latest) {
@@ -56,10 +56,15 @@ export class ByteOffsetRingBuffer {
       };
     }
     if (lastKnownOffset === undefined || lastKnownOffset < earliest || lastKnownOffset > latest) {
-      const slice = this.buffer.subarray(0, this.length);
+      const cap =
+        lastKnownOffset === undefined && maxInitialBytes && maxInitialBytes > 0
+          ? Math.min(this.length, maxInitialBytes)
+          : this.length;
+      const startIndex = this.length - cap;
+      const slice = this.buffer.subarray(startIndex, this.length);
       return {
         sessionId,
-        startOffset: earliest,
+        startOffset: latest - cap,
         endOffset: latest,
         isSnapshotReset: lastKnownOffset !== undefined && lastKnownOffset < earliest,
         dataBase64: Buffer.from(slice).toString('base64'),
