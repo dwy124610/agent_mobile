@@ -78,6 +78,18 @@ export const terminalSessionSummarySchema = z.object({
 });
 export type TerminalSessionSummary = z.infer<typeof terminalSessionSummarySchema>;
 
+export const agentTurnActivitySchema = z.object({
+  state: z.enum(['running', 'completed', 'ready', 'waiting', 'interrupted', 'unknown']),
+  observedAt: z.number().int().nonnegative(),
+  eventId: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+});
+export type AgentTurnActivity = z.infer<typeof agentTurnActivitySchema>;
+
+export const observationBlockSchema = z.enum([
+  'disabled', 'unavailable', 'no_process', 'ambiguous', 'no_local_pane',
+]);
+export type ObservationBlock = z.infer<typeof observationBlockSchema>;
+
 export const historicalSessionEntrySchema = z.object({
   resumeId: z.string(),
   agentId: z.string(),
@@ -87,6 +99,8 @@ export const historicalSessionEntrySchema = z.object({
   resumeArgs: z.array(z.string()),
   externallyActive: z.boolean().optional(),
   observationId: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  observationBlock: observationBlockSchema.optional(),
+  agentActivity: agentTurnActivitySchema.optional(),
 });
 export type HistoricalSessionEntry = z.infer<typeof historicalSessionEntrySchema>;
 

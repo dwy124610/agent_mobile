@@ -2,11 +2,14 @@ import { getRandomBytes } from 'expo-crypto';
 import * as Device from 'expo-device';
 import * as SecureStore from 'expo-secure-store';
 import { create } from 'zustand';
+import { AppState } from 'react-native';
+import { SessionAlertGate, type SessionAlert } from './sessionAlerts';
 import {
   decryptEnvelope,
   deriveSessionKey,
   encryptEnvelope,
   envelopeSchema,
+  historicalSessionEntrySchema,
   migrateRelayEndpoint,
   normalizeRelayEndpoints,
   peerPayloadSchema,
@@ -93,6 +96,11 @@ export interface MobileAppState {
   defaultFontSize: number;
   predictiveEchoEnabled: boolean;
   appLockEnabled: boolean;
+  sessionAlertsEnabled: boolean;
+  nativeSessionAlerts: boolean;
+  sessionAlerts: SessionAlert[];
+  resetSessionAlertBaseline: () => void;
+  clearSessionAlerts: () => void;
 
   bootstrapFromStorage: () => Promise<void>;
   pairWithUri: (rawUri: string) => Promise<void>;
@@ -122,7 +130,7 @@ export interface MobileAppState {
     patch: Partial<
       Pick<
         MobileAppState,
-        'themeMode' | 'terminalTheme' | 'defaultFontSize' | 'predictiveEchoEnabled' | 'appLockEnabled'
+        'themeMode' | 'terminalTheme' | 'defaultFontSize' | 'predictiveEchoEnabled' | 'appLockEnabled' | 'sessionAlertsEnabled' | 'nativeSessionAlerts'
       >
     >,
   ) => Promise<void>;
@@ -163,6 +171,12 @@ function isValidTerminalTheme(value: unknown): value is TerminalPreference {
 export const useAgentMobileStore = create<MobileAppState>((set, get) => {
   let claiming = false;
   let channel: { channelId: string; seq: number } | undefined;
+  const alertGate = new SessionAlertGate();
+  let readyAt = 0;
+  function addSessionAlerts(alerts: SessionAlert[]) {
+    if (!get().sessionAlertsEnabled || !alerts.length || AppState.currentState !== 'active') return;
+    set(s => ({ sessionAlerts: [...alerts].reverse().concat(s.sessionAlerts).slice(0, 20) }));
+  }
 
   function resetHostView() {
     sessionOffsetsMap.clear();
@@ -385,6 +399,8 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
   function handleHostPushEvent(frame: Extract<ReturnType<typeof peerPayloadSchema.parse>, { kind: 'rpc.evt' }>) {
     if (frame.event === 'host.ready') {
       channel = { channelId: frame.data.channelId, seq: 0 };
+      readyAt = Date.now();
+      alertGate.reset();
       set({ hostOnline: true, lastConnectionError: null });
       const pingT0 = Date.now();
       get()
@@ -418,6 +434,14 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
     }
     if (frame.event === 'pty.data') {
       dispatchPtyChunk(frame.data);
+      return;
+    }
+    if (frame.event === 'session.agentFailure') {
+      const host = get().activeHostId;
+      if (host && get().hostOnline && frame.data.channelId === channel?.channelId && Date.now() - readyAt > 1500) {
+        const alert: SessionAlert = { id: host + ':' + frame.data.eventId, kind: 'interrupted', source: 'mobile' };
+        if (alertGate.accept(alert)) addSessionAlerts([alert]);
+      }
       return;
     }
     if (frame.event === 'session.statusChanged') {
@@ -517,6 +541,11 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
     defaultFontSize: 12.5,
     predictiveEchoEnabled: true,
     appLockEnabled: false,
+    sessionAlertsEnabled: true,
+    nativeSessionAlerts: false,
+    sessionAlerts: [],
+    resetSessionAlertBaseline: () => alertGate.reset(),
+    clearSessionAlerts: () => set({ sessionAlerts: [] }),
 
     bootstrapFromStorage: async () => {
       try {
@@ -541,6 +570,8 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
           predictiveEchoEnabled:
             typeof prefs.predictiveEchoEnabled === 'boolean' ? prefs.predictiveEchoEnabled : true,
           appLockEnabled: typeof prefs.appLockEnabled === 'boolean' ? prefs.appLockEnabled : false,
+          sessionAlertsEnabled: prefs.sessionAlertsEnabled !== false,
+          nativeSessionAlerts: prefs.nativeSessionAlerts === true,
         });
         if (hosts[0]) connectActiveHostSocket();
       } catch {
@@ -802,6 +833,8 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
         return;
       }
 
+      const pollingHost = get().activeHostId;
+      const pollingChannel = channel;
       const task = (async () => {
         set((s) => ({
           historyLoadingByAgent: { ...s.historyLoadingByAgent, [agentId]: true },
@@ -811,8 +844,15 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
             agentId,
             includeHistory: true,
           });
+          if (pollingHost !== get().activeHostId || pollingChannel !== channel) return;
           lastHistoryFetchAt.set(agentId, Date.now());
-          const nextList = Array.isArray(res.history) ? res.history : EMPTY_HISTORY_LIST;
+          const nextList = Array.isArray(res.history) ? res.history.flatMap(row => {
+            const parsed = historicalSessionEntrySchema.safeParse(row);
+            return parsed.success ? [parsed.data] : [];
+          }) : EMPTY_HISTORY_LIST;
+          if (agentId === 'claude' && pollingHost && pollingChannel && AppState.currentState === 'active') {
+            addSessionAlerts(alertGate.ingest(pollingHost + '/' + pollingChannel.channelId, nextList));
+          }
           set((s) => ({
             historyByAgent: { ...s.historyByAgent, [agentId]: nextList },
             historyLoadedByAgent: { ...s.historyLoadedByAgent, [agentId]: true },
@@ -902,6 +942,8 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
             defaultFontSize: st.defaultFontSize,
             predictiveEchoEnabled: st.predictiveEchoEnabled,
             appLockEnabled: st.appLockEnabled,
+            sessionAlertsEnabled: st.sessionAlertsEnabled,
+            nativeSessionAlerts: st.nativeSessionAlerts,
           }),
         );
       } catch {

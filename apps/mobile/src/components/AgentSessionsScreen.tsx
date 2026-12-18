@@ -55,6 +55,19 @@ import { DirectoryTreePicker } from './DirectoryTreePicker';
 import { PipelineSheet } from './PipelineSheet';
 import { PressableScale, PulseDot, Sheet } from './motion';
 
+const desktopTurnLabel = {
+  running: '执行中', completed: '已完成一轮 · 待输入', ready: '待输入 · 未确认完成',
+  waiting: '等待权限或输入', interrupted: '异常或中断', unknown: '执行状态未知',
+} as const;
+
+const observeReasons = {
+  disabled: ['电脑端未开启观察', '可在 Mac 终端运行 am observe enable 开启。只有已配对设备可以只读查看准确对应的本地 Orca 会话。'],
+  unavailable: ['电脑端观察服务不可用', '请确认 Orca 正在运行、宿主已升级。不会打开其他终端。'],
+  no_process: ['找不到该会话的本地进程', '可能是会话结束、权限不足或终端没有提供绑定信息。不会打开其他终端。'],
+  ambiguous: ['无法唯一对应这个终端', '检测到多个候选，保留只读保护，不会自动选一个。'],
+  no_local_pane: ['找不到对应的本地 Orca 窗口', '此会话可能不是在本地 Orca 中运行，或窗口已关闭。不会打开其他终端。'],
+} as const;
+
 export function AgentSessionsScreen({
   agent,
   pageHeader,
@@ -426,10 +439,10 @@ export function AgentSessionsScreen({
             const statusLabel = isWaiting
               ? '待确认'
               : isWorking
-                ? '运行中'
+                ? '终端有输出'
                 : sess.status === 'idle'
-                  ? '就绪'
-                  : '已退出';
+                  ? '终端就绪'
+                  : sess.exitCode ? '进程异常退出' : '进程已退出';
             const statusBg = isWaiting
               ? ui.warningSoft
               : isWorking
@@ -579,15 +592,31 @@ export function AgentSessionsScreen({
                             </Text>
                           )}
                         </View>
+                        <Text testID={'desktop-turn-state-' + h.resumeId}
+                          style={[styles.historyTime, { marginTop: 4, color:
+                            h.agentActivity?.state === 'completed' ? ui.success :
+                            h.agentActivity?.state === 'interrupted' ? ui.danger : ui.textSecondary }]}
+                          accessibilityLabel={'终端仍打开，' + desktopTurnLabel[h.agentActivity?.state ?? 'unknown']}>
+                          {desktopTurnLabel[h.agentActivity?.state ?? 'unknown']}
+                        </Text>
                       </View>
                       <View style={{ flexDirection: 'row', gap: 6, flexShrink: 0 }}>
                         <PressableScale
                           testID={'observe-running-' + h.resumeId}
                           accessibilityRole="button" accessibilityLabel={'只读观察 ' + displayTitle}
                           style={[styles.resumePill, { backgroundColor: h.observationId ? ui.primarySoft : ui.surfaceElevated }]}
-                          onPress={() => {
+                          onPress={async () => {
                             if (!h.observationId) {
-                              Alert.alert('暂不能观察此会话', '请确认宿主已升级、本地 Orca 正在显示该会话，并已用 am observe enable 开启只读观察。没有准确匹配时不会打开其他终端。');
+                              let reason = h.observationBlock;
+                              if (!reason) {
+                                try {
+                                  const availability = await callRpc<{ status: 'disabled' | 'ready' | 'unavailable' }>('observe.list', {});
+                                  reason = availability.status === 'disabled' ? 'disabled'
+                                    : availability.status === 'unavailable' ? 'unavailable' : 'no_local_pane';
+                                } catch { reason = 'unavailable'; }
+                              }
+                              const [title, message] = observeReasons[reason];
+                              Alert.alert(title, message);
                               return;
                             }
                             Keyboard.dismiss();

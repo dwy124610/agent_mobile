@@ -27,6 +27,7 @@ import { SafeAreaProvider, initialWindowMetrics } from 'react-native-safe-area-c
 import type { TerminalSessionSummary } from '@agent-mobile/protocol';
 import { AgentSessionsScreen } from './src/components/AgentSessionsScreen';
 import { AppIcon } from './src/components/AppIcons';
+import { SessionAlertSurface } from './src/components/SessionAlerts';
 import { ChoiceSheet } from './src/components/ChoiceSheet';
 import type { SessionSectionKey } from './src/components/CollapsibleSessionSection';
 import { DesktopObservationScreen } from './src/components/DesktopObservationScreen';
@@ -496,6 +497,7 @@ function MainShell() {
         </Animated.View>
       )}
 
+      <SessionAlertSurface />
       <HandoffModal sourceSession={handoffTarget} onClose={() => setHandoffTarget(null)} />
       <SkillExtractModal session={skillTarget} onClose={() => setSkillTarget(null)} />
       <GitDiffReviewModal session={diffTarget} onClose={() => setDiffTarget(null)} />

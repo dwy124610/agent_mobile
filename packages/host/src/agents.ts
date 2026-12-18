@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
 import { Database } from 'bun:sqlite';
+import { activityTimestamp, readClaudeTurn } from './claudeActivity';
 import type {
   AgentProfileConfig,
   HistoricalSessionEntry,
@@ -1088,6 +1089,8 @@ interface ClaudeActiveMeta {
   updatedAtMs: number;
   name?: string;
   status?: string;
+  statusAtMs?: number;
+  startedAtMs?: number;
 }
 
 function collectClaudeActiveSessions(
@@ -1112,6 +1115,7 @@ function collectClaudeActiveSessions(
             sessionId?: string;
             cwd?: string;
             status?: string;
+            statusUpdatedAt?: number | string;
             updatedAt?: number;
             startedAt?: number;
             name?: string;
@@ -1142,6 +1146,8 @@ function collectClaudeActiveSessions(
               updatedAtMs,
               name: typeof parsed.name === 'string' ? parsed.name : undefined,
               status: typeof parsed.status === 'string' ? parsed.status : undefined,
+              statusAtMs: activityTimestamp(parsed.statusUpdatedAt),
+              startedAtMs: activityTimestamp(parsed.startedAt),
             });
           }
         } catch {
@@ -1345,6 +1351,8 @@ function scanClaudeSessionsInternal(
         if (meta.cwd) entry.cwd = meta.cwd;
         entry.title = meta.title ?? fallbackSessionTitle(meta.cwd ?? meta.rawCwd ?? entry.cwd, home, 'Claude');
       }
+      const live = observePids && entry.externallyActive ? externalActive.get(entry.resumeId) : undefined;
+      if (live) entry.agentActivity = readClaudeTurn(live, source);
       return entry;
     });
 }

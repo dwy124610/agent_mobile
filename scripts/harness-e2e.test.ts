@@ -126,6 +126,7 @@ describe('Agent Mobile full-stack E2EE relay + host harness', () => {
       const pendingCalls = new Map<string, (res: unknown) => void>();
       const receivedPtyChunks: PtyStreamChunk[] = [];
       const receivedSimActions: SimulatorAiActionOverlay[] = [];
+      const failureEvents: Array<{channelId: string; eventId: string}> = [];
       let latestSnapshot: HostSystemSnapshot | null = null;
 
       const connect = async (socket?: WebSocket) => {
@@ -155,6 +156,7 @@ describe('Agent Mobile full-stack E2EE relay + host harness', () => {
                 if (plain.event === 'host.snapshot') latestSnapshot = plain.data;
                 if (plain.event === 'pty.data') receivedPtyChunks.push(plain.data);
                 if (plain.event === 'sim.aiAction') receivedSimActions.push(plain.data);
+                if (plain.event === 'session.agentFailure') failureEvents.push(plain.data);
               }
             }
           };
@@ -195,16 +197,14 @@ describe('Agent Mobile full-stack E2EE relay + host harness', () => {
       expect(await callHost('observe.frame', { id: '0'.repeat(64) })).toEqual({ status: 'unavailable' });
       observationEnabled = true;
       const desktop = await callHost<DesktopObservationList>('observe.list');
-      expect(desktop.status).toBe('ready');
-      expect(desktop.panes.map(p => p.title)).toEqual(['term_a', 'term_b']);
-      for (const pane of desktop.panes) {
-        const visible = await callHost<DesktopObservationFrame>('observe.frame', { id: pane.id });
-        expect(visible).toMatchObject({ status: 'frame', body: pane.title });
-      }
-      expect(captured).toEqual(['term_a', 'term_b']);
+      expect(desktop).toEqual({ status: 'ready', panes: [] });
+      // An opaque ID from the real local inventory is not authority to read it.
+      const unscoped = await observation.list();
+      expect(unscoped.panes.length).toBeGreaterThan(0);
+      expect(await callHost<DesktopObservationFrame>('observe.frame', { id: unscoped.panes[0]!.id }))
+        .toEqual({ status: 'unavailable' });
+      expect(captured).toHaveLength(0);
       observationEnabled = false;
-      expect(await callHost('observe.frame', { id: desktop.panes[1]!.id })).toEqual({ status: 'unavailable' });
-      expect(captured).toHaveLength(2);
       expect(daemon.ptyMgr.listSummaries()).toHaveLength(0);
       const snap = await callHost<HostSystemSnapshot>('host.getSnapshot');
       expect(snap.agents.length).toBeGreaterThanOrEqual(5);
@@ -328,6 +328,21 @@ describe('Agent Mobile full-stack E2EE relay + host harness', () => {
       }
       expect(receivedSimActions[0]?.caption).toBe('点击「登录」按钮');
       expect(latestSnapshot).not.toBeNull();
+
+      // Real local PTY process-exit evidence, without treating quiet output as completion.
+      const crash = await callHost<{ session: TerminalSessionSummary }>('session.create', {
+        agentId: 'claude', cwd: tmpDir, customCommand: 'exit 7', cols: 76, rows: 28,
+      });
+      expect(crash.session.agentId).toBe('claude');
+      for (let i=0;i<35 && !failureEvents.length;i++) await Bun.sleep(50);
+      expect(failureEvents).toHaveLength(1);
+      expect(failureEvents[0]?.channelId).toBe(channelId);
+      expect(Object.keys(failureEvents[0]!).sort()).toEqual(['channelId','eventId']);
+      const clean = await callHost<{ session: TerminalSessionSummary }>('session.create', {
+        agentId: 'claude', cwd: tmpDir, customCommand: 'exit 0', cols: 76, rows: 28,
+      });
+      for(let i=0;i<35 && daemon.ptyMgr.listSummaries().find(s=>s.sessionId===clean.session.sessionId)?.status!=='exited';i++) await Bun.sleep(50);
+      expect(failureEvents).toHaveLength(1);
 
       const disconnected = new Promise<void>((resolve) => { ws.onclose = () => resolve(); });
       expect((await local('revoke', { mobileId })).status).toBe(200);

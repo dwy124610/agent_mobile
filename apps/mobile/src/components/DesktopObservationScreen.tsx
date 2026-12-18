@@ -28,6 +28,9 @@ export function DesktopObservationScreen({ initialPane, paneIds, onClose }: {
   const { width } = useWindowDimensions();
   const callRpc = useAgentMobileStore(s => s.callRpc);
   const hostOnline = useAgentMobileStore(s => s.hostOnline);
+  const activeTab = useAgentMobileStore(s => s.activeTab);
+  const agentId = activeTab.kind === 'agent' ? activeTab.agentId : '';
+  const loadHistory = useAgentMobileStore(s => s.loadHistoryForAgent);
   const [foreground, setForeground] = useState(AppState.currentState === 'active');
   const [notice, setNotice] = useState<Notice | null>('loading');
   const [panes, setPanes] = useState<DesktopObservationList['panes']>([]);
@@ -52,8 +55,14 @@ export function DesktopObservationScreen({ initialPane, paneIds, onClose }: {
     }
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
+    let lastRefresh = 0;
     const list = async () => {
       try {
+        if (agentId && Date.now() - lastRefresh > 12_000) {
+          lastRefresh = Date.now();
+          await loadHistory(agentId, true);
+          if (stopped) return;
+        }
         const result = await callRpc<DesktopObservationList>('observe.list', {});
         if (stopped) return;
         const allowedPanes = paneIds.flatMap(id => result.panes.filter(p => p.id === id));
@@ -75,7 +84,7 @@ export function DesktopObservationScreen({ initialPane, paneIds, onClose }: {
     };
     void list();
     return () => { stopped = true; clearTimeout(timer); };
-  }, [callRpc, foreground, hostOnline, paneIds, selected]);
+  }, [agentId, callRpc, foreground, hostOnline, loadHistory, paneIds, selected]);
 
   useEffect(() => {
     setDisplay(undefined);

@@ -1,9 +1,9 @@
 import { test, expect } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { rpcParamsSchemas } from '@agent-mobile/protocol';
-import { DesktopObservation, desktopObservationAllowed, setDesktopObservationAllowed } from './desktopObservation';
+import { DesktopObservation, desktopObservationAllowed, initializeDesktopObservationPolicy, setDesktopObservationAllowed } from './desktopObservation';
 
 const pane = (handle: string, overrides: Record<string, unknown> = {}) => ({
   handle, incarnationId: 'instance', executionHostId: 'local', title: handle,
@@ -18,11 +18,12 @@ const frame = (handle: string, source = 'screen') => ({
   } },
 });
 
-test('observation is opt-in and exposes only connected, local, existing screen snapshots', async () => {
+test('explicitly disabled observation blocks access; reads only existing local screen snapshots', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'am-observe-'));
   const calls: string[][] = [];
   let includeFirst = true;
   try {
+    setDesktopObservationAllowed(dir, false);
     const observe = new DesktopObservation(() => desktopObservationAllowed(dir), async args => {
       calls.push(args);
       if (args[1] === 'list') return listed(
@@ -114,10 +115,60 @@ test('only binds an externally active session to its exact unambiguous local pan
   );
   const rows = [
     session('a'), session('ambiguous'), session('unresolved'), session('other-agent', 'codex'),
-    session('remote'), session('inactive', 'claude', false), session('renamed'),
+    session('remote'), session('inactive', 'claude', false),
   ];
   const result = await observe.bindHistory(rows, requested);
   const target = (await observe.list()).panes[0]?.id;
-  expect(result.map(row => row.observationId)).toEqual([target, undefined, undefined, undefined, undefined, undefined, target]);
+  expect(result.map(row => row.observationId)).toEqual([target, undefined, undefined, undefined, undefined, undefined]);
   expect(JSON.stringify(result)).not.toContain('term_a');
+});
+
+test('defaults on for new installs, but never re-enables a legacy off or explicit denial', () => {
+  const root = mkdtempSync(join(tmpdir(), 'observe-policy-'));
+  try {
+    const fresh = join(root, 'fresh');
+    initializeDesktopObservationPolicy(fresh);
+    writeFileSync(join(fresh, 'host-state.json'), '{}');
+    expect(desktopObservationAllowed(fresh)).toBe(true);
+    setDesktopObservationAllowed(fresh, false);
+    initializeDesktopObservationPolicy(fresh);
+    expect(desktopObservationAllowed(fresh)).toBe(false);
+    for (const wasEnabled of [false,true]) {
+      const legacy = join(root, String(wasEnabled));
+      mkdirSync(legacy);
+      writeFileSync(join(legacy, 'host-state.json'), '{}');
+      if (wasEnabled) writeFileSync(join(legacy, 'allow-desktop-observation'), 'enabled');
+      initializeDesktopObservationPolicy(legacy);
+      expect(desktopObservationAllowed(legacy)).toBe(wasEnabled);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('paired mobile sees only its exact binding, with no read after revoke, mismatch, or disable', async () => {
+  let enabled = true;
+  let handle = 'term_match';
+  const calls: string[] = [];
+  const obs = new DesktopObservation(() => enabled, async args => {
+    if (args[1] === 'list') return listed(pane('term_match', { agentIdentity: 'claude' }), pane('term_other', { agentIdentity:'claude' }));
+    calls.push(args[5]!); return frame(args[5]!);
+  }, async () => new Map([[7, handle]]), () => true);
+  const history = { resumeId:'resume-a', agentId:'claude', externallyActive:true, title:'demo', cwd:'/tmp', updatedAt:'2026-12-18', resumeArgs:[] };
+  const pids = new Map([['resume-a', new Set([7])]]);
+  expect((await obs.listForMobile('pair-a')).panes).toEqual([]);
+  const [bound] = await obs.bindHistory([history], pids, 'pair-a', 'claude');
+  const id = bound?.observationId!;
+  expect(id).toBeTruthy();
+  expect((await obs.listForMobile('pair-a')).panes.map(p => p.id)).toEqual([id]);
+  expect((await obs.frameForMobile('pair-b', id)).status).toBe('unavailable');
+  expect((await obs.frameForMobile('pair-a', id)).status).toBe('frame');
+  handle = 'term_other';
+  expect((await obs.frameForMobile('pair-a', id)).status).toBe('unavailable');
+  handle = 'term_match';
+  obs.clearMobile('pair-a');
+  expect((await obs.frameForMobile('pair-a', id)).status).toBe('unavailable');
+  const duplicate = await obs.bindHistory([history, {...history,resumeId:'b'}], new Map([...pids, ['b',new Set([7])]]), 'pair-a','claude');
+  expect(duplicate.map(r => r.observationBlock)).toEqual(['ambiguous','ambiguous']);
+  enabled = false;
+  expect((await obs.bindHistory([history], pids))[0]?.observationBlock).toBe('disabled');
+  expect(calls).toEqual(['term_match']);
 });

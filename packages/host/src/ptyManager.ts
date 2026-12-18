@@ -30,6 +30,7 @@ interface ManagedSession {
   ring: ByteOffsetRingBuffer;
   coalescer: PtyFrameCoalescer;
   subscribers: Map<string, { ack: number; sent: number }>;
+  stopRequested?: boolean;
   promptTimer?: ReturnType<typeof setTimeout>;
   pendingEchoAckId?: string;
   idleTimer?: ReturnType<typeof setTimeout>;
@@ -38,6 +39,7 @@ interface ManagedSession {
 export interface PtyManagerCallbacks {
   onPtyChunk: (mobileIds: string[], chunk: PtyStreamChunk) => void;
   onStatusChanged: (summary: TerminalSessionSummary) => void;
+  onAgentFailure?: () => void;
   onSessionListChanged: () => void;
 }
 
@@ -387,6 +389,7 @@ export class PtySessionManager {
       if (managed.idleTimer) clearTimeout(managed.idleTimer);
       managed.summary.status = 'exited';
       managed.summary.exitCode = code;
+      if (!managed.stopRequested && managed.summary.agentId !== 'shell' && code !== 0) this.callbacks.onAgentFailure?.();
       managed.summary.pendingApproval = undefined;
       managed.summary.updatedAt = new Date().toISOString();
       this.callbacks.onStatusChanged({ ...managed.summary, latestOffset: managed.ring.latestOffset });
@@ -608,6 +611,7 @@ export class PtySessionManager {
   killSession(sessionId: string, hibernateForResume = false): void {
     const s = this.sessions.get(sessionId);
     if (!s) return;
+    s.stopRequested = true;
     if (s.idleTimer) clearTimeout(s.idleTimer);
     clearTimeout(s.promptTimer);
     try {

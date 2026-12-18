@@ -47,7 +47,7 @@ import {
   resolveHostDirectories,
 } from './paths';
 import type { HostDirectories, HostPersistedState } from './paths';
-import { DesktopObservation, desktopObservationAllowed } from './desktopObservation';
+import { DesktopObservation, desktopObservationAllowed, initializeDesktopObservationPolicy } from './desktopObservation';
 import { PtySessionManager } from './ptyManager';
 import { MobileSimulatorBridge } from './simulatorBridge';
 import { startLocalWebDashboard } from './webDashboard';
@@ -96,6 +96,7 @@ export class AgentMobileHostDaemon {
 
   constructor(opts: HostDaemonOptions = {}) {
     this.dirs = resolveHostDirectories(opts.customStateRootDir);
+    initializeDesktopObservationPolicy(this.dirs.configDir);
     this.desktopObservation = opts.desktopObservation ?? new DesktopObservation(() => desktopObservationAllowed(this.dirs.configDir));
     this.state = loadOrInitHostState(
       this.dirs,
@@ -144,6 +145,15 @@ export class AgentMobileHostDaemon {
             },
             'high',
           );
+        },
+        onAgentFailure: () => {
+          const eventId = randomId();
+          for (const mobileId of this.onlineMobileIds) {
+            const channelId = this.channels.get(mobileId)?.channelId;
+            if (channelId) this.sendEncryptedToMobile(mobileId, {
+              kind: 'rpc.evt', event: 'session.agentFailure', data: { channelId, eventId },
+            });
+          }
         },
         onSessionListChanged: () => {
           this.scheduleBroadcastSnapshot();
@@ -274,6 +284,7 @@ export class AgentMobileHostDaemon {
   }
 
   private resetRelayState() {
+    this.desktopObservation.clearMobiles();
     this.relayAuthed = false;
     this.clearRelayKeepalive();
     if (this.snapshotDebounceTimer) {
@@ -361,6 +372,7 @@ export class AgentMobileHostDaemon {
           break;
         }
         case 'mobile.presence': {
+          this.desktopObservation.clearMobile(ctrl.mobileId);
           if (ctrl.online) {
             if (!this.sessionKeys.has(ctrl.mobileId)) return;
             const channelId = randomId();
@@ -545,6 +557,7 @@ export class AgentMobileHostDaemon {
   }
 
   revokeMobileDevice(mobileId: string): void {
+    this.desktopObservation.clearMobile(mobileId);
     this.state.pairedDevices = this.state.pairedDevices.filter((d) => d.mobileId !== mobileId);
     this.channels.delete(mobileId);
     this.sessionKeys.delete(mobileId);
@@ -712,12 +725,12 @@ export class AgentMobileHostDaemon {
 
       switch (method) {
         case 'observe.list':
-          result = await this.desktopObservation.list();
+          result = await this.desktopObservation.listForMobile(mobileId);
           break;
 
         case 'observe.frame': {
           const { id, knownRevision } = p as { id: string; knownRevision?: string };
-          result = await this.desktopObservation.frame(id, knownRevision);
+          result = await this.desktopObservation.frameForMobile(mobileId, id, knownRevision);
           break;
         }
 
@@ -763,6 +776,7 @@ export class AgentMobileHostDaemon {
           const active = this.ptyMgr.listSummaries(agentId);
           let history: Awaited<ReturnType<typeof scanHistoricalSessionsAsync>> = [];
           if (includeHistory && agentId !== 'shell') {
+            const channel = this.channels.get(mobileId);
             const { resumeIds, pids } = await this.ptyMgr.getActiveSessionRefs(agentId);
             const observationPids = this.desktopObservation.enabled ? new Map<string, Set<number>>() : undefined;
             history = await scanHistoricalSessionsAsync(agentId, {
@@ -771,7 +785,8 @@ export class AgentMobileHostDaemon {
               excludePids: pids,
               observationPids,
             });
-            if (observationPids) history = await this.desktopObservation.bindHistory(history, observationPids);
+            history = await this.desktopObservation.bindHistory(history, observationPids ?? new Map(), mobileId, agentId,
+              () => Boolean(channel && channel === this.channels.get(mobileId) && this.sessionKeys.has(mobileId)));
           }
           result = { active, history };
           break;

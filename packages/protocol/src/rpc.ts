@@ -63,6 +63,14 @@ export const rpcEventSchema = z.discriminatedUnion('event', [
   }),
   z.object({
     kind: z.literal('rpc.evt'),
+    event: z.literal('session.agentFailure'),
+    data: z.object({
+      channelId: z.string().min(16).max(64),
+      eventId: z.string().min(10).max(64),
+    }),
+  }),
+  z.object({
+    kind: z.literal('rpc.evt'),
     event: z.literal('pty.data'),
     data: ptyStreamChunkSchema,
   }),

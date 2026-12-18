@@ -40,6 +40,7 @@ import {
   type UiColors,
 } from '../theme';
 import { AppIcon } from './AppIcons';
+import { SessionAlertSettings } from './SessionAlerts';
 import { PipelineSheet } from './PipelineSheet';
 import { PressableScale } from './motion';
 import { ClippedDisclosure } from './motion/ClippedDisclosure';
@@ -501,6 +502,8 @@ export function ConfigScreen({ pageHeader, onAddAnotherHost }: { pageHeader?: Re
       {pageHeader}
       <Pressable accessible={false} style={{ gap: 10 }} onPress={Keyboard.dismiss}>
       <Text style={styles.title}>设置</Text>
+      <Text style={[TYPOGRAPHY.sectionTitle, { color: ui.text, marginBottom: 8 }]}>通知</Text>
+      <SessionAlertSettings />
       <Text style={styles.heading}>外观</Text>
       <View style={styles.segment}>
         {(['system', 'light', 'dark'] as const).map((id, index) => (
