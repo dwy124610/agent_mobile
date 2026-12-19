@@ -245,6 +245,27 @@ try {
   assert.equal((await frames()).length, 2);
   assert.match(await screen.textContent(), /Next/);
 
+  // A reconnect may split a synchronized repaint over several animation frames.
+  const gaps = await terminal.evaluate(async () => {
+    const grid = document.querySelector('#grid');
+    const tick = () => new Promise(resolve => requestAnimationFrame(resolve));
+    const push = (text, reset) => window.dispatchEvent(new MessageEvent('message', {
+      data: {type:'ptyChunk', isSnapshotReset:reset, dataBase64:btoa(text), endOffset:text.length},
+    }));
+    let previous = 'Next';
+    const gaps = [];
+    for (let i = 0; i < 30; i++) {
+      push('\x1b[?2026h\x1b[2J', true);
+      await tick();
+      if (!grid.textContent.includes(previous)) gaps.push(i);
+      previous = 'ready-' + i;
+      push(previous + '\x1b[?2026l', false);
+      await tick();
+      if (!grid.textContent.includes(previous)) throw Error('missing new terminal paint');
+    }
+    return gaps;
+  });
+  assert.deepEqual(gaps, [], 'snapshot replay must retain the last complete paint');
   const install = await browser.newPage();
   install.on('pageerror', (err) => errors.push(err.message));
   const site = normalizeRelayEndpoints(DEFAULT_RELAY_DOMAIN).httpBase;
