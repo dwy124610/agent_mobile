@@ -106,6 +106,14 @@ export type DesktopObservationFrame =
 const desktopObservationDigest = z.string().regex(/^[a-f0-9]{64}$/);
 
 export const rpcParamsSchemas = {
+  'observe.acquireControl': z.object({ id: desktopObservationDigest }).strict(),
+  'observe.releaseControl': z.object({ id: desktopObservationDigest, token: z.string().uuid() }).strict(),
+  'observe.input': z.object({
+    id: desktopObservationDigest, token: z.string().uuid(), sequence: z.number().int().positive(),
+    text: z.string().min(1).max(16000).regex(/^[^\x00-\x08\x0b-\x1f\x7f]+$/).optional(),
+    key: z.enum(['enter','interrupt','up','down','escape','tab']).optional(),
+  }).strict().refine(v => Boolean(v.text) !== Boolean(v.key)),
+  'agent.commandCatalog': z.union([z.object({sessionId: z.string().min(1).max(160)}).strict(), z.object({agentId:z.enum(['claude','agy','codex'])}).strict()]),
   'observe.list': z.object({}).strict(),
   'observe.refresh': z.object({
     agentId: z.enum(['claude', 'codex', 'agy']),

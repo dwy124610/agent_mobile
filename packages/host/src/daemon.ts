@@ -50,7 +50,8 @@ import {
   resolveHostDirectories,
 } from './paths';
 import type { HostDirectories, HostPersistedState } from './paths';
-import { DesktopObservation, desktopObservationAllowed, initializeDesktopObservationPolicy } from './desktopObservation';
+import { commandCatalog } from './commandCatalog';
+import { editPolicy, DesktopObservation, desktopObservationAllowed, initializeDesktopObservationPolicy } from './desktopObservation';
 import { PtySessionManager } from './ptyManager';
 import { MobileSimulatorBridge } from './simulatorBridge';
 import { startLocalWebDashboard } from './webDashboard';
@@ -732,6 +733,20 @@ export class AgentMobileHostDaemon {
       let result: unknown;
 
       switch (method) {
+        case 'observe.acquireControl':
+        case 'observe.releaseControl':
+        case 'observe.input': {
+          const channel = this.channels.get(mobileId);
+          const allowed = () => Boolean(channel && this.channels.get(mobileId) === channel &&
+            this.sessionKeys.has(mobileId) && editPolicy(this.dirs.configDir));
+          const req = p as Parameters<DesktopObservation['input']>[1];
+          if (method === 'observe.releaseControl') {
+            this.desktopObservation.release(mobileId,req.id,req.token);
+            result = {status:'ok'};
+          } else result = method === 'observe.input' ? await this.desktopObservation.input(mobileId,req,allowed)
+            : await this.desktopObservation.acquire(mobileId,req.id,allowed);
+          break;
+        }
         case 'observe.list':
           result = await this.desktopObservation.listForMobile(mobileId);
           break;
@@ -776,6 +791,12 @@ export class AgentMobileHostDaemon {
           result = await this.ptyMgr.listModelRoutes();
           break;
 
+        case 'agent.commandCatalog': {
+          const args = p as {sessionId?:string; agentId?:string};
+          const session = this.ptyMgr.listSummaries().find(s=>s.sessionId===args.sessionId && s.status!=='exited');
+          result = commandCatalog(session?.agentId ?? args.agentId ?? '', session?.cwd);
+          break;
+        }
         case 'agent.modelCatalog': {
           const agy = this.state.agents.find(a => a.id === 'agy');
           result = agy?.isBuiltin && agy.command === 'agy' && agy.resolvedBinaryPath

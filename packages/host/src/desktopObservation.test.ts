@@ -199,3 +199,31 @@ test('a reconnect revalidates the same conversation but never opens a replacemen
   expect((await obs.listForMobile(owner)).panes).toEqual([]);
   expect(reads).toBe(1);
 });
+
+test('editing is exclusive, bound to the original process and never replays an input', async () => {
+  const sent:string[][]=[];
+  let live=true;
+  const obs=new DesktopObservation(()=>true, async args=>{
+    if(args[1]==='list') return listed(pane('term_live',{agentIdentity:'codex'}));
+    sent.push(args);
+    return {ok:true};
+  },async()=>new Map([[42,'term_live']]),()=>live);
+  const row={agentId:'codex',resumeId:'abc',title:'test',cwd:'/test',updatedAt:'',resumeArgs:[],externallyActive:true};
+  const bind=async(owner:string)=>(await obs.bindHistory([row],new Map([['abc',new Set([42])]]),owner,'codex'))[0]!.observationId!;
+  const id=await bind('a'); await bind('b');
+  expect((await obs.acquire('a',id,()=>false)).status).toBe('disabled');
+  const token=(await obs.acquire('a',id,()=>true)).token!;
+  expect(token).toBeTruthy();
+  expect((await obs.acquire('b',id,()=>true)).status).toBe('busy');
+  const req={token,id,sequence:1,text:'hello'};
+  expect(rpcParamsSchemas['observe.input'].safeParse({...req,text:'\x1b[2J'}).success).toBe(false);
+  expect((await obs.input('b',req,()=>true)).status).toBe('closed');
+  expect((await obs.input('a',req,()=>true)).status).toBe('ok');
+  expect((await obs.input('a',req,()=>true)).status).toBe('closed');
+  live=false;
+  expect((await obs.input('a',{...req,sequence:2},()=>true)).status).toBe('closed');
+  expect(sent).toEqual([['terminal','send','--environment','local','--terminal','term_live','--text','hello','--enter','--json']]);
+  live=true;
+  obs.clearMobile('a');
+  expect((await obs.acquire('b',id,()=>true)).status).toBe('ok');
+});

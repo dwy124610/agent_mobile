@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { desktopObservationAllowed, setDesktopObservationAllowed } from './desktopObservation';
+import { editPolicy, desktopObservationAllowed, setDesktopObservationAllowed } from './desktopObservation';
 import { readDashboardToken } from './webDashboard';
 import QRCode from 'qrcode';
 import { AgentMobileHostDaemon } from './daemon';
@@ -37,6 +37,13 @@ async function main() {
     }
     console.error('无法自动打开浏览器。请在本机运行 am open --print 获取私密控制台链接。');
   };
+  if (subcmd === 'edit') {
+    const [action] = args;
+    if (args.length !== 1 || !['enable','disable','status'].includes(action ?? '')) throw Error('用法：am edit enable|disable|status');
+    const enabled = editPolicy(resolveHostDirectories().configDir, action === 'status' ? undefined : action === 'enable');
+    console.log(enabled ? '已允许已配对手机编辑可观察的电脑终端。' : '电脑终端编辑已关闭。');
+    return;
+  }
   if (subcmd === 'observe') {
     const [action] = args;
     if (args.length !== 1 || !['enable', 'disable', 'status'].includes(action ?? '')) {
@@ -219,7 +226,7 @@ async function main() {
     }
   }
 
-  console.log('用法: am [start [--no-open] | daemon | open [--print] | pair | status | observe enable|disable|status | sim list|boot|tap|swipe|type|button|screenshot|install-skill]');
+  console.log('用法: am [start [--no-open] | daemon | open [--print] | pair | status | edit enable|disable|status | observe enable|disable|status | sim list|boot|tap|swipe|type|button|screenshot|install-skill]');
   if (!['help', '--help', '-h'].includes(subcmd)) process.exitCode = 1;
 }
 

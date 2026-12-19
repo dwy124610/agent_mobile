@@ -1,3 +1,5 @@
+import { selectedModel } from './liveModels';
+import { cleanModelId } from '@agent-mobile/protocol';
 import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -18,7 +20,7 @@ import type {
   TerminalSessionSummary,
 } from '@agent-mobile/protocol';
 import type { AccountAndQuotaManager } from './accounts';
-import { cleanSessionTitle, resolveExecutableOnHost } from './agents';
+import { cleanSessionTitle, resolveExecutableOnHost, interactiveAgents, scanHistoricalSessionsAsync } from './agents';
 import {
   ByteOffsetRingBuffer,
   PtyFrameCoalescer,
@@ -122,14 +124,21 @@ export class PtySessionManager {
     return Boolean(this.tmuxBin);
   }
 
-  async getActiveSessionRefs(agentFilter?: string): Promise<{ resumeIds: Set<string>; pids: Set<number> }> {
+  async getActiveSessionRefs(agentFilter?: string, owners = new Map<number,string>()): Promise<{ resumeIds: Set<string>; pids: Set<number> }> {
     const resumeIds = new Set<string>();
     const rootPids = new Set<number>();
     for (const s of this.sessions.values()) {
       if (s.summary.status === 'exited') continue;
       if (agentFilter && s.summary.agentId !== agentFilter) continue;
       if (s.summary.resumeToken) resumeIds.add(s.summary.resumeToken);
-      if (s.proc.pid && s.proc.pid > 0) rootPids.add(s.proc.pid);
+      let pid = s.proc.pid;
+      if (s.summary.tmuxSessionName && this.tmuxBin) {
+        try {
+          const {stdout} = await execFileAsync(this.tmuxBin,['list-panes','-t','='+s.summary.tmuxSessionName,'-F','#{pane_pid}'],{timeout:700});
+          if (/^\d+$/.test(stdout.trim())) pid = Number(stdout.trim());
+        } catch { /* A session may have closed. */ }
+      }
+      if (pid && pid > 0) {rootPids.add(pid); owners.set(pid,s.summary.sessionId);}
     }
     const allPids = new Set<number>(rootPids);
     if (rootPids.size > 0) {
@@ -154,6 +163,7 @@ export class PtySessionManager {
           for (const child of childrenByParent.get(cur) ?? []) {
             if (!allPids.has(child)) {
               allPids.add(child);
+              owners.set(child,owners.get(cur)!);
               queue.push(child);
             }
           }
@@ -178,22 +188,71 @@ export class PtySessionManager {
     );
   }
 
-  async listModelRoutes(): Promise<ModelRoutes> {
+  private routeScan?: Promise<ModelRoutes>;
+  private lastRoutesAt = 0;
+  listModelRoutes(): Promise<ModelRoutes> {
+    if (!this.routeScan || Date.now()-this.lastRoutesAt>2400) {
+      this.lastRoutesAt=Date.now();
+      this.routeScan=this.collectRoutes();
+    }
+    return this.routeScan;
+  }
+
+  private async collectRoutes(): Promise<ModelRoutes> {
     await this.refreshModelRoutes();
-    const active = Array.from(this.sessions.values()).filter(row =>
-      row.summary.agentId !== 'shell' && row.summary.status !== 'exited');
-    const routes = active.slice(0, 80).map(row => {
-      const project = row.routeProject ?? row.summary.cwd;
+    const owners = new Map<number,string>();
+    await this.getActiveSessionRefs(undefined,owners);
+    const hash = (value:string) => createHash('sha256').update(this.hostId+'\0'+value).digest('hex');
+    const projectInfo = (project:string) => {
       const raw = project === homedir() ? '主目录' : basename(project);
-      const label = raw.replace(/[\\/\u0000-\u001f\u007f]/g, '').trim().slice(0, 64);
-      return {
-        sessionId: row.summary.sessionId, agentId: row.summary.agentId,
-        projectKey: createHash('sha256').update(this.hostId + '\0' + project).digest('hex').slice(0, 24),
-        projectLabel: label && !/(?:\d{1,3}\.){3}\d{1,3}|^(?:sk[-_]|gh[pousr]_|ya29\.)|^[a-z0-9_+-]{32,}$/i.test(label) ? label : '未命名项目',
-        model: row.summary.modelLaunch,
-      };
-    });
-    return { routes, omitted: Math.max(0, active.length - routes.length) };
+      const label = raw.replace(/[\\/\u0000-\u001f\u007f]/g,'').trim().slice(0,64);
+      return {projectKey:hash(project).slice(0,24),
+        projectLabel:label && !/(?:\d{1,3}\.){3}\d{1,3}|^(?:sk[-_]|gh[pousr]_|ya29\.)|^[a-z0-9_+-]{32,}$/i.test(label) ? label : '未命名项目'};
+    };
+    const desktop = new Map<string,ModelRoutes['routes'][number]>();
+    const interactive = interactiveAgents();
+    let changed=false;
+    await Promise.all(['agy','codex','claude'].map(async agentId=>{
+      const bindings = new Map<string,Set<number>>();
+      const rows = await scanHistoricalSessionsAsync(agentId,{limit:80,observationPids:bindings,includeIdle:true}).catch(()=>[]);
+      for (const h of rows) {
+        if (!h.externallyActive) continue;
+        const pids = Array.from(bindings.get(h.resumeId) ?? []);
+        const matching = Array.from(this.sessions.values()).filter(({summary:s})=>s.status!=='exited' &&
+          s.agentId===agentId && (s.resumeToken===h.resumeId || pids.some(pid=>owners.get(pid)===s.sessionId)));
+        const selected = selectedModel(agentId,h.resumeId);
+        if(matching.length) {
+          const session = matching[0]!.summary;
+          if(matching.length===1 && selected && session.modelLaunch && session.modelLaunch.selected!==selected) {
+            session.modelLaunch={...session.modelLaunch,selected};
+            changed=true;
+          }
+          continue;
+        }
+        const sample = agentId==='claude' && pids.length===1 ?
+          readClaudeModelSample(join(homedir(),'.claude'),pids[0]!,h.cwd,1) : undefined;
+        const confirmed = sample?.sessionId===h.resumeId ? sample.confirmed : undefined;
+        const sessionId = hash(agentId+'\0'+h.resumeId);
+        desktop.set(sessionId,{agentId,sessionId,...projectInfo(h.cwd),origin:'desktop',
+          activity:h.agentActivity?.state==='running'?'working':h.agentActivity?.state==='waiting'?'waiting_input':'idle',
+          model:{source:'provider',confirmed,selected}});
+      }
+    }));
+    for(const item of await interactive) {
+      if(owners.has(item.pid)) continue;
+      const sessionId=hash(item.agentId+'\0'+item.pid);
+      desktop.set(sessionId,{sessionId,agentId:item.agentId,...projectInfo(item.cwd),origin:'desktop',
+        model:{source:'arguments',configured:cleanModelId(item.selected)}});
+    }
+    if(changed) this.callbacks.onSessionListChanged();
+    const routes:ModelRoutes['routes']=[];
+    for(const {summary:s,routeProject} of this.sessions.values()){
+      if(s.agentId==='shell'||s.status==='exited')continue;
+      routes.push({sessionId:s.sessionId,agentId:s.agentId,...projectInfo(routeProject??s.cwd),
+        origin:'mobile',activity:s.status,model:s.modelLaunch});
+    }
+    routes.push(...Array.from(desktop.values()).sort((a,b)=>a.agentId.localeCompare(b.agentId)));
+    return {routes:routes.slice(0,80),omitted:Math.max(0,routes.length-80)};
   }
 
   private refreshModelRoutes(): Promise<void> {

@@ -715,6 +715,7 @@ function scanAgyFromSummariesDb(
   home: string,
   externalActiveIds: Set<string>,
   excludeIds: Set<string>,
+  includeIdle = false,
 ): HistoricalSessionEntry[] | null {
   const agyRoot = join(home, '.gemini', 'antigravity-cli');
   const summariesDb = join(agyRoot, 'conversation_summaries.db');
@@ -746,7 +747,8 @@ function scanAgyFromSummariesDb(
       const summaryMtimeMs = parseAgyTimestampMs(row.last_modified_time);
       const mtimeMs = Math.max(summaryMtimeMs, fileMtimeMs);
       // A still-open idle CLI holds its lock. Conversely, a crashed CLI can leave RUNNING behind.
-      const state = externalActiveIds.has(id) ? agyTurnState(row) : undefined;
+      const state = externalActiveIds.has(id) ? agyTurnState(row) ??
+        (includeIdle && row.status === 'CASCADE_RUN_STATUS_IDLE' ? 'ready' : undefined) : undefined;
       const active = Boolean(state);
 
       // Skip empty abandoned conversations unless currently active
@@ -801,6 +803,7 @@ export async function scanAgySessionsAsync(
   excludePids: Set<number>,
   lockHolders: Array<{ pid: number; fileName: string }>,
   observationPids?: ObservationPids,
+  includeIdle = false,
 ): Promise<HistoricalSessionEntry[]> {
   const agyRoot = join(home, '.gemini', 'antigravity-cli');
   const convDir = join(agyRoot, 'conversations');
@@ -821,7 +824,7 @@ export async function scanAgySessionsAsync(
     }
   }
 
-  const fromDb = scanAgyFromSummariesDb(limit, home, externalActiveIds, managedIds);
+  const fromDb = scanAgyFromSummariesDb(limit, home, externalActiveIds, managedIds, includeIdle);
   if (fromDb !== null) {
     if (observationPids) {
       const active = new Set(fromDb.filter(row => row.externallyActive).map(row => row.resumeId));
@@ -1515,6 +1518,7 @@ export interface ScanHistoryOptions {
   excludePids?: Set<number>;
   isPidAliveFn?: (pid: number) => boolean;
   skipProcessProbe?: boolean;
+  includeIdle?: boolean;
   observationPids?: ObservationPids;
 }
 
@@ -1533,7 +1537,7 @@ export async function scanHistoricalSessionsAsync(
   if (agentId === 'agy') {
     const agyPids = procs.filter(p => /^(?:\S*\/)?agy(?:\s|$)/.test(p.args)).map(p => p.pid);
     const holders = await listAgyLockHolders(home, agyPids);
-    return scanAgySessionsAsync(limit, home, excludeResumeIds, excludePids, holders, opts.observationPids);
+    return scanAgySessionsAsync(limit, home, excludeResumeIds, excludePids, holders, opts.observationPids, opts.includeIdle);
   } else if (agentId === 'claude') {
     return scanClaudeSessionsInternal(limit, home, excludeResumeIds, excludePids, procs, aliveCheck, opts.observationPids);
   } else if (agentId === 'codex') {
@@ -1567,4 +1571,29 @@ export function scanHistoricalSessions(agentId: string, limit = 15, home = homed
     return scanCodexSessionsInternal(limit, home, new Set(), new Set(), [], []);
   }
   return [];
+}
+
+// These CLIs do not expose a thread lock. Only report a same-user interactive
+// process with a verified foreground terminal, never infer activity from history.
+export async function interactiveAgents() {
+  const result: Array<{agentId:string;pid:number;cwd:string;selected?:string}>=[];
+  if (typeof process.getuid !== 'function') return result;
+  try {
+    const {stdout}=await execFileAsync('ps',['-axo','uid=,pid=,stat=,args='],{timeout:1500,maxBuffer:4194304});
+    const candidates=new Map<number,{agentId:string;selected?:string}>();
+    for(const line of stdout.split('\n')){
+      const m=line.match(/^\s*(\d+)\s+(\d+)\s+\S*\+\S*\s+(?:\S*\/)?(opencode|grok)(?:\s+(.+))?$/);
+      if(!m || Number(m[1])!==process.getuid() || /^(?:serve|web|run|auth|mcp|version|--help)\b/.test(m[4]??'')) continue;
+      candidates.set(Number(m[2]),{agentId:m[3]!,selected:(m[4]??'').match(/(?:^|\s)(?:--model[= ]|-m )([^\s]+)/)?.[1]});
+    }
+    if(!candidates.size) return result;
+    const cwd=await execFileAsync('lsof',['-a','-p',[...candidates.keys()].join(','),'-d','cwd','-Fpn'],{timeout:1500});
+    let pid=0;
+    for(const line of cwd.stdout.split('\n')){
+      if(line.startsWith('p')) pid=Number(line.slice(1));
+      const item=candidates.get(pid);
+      if(item && line.startsWith('n/')) result.push({...item,pid,cwd:line.slice(1)});
+    }
+  } catch { /* No reliable process inventory available. */ }
+  return result;
 }

@@ -11,6 +11,16 @@ import { listLockHoldersAsync, resolveExecutableOnHost, verifyAgyTurn } from './
 const execFileAsync = promisify(execFile);
 const legacyPermissionPath = (dir: string) => join(dir, 'allow-desktop-observation');
 const policyPath = (dir: string) => join(dir, 'desktop-observation-policy');
+export function editPolicy(dir: string, enable?: boolean) {
+  const path = join(dir, 'desktop-edit-enabled');
+  if (enable === false) rmSync(path, {force:true});
+  if (enable === true) {
+    mkdirSync(dir,{recursive:true,mode:0o700});
+    writeFileSync(path, 'enabled', {mode:0o600});
+  }
+  try { return readFileSync(path,'utf8').trim() === 'enabled'; } catch { return false; }
+}
+
 const boundedHandle = /^[A-Za-z0-9_-]{1,128}$/;
 const maxPanes = 60;
 const maxChars = 32_000;
@@ -146,8 +156,58 @@ const verifyLocalPaneGrant: VerifyPaneGrant = async (grant) => {
 export class DesktopObservation {
   private listing?: Promise<Pane[]>;
   private readonly grants = new Map<string, Map<string, PaneGrant>>();
-  clearMobile(owner: string): void { this.grants.delete(owner); }
-  clearMobiles(): void { this.grants.clear(); }
+  private controls = new Map<string, {
+    owner:string; id:string; token:string; expires:number; sequence:number; busy:boolean;
+  }>();
+
+  clearMobile(owner: string): void {
+    this.grants.delete(owner);
+    for (const [pane, c] of this.controls) if (c.owner === owner) this.controls.delete(pane);
+  }
+
+  async acquire(owner:string, id:string, allowed:()=>boolean) {
+    if (!allowed()) return {status:'disabled'};
+    const pane = (await this.permittedPanes(owner,id))[0];
+    if (!pane || !allowed() || !this.enabled) return {status:'closed'};
+    const now = Date.now();
+    for (const [key,c] of this.controls) if (c.expires <= now && !c.busy) this.controls.delete(key);
+    const current = this.controls.get(pane.handle);
+    if (current && (current.owner !== owner || current.busy)) return {status:'busy'};
+    const token = crypto.randomUUID();
+    this.controls.set(pane.handle,{id,owner,token,expires:now+120000,sequence:0,busy:false});
+    return {status:'ok',token};
+  }
+
+  release(owner:string,id:string,token:string) {
+    for (const [key,c] of this.controls) {
+      if (c.owner === owner && c.id === id && c.token === token) this.controls.delete(key);
+    }
+  }
+
+  async input(owner:string, req:{id:string;token:string;sequence:number;text?:string;
+    key?:'enter'|'interrupt'|'escape'|'up'|'down'|'tab'}, allowed:()=>boolean) {
+    if (!allowed() || !this.run) return {status:'disabled'};
+    const pane = (await this.permittedPanes(owner,req.id))[0];
+    const c = pane && this.controls.get(pane.handle);
+    if (!pane || !c || c.id !== req.id || c.owner !== owner || c.token !== req.token ||
+      c.expires <= Date.now() || c.sequence + 1 !== req.sequence || c.busy || !this.enabled || !allowed())
+      return {status:'closed'};
+    const keys = {enter:['--enter'],interrupt:['--interrupt'],up:['--text','\x1b[A'],
+      down:['--text','\x1b[B'],escape:['--text','\x1b'],tab:['--text','\t']};
+    const args = req.key ? keys[req.key] : ['--text',req.text!, '--enter'];
+    c.sequence = req.sequence;
+    c.busy = true;
+    try {
+      const receipt = await this.run(['terminal','send','--environment','local','--terminal',pane.handle,...args,'--json']);
+      if ((receipt as {ok?:boolean})?.ok !== true) throw Error();
+      c.expires = Date.now()+120000;
+      return {status:'ok'};
+    } catch {
+      this.release(owner,c.id,c.token);
+      return {status:'uncertain'};
+    } finally { c.busy = false; }
+  }
+  clearMobiles(): void { this.grants.clear(); this.controls.clear(); }
 
   private readonly reads = new Map<string, Promise<string>>();
 

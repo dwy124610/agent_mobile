@@ -11,6 +11,7 @@ export function cleanModelId(input: unknown): string | undefined {
 }
 const modelId = z.string().refine(v => cleanModelId(v) === v);
 export const modelLaunchSchema = z.object({
+  selected: modelId.optional(),
   requested: modelId.optional(),
   configured: modelId.optional(),
   source: z.enum(['explicit', 'arguments', 'profile', 'provider']),
@@ -32,6 +33,8 @@ export const modelRoutesSchema = z.object({
   routes: z.array(z.object({
     sessionId: z.string(),
     agentId: z.string(),
+    origin: z.enum(['desktop','mobile']).optional(),
+    activity: z.enum(['working','waiting_input','idle']).optional(),
     projectKey: z.string().regex(/^[a-f0-9]{24}$/),
     projectLabel: z.string().min(1).max(64).refine(v => !/[\\/\u0000-\u001f\u007f]/.test(v)),
     model: modelLaunchSchema.optional(),
