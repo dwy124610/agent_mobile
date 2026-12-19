@@ -122,11 +122,33 @@ export function useIosKeyboardPadding(bottomSafeInset: number): number {
 }
 
 
-// Animate the terminal inset on the UI thread using the keyboard's duration.
-// Android already supplies resize; reduced motion avoids adding a transition.
+// Android 15+ edge-to-edge can keep the React root full height in adjustResize mode.
+export function useAndroidImeInset(bottomSafeInset: number): number {
+  const { height } = useWindowDimensions();
+  const [screenY, setScreenY] = useState(0);
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const show = (e: KeyboardEvent) => setScreenY(e.endCoordinates.height > 0 ? e.endCoordinates.screenY : 0);
+    const hide = () => setScreenY(0);
+    const didShow = Keyboard.addListener('keyboardDidShow', show);
+    const didHide = Keyboard.addListener('keyboardDidHide', hide);
+    const app = AppState.addEventListener('change', next => {
+      const current = next === 'active' ? Keyboard.metrics() : undefined;
+      setScreenY(current?.height ? current.screenY : 0);
+    });
+    const current = Keyboard.metrics();
+    if (current?.height) setScreenY(current.screenY);
+    return () => { didShow.remove(); didHide.remove(); app.remove(); };
+  }, []);
+  // If Android did shrink the window, the overlap is already zero.
+  return screenY > 0 && Number.isFinite(screenY) ? Math.max(0, height - screenY - bottomSafeInset) : 0;
+}
+
+// iOS animates against the native keyboard transition; Android follows the measured IME overlap.
 export function useTerminalKeyboardMotion(bottomSafeInset: number) {
   const { height } = useWindowDimensions();
   const reduceMotion = useReducedMotion();
+  const androidInset = useAndroidImeInset(bottomSafeInset);
   const inset = useSharedValue(0);
   const composerRise = useSharedValue(0);
   const metrics = useRef({ height, bottomSafeInset });
@@ -155,7 +177,7 @@ export function useTerminalKeyboardMotion(bottomSafeInset: number) {
     });
     return () => { willChange.remove(); willShow.remove(); willHide.remove(); didHide.remove(); app.remove(); };
   }, [inset, reduceMotion]);
-  const layout = useAnimatedStyle(() => ({ paddingBottom: inset.value }));
+  const layout = useAnimatedStyle(() => ({ paddingBottom: inset.value + androidInset }));
   const composer = useAnimatedStyle(() => ({
     transform: [{ translateY: composerRise.value }],
   }));

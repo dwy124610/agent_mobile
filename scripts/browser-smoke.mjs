@@ -102,7 +102,7 @@ try {
   await observe.waitForFunction(() => window.messages.some(m => m.type === 'ready'));
   const observeBody = '│ 观察内容 <input>，不要解释为控件📌\n' + Array.from({length: 90}, (_, i) => 'keep-' + i).join('\n');
   await observe.evaluate(body => {
-    for (const data of [{type:'observeSnapshot',body}, {type:'setRawKeyboard',enabled:true},
+    for (const data of [{type:'observeSnapshot',body}, {type:'setChat',enabled:true}, {type:'setRawKeyboard',enabled:true},
       {type:'ptyChunk',dataBase64:'ZWNobw==',endOffset:4}, {type:'resize',cols:55,rows:30}]) {
       window.dispatchEvent(new MessageEvent('message',{data}));
     }
@@ -228,6 +228,23 @@ try {
   const boundedReplayHistory = await terminal.locator('#scrollback').textContent();
   assert.match(boundedReplayHistory, /REPAINT-1\s/);
   assert.equal((boundedReplayHistory.match(/REPAINT-1\s/g) ?? []).length, 1);
+  // Chat consumes painted cells only while selected. A cursor repaint replaces
+  // the previous reply and the underlying terminal remains available.
+  const setChat = enabled => terminal.evaluate(enabled => window.dispatchEvent(
+    new MessageEvent('message', {data: {type:'setChat', enabled}})), enabled);
+  const frames = () => terminal.evaluate(() => window.messages.filter(m => m.type === 'chatFrame').map(m => m.body));
+  assert.deepEqual(await frames(), []);
+  await feed('\x1b[3J\x1b[2J\x1b[H› 你好\r\n• \x1b[31mWorking\x1b[0m');
+  await setChat(true);
+  assert.deepEqual(await frames(), ['› 你好\n• Working']);
+  await feed('\x1b[?2026h\r\x1b[2K• Done\x1b[?2026l');
+  await terminal.waitForFunction(() => window.messages.some(m => m.body === '› 你好\n• Done'), null, {timeout: 3000});
+  await setChat(false);
+  await feed('\r\x1b[2K• Next');
+  await terminal.waitForTimeout(180);
+  assert.equal((await frames()).length, 2);
+  assert.match(await screen.textContent(), /Next/);
+
   const install = await browser.newPage();
   install.on('pageerror', (err) => errors.push(err.message));
   const site = normalizeRelayEndpoints(DEFAULT_RELAY_DOMAIN).httpBase;

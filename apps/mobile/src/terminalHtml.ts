@@ -655,12 +655,30 @@ ${readOnly ? `<meta http-equiv="Content-Security-Policy" content="default-src 'n
     });
   }
 
+  // Sample the painted buffer only while the native chat surface is visible.
+  // Keep terminal rendering, scroll position, replay and ACKs independent of it.
+  let chatEnabled = false;
+  let chatTimer;
+  let lastChatFrame;
+  function publishChat() {
+    chatTimer = undefined;
+    if (!chatEnabled || inSyncFrame) return;
+    const buf = activeBuf();
+    const body = (buf.scrollback || []).slice(-400).concat(buf.grid)
+      .map(row => row.map(c => c.widePad ? '' : c.ch).join('').trimEnd())
+      .join('\\n').trimEnd().slice(-32000);
+    if (body === lastChatFrame) return;
+    lastChatFrame = body;
+    postRN({ type: 'chatFrame', body });
+  }
+
   function flushRender() {
     renderPending = false;
     if (readOnly) { renderDesktopSnapshot(); return; }
     const buf = activeBuf();
     const wasAtBottom = nearLatest();
     if (!inSyncFrame) preserveRepaintHistory();
+    if (chatEnabled && !chatTimer && !inSyncFrame) chatTimer = setTimeout(publishChat, 100);
 
     if (readerMode) {
       const allRows = (buf.scrollback || []).concat(buf.grid);
@@ -957,7 +975,13 @@ ${readOnly ? `<meta http-equiv="Content-Security-Policy" content="default-src 'n
       applyPalette(palettes[cmd.id]);
       fullDomRebuild = true;
       scheduleRender();
+    } else if (cmd.type === 'setChat') {
+      clearTimeout(chatTimer);
+      chatEnabled = Boolean(cmd.enabled);
+      lastChatFrame = undefined;
+      publishChat();
     } else if (cmd.type === 'setReaderMode') {
+      fullDomRebuild = true;
       readerMode = Boolean(cmd.enabled);
       screenEl.style.display = readerMode ? 'none' : 'block';
       readerEl.style.display = readerMode ? 'block' : 'none';

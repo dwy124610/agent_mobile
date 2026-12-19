@@ -3,12 +3,12 @@
     "name": "Agent Mobile",
     "slug": "agent-mobile",
     "icon": "./assets/icon.png",
-    "version": "1.0.16",
+    "version": "1.0.18",
     "scheme": "agent-mobile",
     "userInterfaceStyle": "automatic",
     "ios": {
       "bundleIdentifier": "xin.dwy520ryj.agentmobile",
-      "buildNumber": "17",
+      "buildNumber": "19",
       "supportsTablet": true,
       "infoPlist": {
         "CFBundleDisplayName": "Agent Mobile",
@@ -22,8 +22,13 @@
     },
     "android": {
       "package": "xyz.dyyrjj.agentmobile",
-      "versionCode": 10,
-      "usesCleartextTraffic": true,
+      "versionCode": 13,
+      "allowBackup": false,
+      "blockedPermissions": [
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE"
+      ],
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
@@ -47,6 +52,7 @@
       ],
       "expo-local-authentication",
       "expo-system-ui",
+      "./withAndroidTransport.cjs",
       "expo-notifications"
     ]
   }

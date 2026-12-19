@@ -1,5 +1,5 @@
 import {
-  createPairProof, decryptEnvelope, deriveSessionKey, envelopeSchema,
+  DEFAULT_RELAY_DOMAIN, createPairProof, decryptEnvelope, deriveSessionKey, envelopeSchema,
   generateX25519KeyPair, normalizeRelayEndpoints, parsePairingUri, randomId,
   relayClaimTokenFromSecret, welcomePayloadSchema, type RandomBytesFn,
 } from '@agent-mobile/protocol';
@@ -10,6 +10,17 @@ const failures = new Map([
   ['PAIR_REJECTED_OR_TIMEOUT', '验证超时，请重新生成配对码'],
   ['TOO_MANY_DEVICES', '已达设备上限，请先解绑一台设备'],
 ]);
+
+/** Mirrors the Android manifest's exact-host cleartext rules. iOS behavior is unchanged. */
+export function assertMobileRelayTransport(endpoint: ReturnType<typeof normalizeRelayEndpoints>, platform: string) {
+  if (platform !== 'android') return;
+  const dest = new URL(endpoint.httpBase);
+  const legacy = new URL(DEFAULT_RELAY_DOMAIN);
+  if (dest.protocol === 'http:' && dest.hostname !== '127.0.0.1' && dest.hostname !== 'localhost' &&
+      (legacy.protocol !== 'http:' || dest.hostname !== legacy.hostname)) {
+    throw new Error('Android 不支持此明文中继，请使用默认中继或 HTTPS 中继重新生成配对码');
+  }
+}
 
 export function readPairingCode(input: string) {
   try {

@@ -518,6 +518,18 @@ export async function listLockHoldersAsync(
       ? ['-Fn', '-n', '-P', '-a', '-p', targetPids.join(','), '--', ...recentPaths]
       : ['-Fn', '-n', '-P', '--', ...recentPaths];
 
+  return readLockHolders(lsofArgs);
+}
+
+// Presence files survive shutdown and their mtimes need not change on resume.
+// Ask lsof about the directory for these PIDs, including locks outside the newest 60.
+async function listAgyLockHolders(home: string, pids: number[]) {
+  const dir = join(home, '.gemini', 'antigravity-cli', 'presence');
+  if (!pids.length || !existsSync(dir)) return [];
+  return readLockHolders(['-Fn', '-n', '-P', '-a', '-p', pids.join(','), '+d', dir]);
+}
+
+async function readLockHolders(lsofArgs: string[]) {
   try {
     const { stdout } = await execFileAsync('lsof', lsofArgs, {
       encoding: 'utf8',
@@ -671,11 +683,37 @@ interface AgySummaryRow {
   not_fully_idle: number | boolean | null;
 }
 
+const agySummaryQuery = `SELECT conversation_id, title, preview, last_modified_time, workspace_uris, status, not_fully_idle
+                         FROM conversation_summaries
+                         WHERE (parent_conversation_id IS NULL OR parent_conversation_id = '')
+                           AND (killed IS NULL OR killed = 0)`;
+
+function agyTurnState(row: AgySummaryRow) {
+  if (row.status === 'CASCADE_RUN_STATUS_RUNNING') return 'running';
+  if (row.not_fully_idle === 1 || row.not_fully_idle === true) return 'waiting';
+  return undefined;
+}
+
+export async function verifyAgyTurn(home: string, id: string, pids: number[]): Promise<boolean> {
+  if (pids.length !== 1) return false;
+  const holders = await listAgyLockHolders(home, pids);
+  if (holders.length !== 1 || holders[0]?.pid !== pids[0] || holders[0]?.fileName !== id + '.lock') return false;
+  let db: Database | undefined;
+  try {
+    db = new Database(join(home, '.gemini', 'antigravity-cli', 'conversation_summaries.db'), { readonly: true });
+    const row = db.query(agySummaryQuery + ' AND conversation_id = ? LIMIT 1').get(id) as AgySummaryRow | null;
+    return Boolean(row && agyTurnState(row));
+  } catch {
+    return false;
+  } finally {
+    db?.close();
+  }
+}
+
 function scanAgyFromSummariesDb(
   limit: number,
   home: string,
   externalActiveIds: Set<string>,
-  hasExternalAgyProcess: boolean,
   excludeIds: Set<string>,
 ): HistoricalSessionEntry[] | null {
   const agyRoot = join(home, '.gemini', 'antigravity-cli');
@@ -688,46 +726,15 @@ function scanAgyFromSummariesDb(
     db = new Database(summariesDb, { readonly: true });
     db.run('PRAGMA busy_timeout = 1500');
     const queryLimit = Math.max(limit * 4, 60);
-    const rows = db
-      .query(
-        `SELECT conversation_id, title, preview, last_modified_time, workspace_uris, status, not_fully_idle
-         FROM conversation_summaries
-         WHERE (parent_conversation_id IS NULL OR parent_conversation_id = '')
-           AND (killed IS NULL OR killed = 0)
-         ORDER BY last_modified_time DESC
-         LIMIT ?`,
-      )
-      .all(queryLimit) as AgySummaryRow[];
+    const rows = db.query(agySummaryQuery + ' ORDER BY last_modified_time DESC LIMIT ?').all(queryLimit) as AgySummaryRow[];
+    const byId = new Map(rows.map(row => [row.conversation_id, row]));
 
-    const byId = new Map<string, AgySummaryRow>();
-    for (const r of rows) {
-      if (r.conversation_id) byId.set(r.conversation_id, r);
-    }
-
-    // Ensure every active presence-locked conversation is included even if its timestamp isn't in top-N yet
-    if (externalActiveIds.size > 0) {
-      const fetchOne = db.query(
-        `SELECT conversation_id, title, preview, last_modified_time, workspace_uris, status, not_fully_idle
-         FROM conversation_summaries
-         WHERE conversation_id = ? LIMIT 1`,
-      );
-      for (const activeId of externalActiveIds) {
-        if (excludeIds.has(activeId) || byId.has(activeId)) continue;
-        const found = fetchOne.get(activeId) as AgySummaryRow | null;
-        if (found) {
-          byId.set(activeId, found);
-        } else {
-          byId.set(activeId, {
-            conversation_id: activeId,
-            title: '',
-            preview: '',
-            last_modified_time: null,
-            workspace_uris: null,
-            status: 'CASCADE_RUN_STATUS_RUNNING',
-            not_fully_idle: 1,
-          });
-        }
-      }
+    // A lock alone must never resurrect a killed, nested or deleted conversation.
+    const fetchOne = db.query(agySummaryQuery + ' AND conversation_id = ? LIMIT 1');
+    for (const id of externalActiveIds) {
+      if (excludeIds.has(id) || byId.has(id)) continue;
+      const row = fetchOne.get(id) as AgySummaryRow | null;
+      if (row) byId.set(id, row);
     }
 
     const candidates: Array<HistoricalSessionEntry & { mtimeMs: number; active: boolean }> = [];
@@ -738,8 +745,9 @@ function scanAgyFromSummariesDb(
       const fileMtimeMs = getAgyConversationMtimeMs(convDir, id);
       const summaryMtimeMs = parseAgyTimestampMs(row.last_modified_time);
       const mtimeMs = Math.max(summaryMtimeMs, fileMtimeMs);
-      const isRunningStatus = row.status === 'CASCADE_RUN_STATUS_RUNNING' || Boolean(row.not_fully_idle);
-      const active = externalActiveIds.has(id) || (hasExternalAgyProcess && isRunningStatus);
+      // A still-open idle CLI holds its lock. Conversely, a crashed CLI can leave RUNNING behind.
+      const state = externalActiveIds.has(id) ? agyTurnState(row) : undefined;
+      const active = Boolean(state);
 
       // Skip empty abandoned conversations unless currently active
       if (!active && summaryMtimeMs === 0 && !cleanSessionTitle(row.title) && !cleanSessionTitle(row.preview)) {
@@ -763,6 +771,7 @@ function scanAgyFromSummariesDb(
         updatedAt: new Date(mtimeMs || Date.now()).toISOString(),
         resumeArgs: ['--resume', id],
         externallyActive: active ? true : undefined,
+        agentActivity: state ? { state, observedAt: Date.now() } : undefined,
         mtimeMs,
         active,
       });
@@ -783,22 +792,23 @@ function scanAgyFromSummariesDb(
   }
 }
 
-async function scanAgySessionsAsync(
+const agyHistoryCache = new Map<string, HistoricalSessionEntry[]>();
+
+export async function scanAgySessionsAsync(
   limit: number,
   home: string,
   excludeResumeIds: Set<string>,
   excludePids: Set<number>,
-  procs: Array<{ pid: number; args: string }>,
-): Promise<HistoricalSessionEntry[] | null> {
+  lockHolders: Array<{ pid: number; fileName: string }>,
+  observationPids?: ObservationPids,
+): Promise<HistoricalSessionEntry[]> {
   const agyRoot = join(home, '.gemini', 'antigravity-cli');
   const convDir = join(agyRoot, 'conversations');
-  const presenceDir = join(agyRoot, 'presence');
-  if (!existsSync(convDir) && !existsSync(join(agyRoot, 'conversation_summaries.db'))) return [];
+  if (!existsSync(convDir) && !existsSync(join(agyRoot, 'conversation_summaries.db'))) {
+    agyHistoryCache.delete(home);
+    return [];
+  }
 
-  const agyPids = procs
-    .filter((p) => /(?:^|\/)agy(?:\s|$)/.test(p.args))
-    .map((p) => p.pid);
-  const lockHolders = await listLockHoldersAsync(presenceDir, agyPids.length > 0 ? agyPids : undefined);
   const managedIds = new Set(excludeResumeIds);
   const externalActiveIds = new Set<string>();
   for (const holder of lockHolders) {
@@ -811,17 +821,23 @@ async function scanAgySessionsAsync(
     }
   }
 
-  const hasExternalAgyProcess =
-    externalActiveIds.size > 0 ||
-    procs.some((p) => !excludePids.has(p.pid) && /(?:^|\/)agy(?:\s|$)/.test(p.args));
+  const fromDb = scanAgyFromSummariesDb(limit, home, externalActiveIds, managedIds);
+  if (fromDb !== null) {
+    if (observationPids) {
+      const active = new Set(fromDb.filter(row => row.externallyActive).map(row => row.resumeId));
+      for (const holder of lockHolders) {
+        const id = basename(holder.fileName, '.lock');
+        if (active.has(id)) collectObservationPid(observationPids, id, holder.pid);
+      }
+    }
+    // A failed rescan must not revive a previous turn, including after an empty scan.
+    agyHistoryCache.set(home, fromDb.filter(row => !row.externallyActive));
+    return fromDb;
+  }
 
-  // Primary fast path: SQLite conversation_summaries.db (<10ms, avoids spawning 298MB binary)
-  const fromDb = scanAgyFromSummariesDb(limit, home, externalActiveIds, hasExternalAgyProcess, managedIds);
-  if (fromDb !== null) return fromDb;
-
-  // Fallback path: async agy CLI
+  const cached = () => (agyHistoryCache.get(home) ?? []).filter(row => !managedIds.has(row.resumeId)).slice(0, limit);
   const agyBin = resolveExecutableOnHost('agy');
-  if (!agyBin) return null;
+  if (!agyBin) return cached();
 
   let stdout = '';
   try {
@@ -833,33 +849,38 @@ async function scanAgySessionsAsync(
     });
     stdout = res.stdout;
   } catch {
-    return null;
+    return cached();
   }
 
-  const parsed = parseAgyConversationsOutput(stdout).filter((r) => !managedIds.has(r.id));
-  const sorted = parsed
-    .sort((a, b) => Number(b.active || externalActiveIds.has(b.id)) - Number(a.active || externalActiveIds.has(a.id)) || b.modifiedMs - a.modifiedMs)
-    .slice(0, limit);
+  const entries = agyCliHistory(stdout, limit, home, managedIds);
+  agyHistoryCache.set(home, entries);
+  return entries;
+}
 
-  return sorted.map((row) => {
-    const dbPath = join(convDir, `${row.id}.db`);
-    const mtimeMs = Math.max(row.modifiedMs, getAgyConversationMtimeMs(convDir, row.id));
-    const cwd = extractAgyConversationCwd(dbPath) ?? home;
-    const isActive = row.active || externalActiveIds.has(row.id);
-    return {
-      resumeId: row.id,
-      agentId: 'agy',
-      title: row.title ?? fallbackSessionTitle(cwd, home, 'AGY'),
-      cwd,
-      updatedAt: new Date(mtimeMs || Date.now()).toISOString(),
-      resumeArgs: ['--resume', row.id],
-      externallyActive: isActive ? true : undefined,
-    };
-  });
+// CLI "active" reports presence, even for completely idle terminals. It cannot
+// prove a running turn without the summary database.
+function agyCliHistory(stdout: string, limit: number, home: string, excludeIds: Set<string>): HistoricalSessionEntry[] {
+  const convDir = join(home, '.gemini', 'antigravity-cli', 'conversations');
+  return parseAgyConversationsOutput(stdout)
+    .filter(row => !excludeIds.has(row.id))
+    .sort((a, b) => b.modifiedMs - a.modifiedMs)
+    .slice(0, limit)
+    .map(row => {
+      const cwd = extractAgyConversationCwd(join(convDir, `${row.id}.db`)) ?? home;
+      const mtimeMs = Math.max(row.modifiedMs, getAgyConversationMtimeMs(convDir, row.id));
+      return {
+        resumeId: row.id,
+        agentId: 'agy',
+        title: row.title ?? fallbackSessionTitle(cwd, home, 'AGY'),
+        cwd,
+        updatedAt: new Date(mtimeMs || Date.now()).toISOString(),
+        resumeArgs: ['--resume', row.id],
+      };
+    });
 }
 
 function scanAgySessionsSync(limit: number, home: string, excludeIds = new Set<string>()): HistoricalSessionEntry[] {
-  const fromDb = scanAgyFromSummariesDb(limit, home, new Set(), false, excludeIds);
+  const fromDb = scanAgyFromSummariesDb(limit, home, new Set(), excludeIds);
   if (fromDb !== null) return fromDb;
 
   const convDir = join(home, '.gemini', 'antigravity-cli', 'conversations');
@@ -880,25 +901,7 @@ function scanAgySessionsSync(limit: number, home: string, excludeIds = new Set<s
     return [];
   }
 
-  const parsed = parseAgyConversationsOutput(stdout).filter((r) => !excludeIds.has(r.id));
-  const sorted = parsed
-    .sort((a, b) => Number(b.active) - Number(a.active) || b.modifiedMs - a.modifiedMs)
-    .slice(0, limit);
-
-  return sorted.map((row) => {
-    const dbPath = join(convDir, `${row.id}.db`);
-    const mtimeMs = Math.max(row.modifiedMs, getAgyConversationMtimeMs(convDir, row.id));
-    const cwd = extractAgyConversationCwd(dbPath) ?? home;
-    return {
-      resumeId: row.id,
-      agentId: 'agy',
-      title: row.title ?? fallbackSessionTitle(cwd, home, 'AGY'),
-      cwd,
-      updatedAt: new Date(mtimeMs || Date.now()).toISOString(),
-      resumeArgs: ['--resume', row.id],
-      externallyActive: row.active ? true : undefined,
-    };
-  });
+  return agyCliHistory(stdout, limit, home, excludeIds);
 }
 
 function scanOpenCodeSessions(limit: number, home: string): HistoricalSessionEntry[] {
@@ -1515,8 +1518,6 @@ export interface ScanHistoryOptions {
   observationPids?: ObservationPids;
 }
 
-const lastGoodHistoryCache = new Map<string, { time: number; entries: HistoricalSessionEntry[] }>();
-
 export async function scanHistoricalSessionsAsync(
   agentId: string,
   opts: ScanHistoryOptions = {},
@@ -1526,15 +1527,15 @@ export async function scanHistoricalSessionsAsync(
   const excludeResumeIds = opts.excludeResumeIds ?? new Set<string>();
   const excludePids = opts.excludePids ?? new Set<number>();
   const aliveCheck = opts.isPidAliveFn ?? isPidAlive;
-  const cacheKey = `${home}::${agentId}`;
 
   const procs = opts.skipProcessProbe ? [] : await listProcessesAsync();
-  let scanned: HistoricalSessionEntry[] | null = null;
 
   if (agentId === 'agy') {
-    scanned = await scanAgySessionsAsync(limit, home, excludeResumeIds, excludePids, procs);
+    const agyPids = procs.filter(p => /^(?:\S*\/)?agy(?:\s|$)/.test(p.args)).map(p => p.pid);
+    const holders = await listAgyLockHolders(home, agyPids);
+    return scanAgySessionsAsync(limit, home, excludeResumeIds, excludePids, holders, opts.observationPids);
   } else if (agentId === 'claude') {
-    scanned = scanClaudeSessionsInternal(limit, home, excludeResumeIds, excludePids, procs, aliveCheck, opts.observationPids);
+    return scanClaudeSessionsInternal(limit, home, excludeResumeIds, excludePids, procs, aliveCheck, opts.observationPids);
   } else if (agentId === 'codex') {
     const codexPids = procs
       .filter((p) => /(?:^|\/)codex(?:\s|$)/i.test(p.args))
@@ -1545,27 +1546,14 @@ export async function scanHistoricalSessionsAsync(
           join(home, '.codex', 'thread-writer-locks'),
           codexPids.length > 0 ? codexPids : undefined,
         );
-    scanned = scanCodexSessionsInternal(limit, home, excludeResumeIds, excludePids, lockHolders, procs, opts.observationPids);
+    return scanCodexSessionsInternal(limit, home, excludeResumeIds, excludePids, lockHolders, procs, opts.observationPids);
   } else if (agentId === 'opencode') {
-    scanned = scanOpenCodeSessions(limit, home).filter((e) => !excludeResumeIds.has(e.resumeId));
+    return scanOpenCodeSessions(limit, home).filter((e) => !excludeResumeIds.has(e.resumeId));
   } else if (agentId === 'grok') {
-    scanned = scanGrokSessions(limit, home).filter((e) => !excludeResumeIds.has(e.resumeId));
+    return scanGrokSessions(limit, home).filter((e) => !excludeResumeIds.has(e.resumeId));
   } else {
     return [];
   }
-
-  if (scanned === null) {
-    const fallback = lastGoodHistoryCache.get(cacheKey);
-    if (fallback) {
-      return fallback.entries.filter((e) => !excludeResumeIds.has(e.resumeId)).slice(0, limit);
-    }
-    return [];
-  }
-
-  if (scanned.length > 0) {
-    lastGoodHistoryCache.set(cacheKey, { time: Date.now(), entries: scanned });
-  }
-  return scanned;
 }
 
 export function scanHistoricalSessions(agentId: string, limit = 15, home = homedir()): HistoricalSessionEntry[] {

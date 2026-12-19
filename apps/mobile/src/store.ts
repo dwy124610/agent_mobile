@@ -2,7 +2,7 @@ import { getRandomBytes } from 'expo-crypto';
 import * as Device from 'expo-device';
 import * as SecureStore from 'expo-secure-store';
 import { create } from 'zustand';
-import { AppState } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import { SessionAlertGate, type SessionAlert } from './sessionAlerts';
 import {
   decryptEnvelope,
@@ -28,7 +28,7 @@ import type {
   UsageAnalyticsOverview,
   UsagePeriod,
 } from '@agent-mobile/protocol';
-import { authenticateMobileSocket, claimHost, openMobileSocket, preparePairingSocket } from './pairing';
+import { assertMobileRelayTransport, authenticateMobileSocket, claimHost, openMobileSocket, preparePairingSocket, readPairingCode } from './pairing';
 import type { AppThemeMode, TerminalPreference } from './palettes';
 
 const SECURE_HOSTS_KEY = 'agent_mobile_paired_hosts_v1';
@@ -94,6 +94,7 @@ export interface MobileAppState {
 
   themeMode: AppThemeMode;
   terminalTheme: TerminalPreference;
+  agentChatView: boolean;
   defaultFontSize: number;
   predictiveEchoEnabled: boolean;
   appLockEnabled: boolean;
@@ -128,7 +129,7 @@ export interface MobileAppState {
     patch: Partial<
       Pick<
         MobileAppState,
-        'themeMode' | 'terminalTheme' | 'defaultFontSize' | 'predictiveEchoEnabled' | 'appLockEnabled' | 'sessionAlertsEnabled' | 'nativeSessionAlerts'
+        'themeMode' | 'terminalTheme' | 'agentChatView' | 'defaultFontSize' | 'predictiveEchoEnabled' | 'appLockEnabled' | 'sessionAlertsEnabled' | 'nativeSessionAlerts'
       >
     >,
   ) => Promise<void>;
@@ -291,6 +292,7 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
         profile.mobileId,
       );
       ep = normalizeRelayEndpoints(profile.relayEndpoint);
+      assertMobileRelayTransport(ep, Platform.OS);
     } catch (err) {
       set({
         lastConnectionError: err instanceof Error ? err.message : '连接配置异常',
@@ -584,6 +586,7 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
 
     themeMode: 'system',
     terminalTheme: 'auto',
+    agentChatView: false,
     defaultFontSize: 12.5,
     predictiveEchoEnabled: true,
     appLockEnabled: false,
@@ -611,6 +614,7 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
           pairedHosts: hosts,
           activeHostId: hosts[0]?.hostId ?? null,
           themeMode: isValidThemeMode(prefs.themeMode) ? prefs.themeMode : 'system',
+          agentChatView: prefs.agentChatView === true,
           terminalTheme: isValidTerminalTheme(prefs.terminalTheme) ? prefs.terminalTheme : 'auto',
           defaultFontSize: typeof prefs.defaultFontSize === 'number' ? prefs.defaultFontSize : 12.5,
           predictiveEchoEnabled:
@@ -637,6 +641,7 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
           throw new Error('无法访问设备密钥，请解锁手机后重试');
         }
         const name = Device.deviceName || Device.modelName || 'Agent Mobile';
+        assertMobileRelayTransport(readPairingCode(rawUri).endpoint, Platform.OS);
         prepared = preparePairingSocket(rawUri);
         const profile = await claimHost(rawUri, name, getRandomBytes);
         const hosts = [profile, ...get().pairedHosts.filter(h => h.hostId !== profile.hostId)];
@@ -874,7 +879,12 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
             historyLoadedByAgent: { ...s.historyLoadedByAgent, [agentId]: true },
           }));
         } catch {
-          // Preserve previous history cache on transient offline/disconnect errors
+          // Preserve resumable history, but never keep stale AGY observation grants.
+          if (agentId === 'agy' && pollingHost === get().activeHostId && pollingChannel === channel) {
+            set(s => ({
+              historyByAgent: { ...s.historyByAgent, agy: (s.historyByAgent.agy ?? []).filter(h => !h.externallyActive) },
+            }));
+          }
         } finally {
           inflightHistory.delete(agentId);
           set((s) => ({
@@ -954,6 +964,7 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
           SECURE_PREFS_KEY,
           JSON.stringify({
             themeMode: st.themeMode,
+            agentChatView: st.agentChatView,
             terminalTheme: st.terminalTheme,
             defaultFontSize: st.defaultFontSize,
             predictiveEchoEnabled: st.predictiveEchoEnabled,

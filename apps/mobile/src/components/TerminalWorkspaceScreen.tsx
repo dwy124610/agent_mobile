@@ -13,6 +13,7 @@ import {
   Text,
   TextInput,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import Animated from 'react-native-reanimated';
 import Svg, { Ellipse, Line, Circle } from 'react-native-svg';
@@ -37,6 +38,8 @@ import { useStableSafeAreaInsets, useTerminalKeyboardMotion } from '../layoutHoo
 import { formatReadableSessionTitle } from '../sessionFormat';
 import { buildOfflineTerminalHtml } from '../terminalHtml';
 import { useAppTheme, type UiColors, resolveTerminalPalette, MONO_FONT, TYPOGRAPHY } from '../theme';
+import { AgentChat, AgentViewSwitch } from './AgentChat';
+import { ChoiceSheet } from './ChoiceSheet';
 import { AppIcon } from './AppIcons';
 import { PressableScale, Sheet } from './motion';
 
@@ -116,6 +119,16 @@ export function TerminalWorkspaceScreen({
   const [webViewReady, setWebViewReady] = useState(false);
   const [inputText, setInputText] = useState('');
   const [readerMode, setReaderMode] = useState(false);
+  const isAgent = session.agentId !== 'shell';
+  const { width } = useWindowDimensions();
+  const compactHeader = isAgent && width < 440;
+  const compactTools = isAgent && width < 375;
+  const chat = useAgentMobileStore(s => s.agentChatView) && isAgent;
+  const updatePrefs = useAgentMobileStore(s => s.updateUiPrefs);
+  const [chatFrame, setChatFrame] = useState('');
+  const [showCommands, setShowCommands] = useState(false);
+  const [showKeys, setShowKeys] = useState(false);
+  const [showModel, setShowModel] = useState(false);
   const [rawKeyboardMode, setRawKeyboardMode] = useState(false);
   const [showAccountSwapBar, setShowAccountSwapBar] = useState(false);
   const [marking, setMarking] = useState(false);
@@ -258,8 +271,47 @@ export function TerminalWorkspaceScreen({
     if (webViewReady) postToTerminal({ type: 'setPalette', id: palette.id });
   }, [webViewReady, palette.id]);
 
+  useEffect(() => {
+    if (!webViewReady) return;
+    postToTerminal({ type: 'setChat', enabled: chat });
+    if (!chat) setChatFrame('');
+  }, [webViewReady, chat, webEpoch]);
+
+  const changeView = (agentChatView: boolean) => {
+    if (readerMode) {
+      setReaderMode(false);
+      postToTerminal({ type: 'setReaderMode', enabled: false });
+    }
+    if (rawKeyboardMode) {
+      setRawKeyboardMode(false);
+      postToTerminal({ type: 'setRawKeyboard', enabled: false });
+    }
+    setShowAccountSwapBar(false);
+    setShowKeys(false);
+    void updatePrefs({ agentChatView });
+  };
+  const move = (direction: -1 | 1) => {
+    const next = currentIdx >= 0 ? allActiveSessions[currentIdx + direction] : undefined;
+    if (next) {
+      Keyboard.dismiss();
+      openSessionWorkspace(next.sessionId);
+    }
+  };
+  const agentName = session.agentId === 'codex' ? 'Codex' : agentProfile?.displayName ?? session.agentId;
+  const modelCommand = slashChips.find(cmd => cmd === '/model' || cmd === '/models');
+  const stageCommand = (command: string) => {
+    setShowCommands(false);
+    setShowModel(false);
+    if (inputText.trim() && inputText !== command) {
+      Alert.alert('替换草稿？', '将当前输入替换为 ' + command + '，点击发送后执行。', [
+        { text: '取消', style: 'cancel' },
+        { text: '替换', onPress: () => setInputText(command) },
+      ]);
+    } else setInputText(command);
+  };
+  const keysEnabled = hostOnline && outputReady && session.status !== 'exited';
   const handleSendText = (forceNow = false) => {
-    if (!hostOnline) return;
+    if (!keysEnabled) return;
     const trimmed = inputText;
     if (!trimmed.trim()) return;
     haptic.light();
@@ -271,6 +323,10 @@ export function TerminalWorkspaceScreen({
     }
 
     setInputText('');
+    if (chat && modelCommand && trimmed.trim() === modelCommand) {
+      Keyboard.dismiss();
+      setShowKeys(true);
+    }
     void callRpc('pty.input', {
       sessionId: session.sessionId,
       text: trimmed,
@@ -512,18 +568,31 @@ export function TerminalWorkspaceScreen({
     );
   };
 
+  const queued = session.status === 'working' && isAgent;
+  const input = <TextInput
+    ref={composerInputRef} onFocus={keyboardMotion.onComposerFocus} testID="terminal-input"
+    style={chat ? styles.chatInput : styles.composerInput} value={inputText} onChangeText={setInputText}
+    placeholder={queued ? '输入下一条指令' : chat ? '发消息给 ' + agentName + '，/ 使用命令' : '输入指令'}
+    placeholderTextColor={ui.textMuted} multiline maxLength={32000}
+  />;
+  const showNavigation = session.status === 'waiting_input' && !session.pendingApproval;
+  const hasPrevious = currentIdx > 0;
+  const hasNext = currentIdx >= 0 && currentIdx + 1 < allActiveSessions.length;
   const tools = [
+    ...(compactHeader && hasPrevious ? [{ label: '上一个会话', action: () => move(-1) }] : []),
+    ...(compactHeader && hasNext ? [{ label: '下一个会话', action: () => move(1) }] : []),
+    ...(compactTools ? [{ label: simPaneOpen ? '收起模拟器' : '模拟器', action: () => setSimPaneOpen(!simPaneOpen) }] : []),
     ...(session.agentId === 'shell' ? [] : [{ label: '转移会话', action: () => onOpenHandoff(session) }]),
     { label: '提取技能', action: () => onOpenSkillExtract(session) },
     { label: '查看代码变更', action: () => onOpenGitDiff(session) },
-    { label: readerMode ? '返回终端视图' : '阅读模式', action: () => {
+    ...(chat ? [] : [{ label: readerMode ? '返回终端视图' : '阅读模式', action: () => {
       setReaderMode(!readerMode);
       postToTerminal({ type: 'setReaderMode', enabled: !readerMode });
     } },
     { label: rawKeyboardMode ? '关闭键盘直通' : '键盘直通', action: () => {
       setRawKeyboardMode(!rawKeyboardMode);
       postToTerminal({ type: 'setRawKeyboard', enabled: !rawKeyboardMode });
-    } },
+    } }]),
   ];
 
   const displayTitle = formatReadableSessionTitle(
@@ -546,25 +615,26 @@ export function TerminalWorkspaceScreen({
           <AppIcon name="chevronLeft" color={ui.text} size={22} />
         </PressableScale>
         <Pressable accessible={false} style={styles.sessionSwitcher} onPress={Keyboard.dismiss}>
-          {currentIdx > 0 && <PressableScale accessibilityLabel="上一个会话" style={styles.icon}
+          {!compactHeader && hasPrevious && <PressableScale accessibilityLabel="上一个会话" style={styles.icon}
             onPress={() => openSessionWorkspace(allActiveSessions[currentIdx - 1]!.sessionId)}>
             <AppIcon name="chevronLeft" color={ui.textMuted} />
           </PressableScale>}
           <Text style={styles.topTitle} numberOfLines={1}>{displayTitle}</Text>
-          {currentIdx >= 0 && currentIdx + 1 < allActiveSessions.length &&
+          {!compactHeader && hasNext &&
             <PressableScale accessibilityLabel="下一个会话" style={styles.icon}
               onPress={() => openSessionWorkspace(allActiveSessions[currentIdx + 1]!.sessionId)}>
               <AppIcon name="chevronRight" color={ui.textMuted} />
             </PressableScale>}
         </Pressable>
-        <PressableScale accessibilityLabel="模拟器" style={styles.icon} onPress={() => { Keyboard.dismiss(); setSimPaneOpen(!simPaneOpen); }}>
+        {isAgent && <AgentViewSwitch chat={chat} onChange={changeView} />}
+        {!compactTools && <PressableScale accessibilityLabel="模拟器" style={styles.icon} onPress={() => { Keyboard.dismiss(); setSimPaneOpen(!simPaneOpen); }}>
           <AppIcon name="phone" color={simPaneOpen ? ui.accentText : ui.textSecondary} size={21} />
-        </PressableScale>
+        </PressableScale>}
         <PressableScale accessibilityLabel="更多操作" style={styles.icon} onPress={() => { Keyboard.dismiss(); setShowTools(true); }}>
           <AppIcon name="more" color={ui.text} size={23} />
         </PressableScale>
       </View>
-      {session.agentId !== 'shell' && session.modelLaunch && (
+      {!chat && isAgent && session.modelLaunch && (
         <View style={{ paddingHorizontal: 12 }}>
           <ModelRouteHint agentId={session.agentId} model={session.modelLaunch} compact />
         </View>
@@ -611,6 +681,8 @@ export function TerminalWorkspaceScreen({
           key={webEpoch}
           ref={webViewRef}
           testID="terminal-detail"
+          accessibilityElementsHidden={chat}
+          importantForAccessibility={chat ? 'no-hide-descendants' : 'auto'}
           originWhitelist={['*']}
           source={webSource}
           style={{ flex: 1, backgroundColor: palette.bg }}
@@ -630,7 +702,14 @@ export function TerminalWorkspaceScreen({
             measuredDimsRef.current = null;
             webViewReadyRef.current = false;
             setWebViewReady(false);
-                  setWebEpoch(epoch => epoch + 1);
+            setWebEpoch(epoch => epoch + 1);
+          }}
+          onRenderProcessGone={() => {
+            if (loadFallbackTimerRef.current) clearTimeout(loadFallbackTimerRef.current);
+            measuredDimsRef.current = null;
+            webViewReadyRef.current = false;
+            setWebViewReady(false);
+            setWebEpoch(epoch => epoch + 1);
           }}
           onMessage={(ev: WebViewMessageEvent) => {
             try {
@@ -638,6 +717,7 @@ export function TerminalWorkspaceScreen({
                 type: string;
                 cols?: number;
                 rows?: number;
+                body?: string;
                 ackOffset?: number;
                 sequence?: string;
                 direction?: -1 | 1;
@@ -654,11 +734,9 @@ export function TerminalWorkspaceScreen({
                   }).catch(() => {});
                 }
               } else if (msg.type === 'switchSession' && (msg.direction === 1 || msg.direction === -1)) {
-                const next = currentIdx >= 0 ? allActiveSessions[currentIdx + msg.direction] : undefined;
-                if (next) {
-                  Keyboard.dismiss();
-                  openSessionWorkspace(next.sessionId);
-                }
+                move(msg.direction);
+              } else if (msg.type === 'chatFrame' && chat && typeof msg.body === 'string') {
+                setChatFrame(msg.body);
               } else if (msg.type === 'tapViewport') {
                 composerInputRef.current?.blur();
                 Keyboard.dismiss();
@@ -682,6 +760,7 @@ export function TerminalWorkspaceScreen({
             }
           }}
         />
+        {chat && <AgentChat frame={chatFrame} name={agentName} agentId={session.agentId} move={move} />}
         {/* 悬浮画中画态（PiP）模拟器小窗 */}
         {simPaneOpen && simPaneLayout === 'pip' && renderSimulatorDock()}
       </View>
@@ -704,6 +783,7 @@ export function TerminalWorkspaceScreen({
                       ? { backgroundColor: ui.danger }
                       : { backgroundColor: ui.surfaceElevated },
                 ]}
+                disabled={!keysEnabled}
                 onPress={() => handleSendRawKey(act.keysToSend)}
               >
                 <Text style={[styles.approvalBtnText, { color: act.style === 'primary' || act.style === 'danger' ? (ui.isDark ? ui.bg : ui.onPrimary) : ui.text }]}>{act.label}</Text>
@@ -758,7 +838,7 @@ export function TerminalWorkspaceScreen({
       )}
 
       {/* 第 4 层：账号额度微胶囊 + 虚拟快捷键 & 斜杠命令横滑栏 */}
-      <View style={styles.shortcutStrip}>
+      {(!chat || showKeys || showNavigation) && <View style={styles.shortcutStrip}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled">
           <View style={styles.rowCenter}>
             {boundAccount && (
@@ -777,18 +857,23 @@ export function TerminalWorkspaceScreen({
               </PressableScale>
             )}
 
-            {QUICK_VIRTUAL_KEYS.map((k) => (
+            {(chat ? [
+              { label: '上一项', seq: '\x1b[A' }, { label: '下一项', seq: '\x1b[B' },
+              { label: '确认', seq: '\r', highlight: true }, { label: '取消', seq: '\x1b' },
+              { label: 'Tab', seq: '\t' },
+            ] : QUICK_VIRTUAL_KEYS).map((k) => (
               <PressableScale
                 key={k.label}
                 haptic="selection"
                 style={[styles.vKey, k.highlight && styles.vKeyHighlight]}
+                disabled={!keysEnabled}
                 onPress={() => handleSendRawKey(k.seq)}
               >
                 <Text style={styles.vKeyText}>{k.label}</Text>
               </PressableScale>
             ))}
 
-            {slashChips.map((cmd) => (
+            {!chat && slashChips.map((cmd) => (
               <PressableScale
                 key={cmd}
                 style={styles.slashChip}
@@ -806,45 +891,72 @@ export function TerminalWorkspaceScreen({
             ))}
           </View>
         </ScrollView>
-      </View>
+      </View>}
 
-      {/* 中文输入由原生 TextInput 处理。 */}
-      <Animated.View testID="terminal-composer" style={[styles.composerBar, keyboardMotion.composer]}>
-        <PressableScale accessibilityLabel="添加文件" style={styles.attachBtn} onPress={handleUploadFileToPath}>
-          <AppIcon name="plus" color={ui.text} size={21} />
+      {chat && <ChoiceSheet visible={showCommands} title="快捷指令" testID="chat-commands"
+        onClose={() => setShowCommands(false)}
+        choices={slashChips.map((cmd, i) => ({
+          id: 'chat-command-' + i, label: cmd, note: '填入输入框，发送后执行',
+          onPress: () => stageCommand(cmd),
+        }))} />}
+      {chat && <Sheet variant="bottom" visible={showModel} onClose={() => setShowModel(false)}
+        contentStyle={[styles.tools, { paddingBottom: Math.max(insets.bottom, 12) }]}>
+        <Text style={[TYPOGRAPHY.cardTitle, { color: ui.text, paddingVertical: 10 }]}>{agentName} · 模型</Text>
+        <ModelRouteHint agentId={session.agentId} model={session.modelLaunch} />
+        {modelCommand && <PressableScale style={styles.tool} accessibilityRole="button"
+          onPress={() => stageCommand(modelCommand)}>
+          <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.accentText }]}>填入 {modelCommand}，发送后选择模型</Text>
+        </PressableScale>}
+        <PressableScale style={styles.tool} onPress={() => setShowModel(false)}>
+          <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.textSecondary }]}>关闭</Text>
         </PressableScale>
+      </Sheet>}
 
-        <TextInput
-          ref={composerInputRef}
-          onFocus={keyboardMotion.onComposerFocus}
-          testID="terminal-input"
-          style={styles.composerInput}
-          value={inputText}
-          onChangeText={setInputText}
-          placeholder={
-            session.status === 'working' && session.agentId !== 'shell'
-              ? '输入下一条指令'
-              : '输入指令'
-          }
-          placeholderTextColor={ui.textMuted}
-          multiline
-          maxLength={32000}
-        />
-
-        <PressableScale
-          style={[
-            styles.sendBtn,
-            session.status === 'working' && session.agentId !== 'shell' && { backgroundColor: ui.primary },
-            !inputText.trim() && { opacity: 0.45 },
-          ]}
-          disabled={!inputText.trim()}
-          onPress={() => handleSendText(false)}
-          onLongPress={() => handleSendText(true)}
-        >
-          <Text style={styles.sendText}>
-            {session.status === 'working' && session.agentId !== 'shell' ? '排队' : '发送'}
+      <Animated.View testID="terminal-composer" style={[chat ? styles.chatFooter : styles.composerBar, keyboardMotion.composer]}>
+        <View style={chat ? styles.chatCard : styles.inline}>
+          {chat && input}
+          <View style={chat ? styles.chatButtons : styles.inline}>
+            <PressableScale accessibilityLabel="添加文件" style={chat ? styles.icon : styles.attachBtn} onPress={handleUploadFileToPath}>
+              <AppIcon name="plus" color={ui.text} size={21} />
+            </PressableScale>
+            {chat ? <>
+              {slashChips.length > 0 && <PressableScale accessibilityLabel="快捷指令" style={styles.icon}
+                onPress={() => { Keyboard.dismiss(); setShowCommands(true); }}>
+                <Text style={{ fontSize: 21, color: ui.textSecondary }}>/</Text>
+              </PressableScale>}
+              <PressableScale accessibilityLabel="终端按键" style={styles.icon} accessibilityState={{ expanded: showKeys || showNavigation }}
+                onPress={() => { if (showNavigation) Keyboard.dismiss(); else setShowKeys(!showKeys); }}>
+                <AppIcon name="terminal" size={19} color={showKeys || showNavigation ? ui.accentText : ui.textSecondary} />
+              </PressableScale>
+              <PressableScale accessibilityLabel="查看模型路由" accessibilityRole="button" style={styles.model}
+                onPress={() => { Keyboard.dismiss(); setShowModel(true); }}>
+                <Text numberOfLines={1} style={{ color: ui.textSecondary, fontSize: 13, flexShrink: 1 }}>
+                  {session.modelLaunch?.confirmed?.id ?? agentName}
+                </Text>
+                <AppIcon name="chevronDown" size={14} color={ui.textMuted} />
+              </PressableScale>
+            </> : input}
+            <PressableScale accessibilityRole="button" accessibilityLabel={queued ? '排队' : '发送'}
+              style={[chat ? styles.chatSend : styles.sendBtn, (!inputText.trim() || !keysEnabled) && { opacity: 0.4 }]}
+              disabled={!inputText.trim() || !keysEnabled}
+              onPress={() => handleSendText(false)} onLongPress={() => handleSendText(true)}>
+              <Text style={chat ? [styles.arrow, queued && { fontSize: 13 }] : styles.sendText}>
+                {queued ? '排队' : chat ? '↑' : '发送'}
+              </Text>
+            </PressableScale>
+          </View>
+        </View>
+        {chat && <View style={styles.context}>
+          <AppIcon name="folder" size={14} color={ui.textMuted} />
+          <Text numberOfLines={1} style={styles.contextText}>{session.cwd.split('/').filter(Boolean).pop() || '/'}</Text>
+          {!!session.gitBranch && <>
+            <AppIcon name="branch" size={14} color={ui.textMuted} />
+            <Text numberOfLines={1} style={styles.contextText}>{session.gitBranch}</Text>
+          </>}
+          <Text style={{ marginLeft: 'auto', color: session.status === 'working' ? ui.accentText : ui.textMuted, fontSize: 12 }}>
+            {{ working: '处理中', idle: '空闲', waiting_input: '等待输入', exited: '已结束' }[session.status]}
           </Text>
-        </PressableScale>
+        </View>}
       </Animated.View>
     </Animated.View>
   );
@@ -1014,6 +1126,16 @@ const createStyles = (ui: UiColors) => StyleSheet.create({
   },
   slashChipText: { color: ui.accentText, fontSize: 13, fontFamily: MONO_FONT },
 
+  chatFooter: { backgroundColor: ui.surface, paddingHorizontal: 12, paddingTop: 4, paddingBottom: 6 },
+  chatCard: { borderRadius: 21, borderColor: ui.borderStrong, borderWidth: 1, padding: 5 },
+  chatInput: { paddingHorizontal: 10, paddingVertical: 9, minHeight: 46, maxHeight: 112, fontSize: 16, color: ui.text },
+  chatButtons: { flexDirection: 'row', alignItems: 'center' },
+  model: { flex: 1, flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', paddingHorizontal: 8, gap: 4, minHeight: 44 },
+  chatSend: { backgroundColor: ui.text, borderRadius: 22, minWidth: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  arrow: { fontWeight: '600', color: ui.surface, fontSize: 18 },
+  context: { flexDirection: 'row', alignItems: 'center', paddingTop: 7, gap: 6, paddingHorizontal: 6 },
+  contextText: { color: ui.textMuted, fontSize: 12, flexShrink: 1 },
+  inline: { flex: 1, flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
   composerBar: {
     flexDirection: 'row',
     alignItems: 'flex-end',

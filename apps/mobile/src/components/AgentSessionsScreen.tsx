@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   Keyboard,
   Pressable,
   RefreshControl,
@@ -129,7 +130,7 @@ export function AgentSessionsScreen({
   // Fetch active agent history on mount / tab switch / reconnect without storming all agents on every snapshot revision
   useEffect(() => {
     if (!hostOnline) return;
-    void loadHistory(agent.id, !historyLoaded);
+    void loadHistory(agent.id, agent.id === 'agy' || !historyLoaded);
     if (!prewarmedRef.current && snapshot?.agents) {
       prewarmedRef.current = true;
       const others = snapshot.agents.filter(
@@ -142,6 +143,19 @@ export function AgentSessionsScreen({
       );
       return () => timers.forEach(clearTimeout);
     }
+  }, [agent.id, hostOnline, loadHistory]);
+
+  // AGY can finish a turn while its terminal stays open. Only poll the visible list.
+  useEffect(() => {
+    if (!hostOnline || agent.id !== 'agy') return;
+    const refresh = () => {
+      if (AppState.currentState === 'active') void loadHistory('agy', true);
+    };
+    const timer = setInterval(refresh, 5_000);
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') refresh();
+    });
+    return () => { clearInterval(timer); subscription.remove(); };
   }, [agent.id, hostOnline, loadHistory]);
 
   const enabled = (snapshot?.agents ?? []).filter(a => a.enabledInTabBar).sort((a, b) => a.sortOrder - b.sortOrder);
@@ -160,7 +174,7 @@ export function AgentSessionsScreen({
     () => history.filter((h) => !activeResumeIds.has(h.resumeId)),
     [history, activeResumeIds],
   );
-  const externalActiveSessions = dedupedHistory.filter((h) => h.externallyActive);
+  const externalActiveSessions = hostOnline ? dedupedHistory.filter((h) => h.externallyActive) : [];
   const pastHistorySessions = dedupedHistory.filter((h) => !h.externallyActive);
 
   const handleRefresh = async () => {

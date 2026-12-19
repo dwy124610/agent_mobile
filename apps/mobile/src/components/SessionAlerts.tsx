@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, AppState, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { Alert, AppState, Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import { useStableSafeAreaInsets } from '../layoutHooks';
 import type { SessionAlert } from '../sessionAlerts';
@@ -8,6 +8,17 @@ import { RADIUS, SPACING, TYPOGRAPHY, cardElevation, useAppTheme } from '../them
 
 export function sessionAlertTitle(item: SessionAlert) {
   return item.kind === 'completed' ? 'Agent 已完成一轮' : 'Agent 异常或中断';
+}
+
+const ANDROID_SESSION_CHANNEL = 'agent-session-alerts';
+async function prepareAndroidChannel() {
+  if (Platform.OS !== 'android') return true;
+  const channel = await Notifications.setNotificationChannelAsync(ANDROID_SESSION_CHANNEL, {
+    name: 'Agent 会话通知',
+    importance: Notifications.AndroidImportance.DEFAULT,
+    sound: null,
+  });
+  return channel?.importance !== Notifications.AndroidImportance.NONE;
 }
 
 const notificationAllowed = (permissions: Notifications.NotificationPermissionsStatus) =>
@@ -56,13 +67,15 @@ export function SessionAlertSurface() {
     if (!enabled || !pending.length) return;
     setVisible(pending.at(-1));
     if (native) {
-      void Notifications.getPermissionsAsync().then(permissions => {
+      void prepareAndroidChannel().then(async allowed => {
+        if (!allowed) return;
+        const permissions = await Notifications.getPermissionsAsync();
         if (!notificationAllowed(permissions) || AppState.currentState !== 'active' ||
             !useAgentMobileStore.getState().nativeSessionAlerts || !useAgentMobileStore.getState().sessionAlertsEnabled) return;
         for (const item of pending) {
           void Notifications.scheduleNotificationAsync({
             content: { title: sessionAlertTitle(item), body: '打开 Agent Mobile 查看会话状态。' },
-            trigger: null,
+            trigger: Platform.OS === 'android' ? { channelId: ANDROID_SESSION_CHANNEL } : null,
           }).catch(() => {});
         }
       }).catch(() => {});
@@ -100,13 +113,14 @@ export function SessionAlertSettings() {
     if (!next) { await update({ nativeSessionAlerts: false }); return; }
     setAsking(true);
     try {
+      const channelAllowed = await prepareAndroidChannel();
       let permissions = await Notifications.getPermissionsAsync();
       if (!notificationAllowed(permissions) && permissions.canAskAgain) {
         permissions = await Notifications.requestPermissionsAsync({
           ios: { allowAlert: true, allowBadge: false, allowSound: false },
         });
       }
-      if (notificationAllowed(permissions)) await update({ nativeSessionAlerts: true });
+      if (channelAllowed && notificationAllowed(permissions)) await update({ nativeSessionAlerts: true });
       else Alert.alert('未允许系统通知', '可在系统「设置 → 通知 → Agent Mobile」里允许。应用内通知仍可使用。');
     } catch { Alert.alert('系统通知不可用', '应用内通知仍可使用。'); }
     finally { setAsking(false); }

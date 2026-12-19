@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import type { DesktopObservationFrame, DesktopObservationList, HistoricalSessionEntry, ObservationBlock } from '@agent-mobile/protocol';
-import { listLockHoldersAsync, resolveExecutableOnHost } from './agents';
+import { listLockHoldersAsync, resolveExecutableOnHost, verifyAgyTurn } from './agents';
 
 const execFileAsync = promisify(execFile);
 const legacyPermissionPath = (dir: string) => join(dir, 'allow-desktop-observation');
@@ -120,6 +120,7 @@ async function readLocalProcessHandles(pids: number[]): Promise<Map<number, stri
 type PaneGrant = { paneId: string; pids: number[]; agentId: string; resumeId: string; expiresAt: number };
 type VerifyPaneGrant = (grant: PaneGrant) => boolean | Promise<boolean>;
 const verifyLocalPaneGrant: VerifyPaneGrant = async (grant) => {
+  if (grant.agentId === 'agy') return verifyAgyTurn(homedir(), grant.resumeId, grant.pids);
   if (grant.agentId === 'codex') {
     const holders = await listLockHoldersAsync(join(homedir(), '.codex', 'thread-writer-locks'), grant.pids);
     // Startup arguments are insufficient after a Codex session switch.
@@ -284,7 +285,7 @@ export class DesktopObservation {
               id: digest(JSON.stringify([p.handle, p.incarnationId])),
               handle: p.handle,
               incarnationId: p.incarnationId,
-              agentId: p.agentIdentity,
+              agentId: p.agentIdentity === 'antigravity' ? 'agy' : p.agentIdentity,
               title: (p.paneTitle?.trim() || p.title?.trim() || '终端').slice(0, 100),
             }));
         })

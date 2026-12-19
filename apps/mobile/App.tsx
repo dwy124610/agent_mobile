@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
+  BackHandler,
   Keyboard,
   Platform,
   ScrollView,
@@ -260,6 +261,20 @@ function MainShell() {
     setSkillTarget(null);
     setDiffTarget(null);
   }, [activeHostId, closeObservation, closeEdit]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android' || (lockEnabled && !unlocked)) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (addingHost && pairedHosts.length > 0) setAddingHost(false);
+      else if (observing) closeObservation();
+      else if (openedSessionId) openSessionWorkspace(null);
+      else if (editing) closeEdit();
+      else return false;
+      return true;
+    });
+    return () => sub.remove();
+  }, [addingHost, pairedHosts.length, lockEnabled, unlocked, observing, closeObservation, openedSessionId,
+    openSessionWorkspace, editing, closeEdit]);
 
   const toggleQuickTheme = () => {
     updateUiPrefs({ themeMode: isDark ? 'light' : 'dark' }).catch(() => {});

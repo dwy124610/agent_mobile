@@ -737,7 +737,7 @@ export class AgentMobileHostDaemon {
           break;
 
         case 'observe.refresh': {
-          const { agentId, ids } = p as { agentId: 'claude' | 'codex'; ids: string[] };
+          const { agentId, ids } = p as { agentId: 'claude' | 'codex' | 'agy'; ids: string[] };
           const scope = this.channels.get(mobileId);
           const authorized = () => Boolean(scope && scope === this.channels.get(mobileId) && this.sessionKeys.has(mobileId));
           if (!this.desktopObservation.enabled) {

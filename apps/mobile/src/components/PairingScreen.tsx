@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator, AppState, Image, Keyboard, Linking, Pressable,
+  ActivityIndicator, AppState, BackHandler, Image, Keyboard, Linking, Platform, Pressable,
   ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'expo-camera';
@@ -8,7 +8,7 @@ import { isDevice } from 'expo-device';
 import * as Clipboard from 'expo-clipboard';
 import Animated from 'react-native-reanimated';
 import { useAgentMobileStore } from '../store';
-import { useIosKeyboardPadding, useStableSafeAreaInsets } from '../layoutHooks';
+import { useAndroidImeInset, useIosKeyboardPadding, useStableSafeAreaInsets } from '../layoutHooks';
 import { enterUp } from '../motion';
 import { readPairingCode } from '../pairing';
 import { TYPOGRAPHY, useAppTheme, type UiColors } from '../theme';
@@ -20,7 +20,7 @@ type Step = 'idle' | 'permission' | 'camera' | 'paste' | 'claim';
 export function PairingScreen({ onCancel }: { onCancel?: () => void }) {
   const { ui, isDark } = useAppTheme();
   const insets = useStableSafeAreaInsets();
-  const keyboardPadding = useIosKeyboardPadding(insets.bottom);
+  const keyboardPadding = useIosKeyboardPadding(insets.bottom) + useAndroidImeInset(insets.bottom);
   const styles = useMemo(() => createStyles(ui), [ui]);
   const pair = useAgentMobileStore(s => s.pairWithUri);
   const update = useAgentMobileStore(s => s.updateUiPrefs);
@@ -55,6 +55,15 @@ export function PairingScreen({ onCancel }: { onCancel?: () => void }) {
     };
   }, [move]);
 
+  useEffect(() => {
+    if (Platform.OS !== 'android' || !['permission', 'camera'].includes(step)) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      move('idle');
+      return true;
+    });
+    return () => sub.remove();
+  }, [step, move]);
+
   // The camera has unmounted by this commit. Consume the URI once, including in Strict Mode.
   useEffect(() => {
     if (step !== 'claim' || !pending.current) return;
@@ -81,12 +90,13 @@ export function PairingScreen({ onCancel }: { onCancel?: () => void }) {
 
   const openCamera = async () => {
     if (active.current !== 'idle') return;
+    const requesting = () => active.current === 'permission';
     move('permission');
     setBlocked(false);
     try {
-      if (!isDevice) return move('idle', '此设备无相机，请粘贴配对链接');
+      if (!isDevice && Platform.OS === 'ios') return move('idle', '此设备无相机，请粘贴配对链接');
       const result = permission?.granted ? permission : await requestPermission();
-      if (!mounted.current) return;
+      if (!mounted.current || !requesting()) return;
       if (!result.granted) {
         setBlocked(!result.canAskAgain);
         move('idle', '没有相机权限，可粘贴链接配对');

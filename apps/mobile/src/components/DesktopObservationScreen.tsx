@@ -5,6 +5,7 @@ import type { DesktopObservationFrame, DesktopObservationList } from '@agent-mob
 import { useAgentMobileStore } from '../store';
 import { resolveTerminalPalette, useAppTheme } from '../theme';
 import { buildOfflineTerminalHtml } from '../terminalHtml';
+import { AgentChat, AgentViewSwitch } from './AgentChat';
 import { AppIcon } from './AppIcons';
 import { terminalChrome, terminalViewportProps } from './terminalChrome';
 
@@ -31,6 +32,9 @@ export function DesktopObservationScreen({ initialPane, paneIds, agentId, onClos
   const hostOnline = useAgentMobileStore(s => s.hostOnline);
   const hostEpoch = useAgentMobileStore(s => s.hostEpoch);
   const revoked = useAgentMobileStore(s => s.lastConnectionError?.startsWith('电脑不再授权此配对') ?? false);
+  const chat = useAgentMobileStore(s => s.agentChatView);
+  const updatePrefs = useAgentMobileStore(s => s.updateUiPrefs);
+  const name = useAgentMobileStore(s => s.snapshot?.agents.find(a => a.id === agentId)?.displayName) ?? agentId;
   const preference = useAgentMobileStore(s => s.terminalTheme);
   const fontSize = useAgentMobileStore(s => s.defaultFontSize);
   const palette = resolveTerminalPalette(preference, isDark);
@@ -156,6 +160,7 @@ export function DesktopObservationScreen({ initialPane, paneIds, agentId, onClos
         <View style={styles.sessionSwitcher}>
           <Text numberOfLines={1} style={styles.topTitle}>{pane?.title ?? '电脑终端'}</Text>
         </View>
+        <AgentViewSwitch chat={chat} onChange={agentChatView => void updatePrefs({ agentChatView })} />
         <Text style={[local.badge, { color: ui.accentText, backgroundColor: ui.primarySoft }]} testID="observe-read-only">只读</Text>
       </View>
       <View style={[styles.terminalWrap, { backgroundColor: palette.bg }]} testID="observe-canvas">
@@ -163,8 +168,8 @@ export function DesktopObservationScreen({ initialPane, paneIds, agentId, onClos
           key={webEpoch}
           ref={web}
           testID="observe-frame"
-          accessibilityElementsHidden={visible === undefined}
-          importantForAccessibility={visible === undefined ? 'no-hide-descendants' : 'auto'}
+          accessibilityElementsHidden={chat || visible === undefined}
+          importantForAccessibility={chat || visible === undefined ? 'no-hide-descendants' : 'auto'}
           source={webSource}
           style={{ flex: 1, backgroundColor: palette.bg }}
           originWhitelist={['about:blank']}
@@ -177,6 +182,10 @@ export function DesktopObservationScreen({ initialPane, paneIds, agentId, onClos
             setWebReady(false);
             setWebEpoch(epoch => epoch + 1);
           }}
+          onRenderProcessGone={() => {
+            setWebReady(false);
+            setWebEpoch(epoch => epoch + 1);
+          }}
           onMessage={e => {
             try {
               const msg = JSON.parse(e.nativeEvent.data) as { type?: string; direction?: number };
@@ -185,6 +194,8 @@ export function DesktopObservationScreen({ initialPane, paneIds, agentId, onClos
             } catch { /* The observer cannot dispatch any terminal operations. */ }
           }}
         />
+        {chat && visible !== undefined && <AgentChat key={selected} frame={visible} agentId={agentId}
+          name={name} readOnly move={move} />}
         {visible === undefined && <View style={[local.cover, { backgroundColor: palette.bg }]}
           testID="observe-state">
           <Text style={[local.notice, { color: palette.fg }]}>{notices[locked ?? (revoked ? 'revoked' : !foreground || !hostOnline ? 'offline' : notice ?? 'connecting')]}</Text>
