@@ -25,7 +25,8 @@ export type AppIconName =
   | 'close'
   | 'check'
   | 'lock'
-  | 'sparkle';
+  | 'sparkle'
+  | 'search';
 
 interface AppIconProps {
   name: AppIconName;
@@ -216,6 +217,13 @@ export function AppIcon({ name, size = 18, color, strokeWidth = 1.85 }: AppIconP
       return (
         <Svg width={size} height={size} viewBox="0 0 24 24">
           <Path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2L12 3Z" {...common} />
+        </Svg>
+      );
+    case 'search':
+      return (
+        <Svg width={size} height={size} viewBox="0 0 24 24">
+          <Circle cx="11" cy="11" r="7" {...common} />
+          <Line x1="20" y1="20" x2="16.2" y2="16.2" {...common} />
         </Svg>
       );
   }

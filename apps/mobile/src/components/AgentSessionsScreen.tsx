@@ -35,6 +35,13 @@ import {
   getModelPresetsForAgent,
 } from '../agentPresets';
 import { getHomeQuotaBadges } from '../homeQuota';
+import {
+  HISTORY_TIME_OPTIONS,
+  countHistoricalSessionsByTime,
+  filterHistoricalSessions,
+  getHistoryTimeOption,
+  type HistoryTimeFilter,
+} from '../historyFilter';
 import { useStableSafeAreaInsets } from '../layoutHooks';
 import { enterUp, haptic } from '../motion';
 import { EMPTY_HISTORY_LIST, useAgentMobileStore } from '../store';
@@ -126,6 +133,25 @@ export function AgentSessionsScreen({
   const [agyCatalog, setAgyCatalog] = useState<ModelCatalog>();
   const dynamicModels = agent.id === 'agy' && agent.isBuiltin && agent.command === 'agy';
   const [initialPrompt, setInitialPrompt] = useState('');
+  const [historyQuery, setHistoryQuery] = useState('');
+  const [historyTimeFilter, setHistoryTimeFilter] = useState<HistoryTimeFilter>('all');
+  const [showHistoryTimePicker, setShowHistoryTimePicker] = useState(false);
+  const [historySearchFocused, setHistorySearchFocused] = useState(false);
+  const [historyClockTick, setHistoryClockTick] = useState(() => Date.now());
+  const historySearchInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+
+  useEffect(() => {
+    setHistoryQuery('');
+    setHistoryTimeFilter('all');
+    setShowHistoryTimePicker(false);
+  }, [agent.id]);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') setHistoryClockTick(Date.now());
+    });
+    return () => subscription.remove();
+  }, []);
 
   // Fetch active agent history on mount / tab switch / reconnect without storming all agents on every snapshot revision
   useEffect(() => {
@@ -175,10 +201,37 @@ export function AgentSessionsScreen({
     [history, activeResumeIds],
   );
   const externalActiveSessions = hostOnline ? dedupedHistory.filter((h) => h.externallyActive) : [];
-  const pastHistorySessions = dedupedHistory.filter((h) => !h.externallyActive);
+  const pastHistorySessions = useMemo(
+    () => dedupedHistory.filter((h) => !h.externallyActive),
+    [dedupedHistory],
+  );
+  const isHistoryFiltered = historyQuery.trim().length > 0 || historyTimeFilter !== 'all';
+  const filteredHistorySessions = useMemo(
+    () =>
+      filterHistoricalSessions(pastHistorySessions, {
+        query: historyQuery,
+        timeFilter: historyTimeFilter,
+        agentShortLabel: agent.shortLabel,
+        nowMs: Math.max(historyClockTick, Date.now()),
+      }),
+    [pastHistorySessions, historyQuery, historyTimeFilter, agent.shortLabel, historyClockTick],
+  );
+  const historyTimeCounts = useMemo(
+    () =>
+      showHistoryTimePicker
+        ? countHistoricalSessionsByTime(pastHistorySessions, {
+            query: historyQuery,
+            agentShortLabel: agent.shortLabel,
+            nowMs: Math.max(historyClockTick, Date.now()),
+          })
+        : null,
+    [showHistoryTimePicker, pastHistorySessions, historyQuery, agent.shortLabel, historyClockTick],
+  );
+  const selectedHistoryTimeOption = getHistoryTimeOption(historyTimeFilter);
 
   const handleRefresh = async () => {
     setRefreshing(true);
+    setHistoryClockTick(Date.now());
     try {
       await Promise.allSettled([
         callRpc('host.getSnapshot', {}).then((snap) => {
@@ -695,7 +748,7 @@ export function AgentSessionsScreen({
         </CollapsibleSessionSection>
 
         {agent.supportsResumeHistory && (
-          <CollapsibleSessionSection id="history" title="历史会话" count={pastHistorySessions.length}
+          <CollapsibleSessionSection id="history" title="历史会话" count={filteredHistorySessions.length}
             expanded={expandedSections.history} onToggle={() => onToggleSection('history')} separated>
             {!historyLoaded && historyLoading ? (
               <View style={styles.emptyHistoryBox}>
@@ -709,52 +762,151 @@ export function AgentSessionsScreen({
                 <Text style={styles.compactEmptyText}>暂无 {agent.shortLabel} 历史会话</Text>
               </View>
             ) : (
-              <View style={styles.groupedCard}>
-                {pastHistorySessions.map((h, idx) => {
-                  const displayTitle = formatReadableSessionTitle(h.title, h.cwd, agent.shortLabel);
-                  const projectLabel = formatProjectLabel(h.cwd);
-                  const updatedLabel = formatLocalDateTime(h.updatedAt);
-                  return (
-                    <Animated.View key={h.resumeId} entering={enterUp(idx)}>
+              <>
+                <View style={styles.historyFilterRow} testID="history-filter-bar">
+                  <Pressable
+                    accessible={false}
+                    style={[
+                      styles.historySearchBox,
+                      historySearchFocused && { borderColor: ui.primary },
+                    ]}
+                    onPress={() => historySearchInputRef.current?.focus()}
+                  >
+                    <View pointerEvents="none">
+                      <AppIcon
+                        name="search"
+                        size={15}
+                        color={historyQuery.trim() ? ui.accentText : ui.textMuted}
+                      />
+                    </View>
+                    <TextInput
+                      ref={historySearchInputRef}
+                      testID="history-search-input"
+                      accessibilityLabel="模糊搜索历史会话"
+                      style={styles.historySearchInput}
+                      value={historyQuery}
+                      onChangeText={setHistoryQuery}
+                      onFocus={() => setHistorySearchFocused(true)}
+                      onBlur={() => setHistorySearchFocused(false)}
+                      placeholder="搜索历史…"
+                      placeholderTextColor={ui.textMuted}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      returnKeyType="search"
+                      onSubmitEditing={Keyboard.dismiss}
+                    />
+                    {historyQuery.length > 0 && (
                       <PressableScale
-                        scaleTo={0.98}
-                        style={[
-                          styles.historyRow,
-                          idx < pastHistorySessions.length - 1 && styles.historyRowDivider,
-                        ]}
-                        activeOpacity={0.75}
-                        onPress={() => handleResumeHistory(h, displayTitle)}
+                        testID="history-search-clear"
+                        accessibilityRole="button"
+                        accessibilityLabel="清空搜索"
+                        hitSlop={8}
+                        style={styles.historyClearBtn}
+                        onPress={() => setHistoryQuery('')}
                       >
-                        <View style={styles.historyContent}>
-                          <Text style={styles.historyTitle} numberOfLines={2}>
-                            {displayTitle}
-                          </Text>
-                          <View style={styles.historyMetaRow}>
-                            <View style={styles.historyProjectChip}>
-                              <AppIcon name="folder" size={11} color={ui.textMuted} />
-                              <Text style={styles.historyProjectText} numberOfLines={1}>
-                                {projectLabel}
-                              </Text>
-                            </View>
-                            {!!updatedLabel && (
-                              <Text style={styles.historyTime} numberOfLines={1}>
-                                {updatedLabel}
-                              </Text>
-                            )}
-                          </View>
-                        </View>
-                        <View style={styles.resumePill}>
-                          {launchingKey === h.resumeId ? (
-                            <ActivityIndicator size="small" color={ui.accentText} />
-                          ) : (
-                            <Text style={styles.resumeLink}>恢复</Text>
-                          )}
-                        </View>
+                        <AppIcon name="close" size={14} color={ui.textMuted} />
                       </PressableScale>
-                    </Animated.View>
-                  );
-                })}
-              </View>
+                    )}
+                  </Pressable>
+                  <PressableScale
+                    testID="history-time-filter"
+                    accessibilityRole="button"
+                    accessibilityLabel={`按时间筛选，当前${selectedHistoryTimeOption.label}`}
+                    style={[
+                      styles.historyTimeBtn,
+                      historyTimeFilter !== 'all' && styles.historyTimeBtnActive,
+                    ]}
+                    onPress={() => {
+                      Keyboard.dismiss();
+                      setHistoryClockTick(Date.now());
+                      setShowHistoryTimePicker(true);
+                    }}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        styles.historyTimeBtnText,
+                        historyTimeFilter !== 'all' && { color: ui.accentText },
+                      ]}
+                    >
+                      {selectedHistoryTimeOption.shortLabel}
+                    </Text>
+                    <AppIcon
+                      name="chevronDown"
+                      size={14}
+                      color={historyTimeFilter !== 'all' ? ui.accentText : ui.textSecondary}
+                    />
+                  </PressableScale>
+                </View>
+
+                {filteredHistorySessions.length === 0 ? (
+                  <View style={styles.emptyHistoryBox} testID="history-filter-empty">
+                    <Text style={styles.compactEmptyText}>没有匹配的历史会话</Text>
+                    {isHistoryFiltered && (
+                      <PressableScale
+                        testID="history-filter-reset"
+                        accessibilityRole="button"
+                        accessibilityLabel="清空筛选"
+                        style={styles.historyResetBtn}
+                        onPress={() => {
+                          setHistoryQuery('');
+                          setHistoryTimeFilter('all');
+                        }}
+                      >
+                        <Text style={styles.historyResetText}>清空筛选</Text>
+                      </PressableScale>
+                    )}
+                  </View>
+                ) : (
+                  <View style={styles.groupedCard}>
+                    {filteredHistorySessions.map((h, idx) => {
+                      const displayTitle = formatReadableSessionTitle(h.title, h.cwd, agent.shortLabel);
+                      const projectLabel = formatProjectLabel(h.cwd);
+                      const updatedLabel = formatLocalDateTime(h.updatedAt);
+                      return (
+                        <Animated.View key={h.resumeId} entering={isHistoryFiltered ? undefined : enterUp(idx)}>
+                          <PressableScale
+                            testID={'history-row-' + h.resumeId}
+                            scaleTo={0.98}
+                            style={[
+                              styles.historyRow,
+                              idx < filteredHistorySessions.length - 1 && styles.historyRowDivider,
+                            ]}
+                            activeOpacity={0.75}
+                            onPress={() => handleResumeHistory(h, displayTitle)}
+                          >
+                            <View style={styles.historyContent}>
+                              <Text style={styles.historyTitle} numberOfLines={2}>
+                                {displayTitle}
+                              </Text>
+                              <View style={styles.historyMetaRow}>
+                                <View style={styles.historyProjectChip}>
+                                  <AppIcon name="folder" size={11} color={ui.textMuted} />
+                                  <Text style={styles.historyProjectText} numberOfLines={1}>
+                                    {projectLabel}
+                                  </Text>
+                                </View>
+                                {!!updatedLabel && (
+                                  <Text style={styles.historyTime} numberOfLines={1}>
+                                    {updatedLabel}
+                                  </Text>
+                                )}
+                              </View>
+                            </View>
+                            <View style={styles.resumePill}>
+                              {launchingKey === h.resumeId ? (
+                                <ActivityIndicator size="small" color={ui.accentText} />
+                              ) : (
+                                <Text style={styles.resumeLink}>恢复</Text>
+                              )}
+                            </View>
+                          </PressableScale>
+                        </Animated.View>
+                      );
+                    })}
+                  </View>
+                )}
+              </>
             )}
           </CollapsibleSessionSection>
         )}
@@ -770,6 +922,24 @@ export function AgentSessionsScreen({
           onPress: () => {
             setShowAgentPicker(false);
             setActiveTab({ kind: 'agent', agentId: item.id });
+          },
+        }))}
+      />
+
+      <ChoiceSheet
+        title="按时间筛选"
+        testID="history-time-sheet"
+        visible={showHistoryTimePicker}
+        onClose={() => setShowHistoryTimePicker(false)}
+        choices={HISTORY_TIME_OPTIONS.map((opt) => ({
+          id: 'history-time-' + opt.id,
+          label: opt.label,
+          badge: historyTimeCounts?.[opt.id],
+          selected: historyTimeFilter === opt.id,
+          onPress: () => {
+            haptic.selection();
+            setHistoryTimeFilter(opt.id);
+            setShowHistoryTimePicker(false);
           },
         }))}
       />
@@ -1213,6 +1383,78 @@ const createStyles = (ui: UiColors) =>
       backgroundColor: ui.surface,
       borderRadius: RADIUS.lg,
       ...cardElevation(ui),
+    },
+    historyFilterRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: SPACING.sm,
+      marginBottom: SPACING.sm,
+    },
+    historySearchBox: {
+      flex: 1,
+      minWidth: 0,
+      minHeight: 42,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      paddingLeft: 10,
+      paddingRight: 6,
+      borderRadius: RADIUS.sm,
+      borderWidth: 1,
+      borderColor: ui.border,
+      backgroundColor: ui.surface,
+    },
+    historySearchInput: {
+      flex: 1,
+      minWidth: 0,
+      height: 40,
+      paddingVertical: 0,
+      paddingHorizontal: 0,
+      color: ui.text,
+      fontSize: 14,
+    },
+    historyClearBtn: {
+      width: 28,
+      height: 28,
+      borderRadius: 14,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: ui.surfaceElevated,
+    },
+    historyTimeBtn: {
+      flexShrink: 0,
+      minHeight: 42,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      paddingHorizontal: 10,
+      borderRadius: RADIUS.sm,
+      borderWidth: 1,
+      borderColor: ui.border,
+      backgroundColor: ui.surface,
+    },
+    historyTimeBtnActive: {
+      borderColor: ui.primary,
+      backgroundColor: ui.primarySoft,
+    },
+    historyTimeBtnText: {
+      color: ui.text,
+      fontSize: 13,
+      fontWeight: '600',
+    },
+    historyResetBtn: {
+      marginTop: SPACING.sm,
+      paddingHorizontal: 12,
+      minHeight: 34,
+      borderRadius: RADIUS.pill,
+      backgroundColor: ui.primarySoft,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    historyResetText: {
+      color: ui.accentText,
+      fontSize: 13,
+      fontWeight: '600',
     },
     historyRow: {
       flexDirection: 'row',
