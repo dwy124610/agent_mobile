@@ -1,3 +1,4 @@
+import { AgentIcon } from './AgentIcon';
 import React, { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, AppState, BackHandler, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { modelComparison, modelRoutesSchema, type ModelLaunch, type ModelRoutes } from '@agent-mobile/protocol';
@@ -24,6 +25,7 @@ export function ModelRouteHint({ agentId, model, compact = false }: {
     <Text style={[TYPOGRAPHY.caption, { color: ui.textSecondary }]} numberOfLines={compact ? 1 : undefined}>
       {model?.source === 'explicit' ? '请求' : '配置'}：{requestLabel(model)}
     </Text>
+    {!!model?.selected && model.selected !== actual && <Text style={[TYPOGRAPHY.caption,{color:ui.accentText}]}>会话选择：{model.selected}</Text>}
     <Text style={[TYPOGRAPHY.caption, { color: mismatch ? ui.warning : ui.textSecondary }]}
       numberOfLines={compact ? 2 : undefined}>
       {actual ? `实际（最近响应）：${actual}` : '实际：尚未确认'}
@@ -37,11 +39,10 @@ type ProjectGroup = { row: RouteItem; count: number };
 function group(routes: RouteItem[]) {
   const byAgent = new Map<string, Map<string, Map<string, ProjectGroup>>>();
   for (const row of routes) {
-    const model = row.model?.confirmed ? 'actual:' + row.model.confirmed.id : 'pending:' + requestLabel(row.model);
+    const model = row.model?.confirmed ? 'actual:' + row.model.confirmed.id : 'pending:' + (row.model?.selected ?? requestLabel(row.model));
     const agent = byAgent.get(row.agentId) ?? new Map<string, Map<string, ProjectGroup>>();
     const modelGroup = agent.get(model) ?? new Map<string, ProjectGroup>();
-    // Keep conflicting startup configurations under the same project visible.
-    const key = row.projectKey + '|' + requestLabel(row.model) + '|' + (row.model?.source ?? '');
+    const key = row.sessionId;
     const project = modelGroup.get(key) ?? { row, count: 0 };
     project.count += 1;
     modelGroup.set(key, project);
@@ -97,41 +98,37 @@ export function ModelRoutingScreen({ onClose }: { onClose: () => void }) {
     <View style={styles.header}>
       <PressableScale style={styles.nav} onPress={onClose} accessibilityRole="button"
         accessibilityLabel="返回会话" testID="model-routing-close">
-        <AppIcon name="chevronLeft" size={22} color={ui.accentText} />
+        <AppIcon name="chevronLeft" size={26} color={ui.text} />
       </PressableScale>
       <Text accessibilityRole="header" style={styles.heading}>模型路由</Text>
       <View style={styles.nav} />
     </View>
     <ScrollView style={styles.scroll} contentContainerStyle={styles.body}>
-      <View style={styles.explainer}>
-        <Text style={styles.eyebrow}>AGENT  →  模型  →  项目</Text>
-        <Text style={styles.description}>仅显示这台电脑上由 Agent Mobile 管理的活跃会话。实际模型以最近一次可核实的响应为准。</Text>
-      </View>
       {!online || !foreground ? <Text style={styles.empty} testID="model-routes-offline">电脑未连接，重连后恢复显示。</Text>
         : failed ? <Text style={styles.empty} testID="model-routes-unavailable">暂时读不到模型路由。若电脑宿主版本较旧，请先更新。</Text>
         : !live ? <ActivityIndicator color={ui.primary} style={{ marginTop: 16 }} />
         : !groups.length ? <Text style={styles.empty} testID="model-routes-empty">还没有可展示的活跃 Agent 会话。</Text>
         : <>
           <Text style={styles.caption}>{live.routes.length} 个活跃会话{live.omitted ? ` · 另有 ${live.omitted} 个未展示` : ''}</Text>
-          {groups.map((entry, index) => <View style={styles.card} key={entry.agentId}>
+          {groups.map((entry) => <View style={styles.card} key={entry.agentId}>
             <View style={styles.agentRow}>
-              <Text style={styles.agentIndex}>{String(index + 1).padStart(2, '0')}</Text>
+              <AgentIcon id={entry.agentId} size={24} />
               <Text style={styles.agent}>{AGENT_NAMES[entry.agentId] ?? '自定义 Agent'}</Text>
             </View>
             {entry.models.map(model => {
               const first = model.items[0]?.row.model;
               return <View style={styles.modelBlock} key={model.key}>
                 <Text style={[styles.model, { color: first?.confirmed ? ui.success : ui.text }]} numberOfLines={2}>
-                  {first?.confirmed?.id ?? (first?.configured ? requestLabel(first) : '模型未记录')}
+                  {first?.confirmed?.id ?? first?.selected ?? first?.configured ?? '暂未识别'}
                 </Text>
-                <Text style={styles.caption}>{first?.confirmed ? '已确认实际模型' : '实际尚未确认'}</Text>
+                <Text style={styles.caption}>{first?.confirmed ? '已确认实际模型' : first?.selected ? '会话选择' : first?.configured ? '启动配置' : '等待模型信息'}</Text>
                 {model.items.map(({ row, count }) => <View style={styles.project} key={row.sessionId}>
                   <View style={styles.projectRow}>
                     <AppIcon name="folder" size={15} color={ui.textMuted} />
                     <Text style={styles.projectName} testID="model-route-project">{row.projectLabel}</Text>
-                    <Text style={styles.caption}>{count} 个会话</Text>
+                    <Text style={styles.caption}>{row.origin === 'desktop' ? '电脑端' : '手机端'} · {row.activity === 'working' ? '运行中' : row.activity === 'waiting_input' ? '等待输入' : row.activity ? '空闲' : '已连接'}</Text>
                   </View>
-                  <ModelRouteHint agentId={row.agentId} model={row.model} />
+                  <Text style={styles.caption}>会话 {row.sessionId.slice(-6)}{row.model?.configured && (row.model.selected || row.model.confirmed) ? ' · 启动配置 ' + row.model.configured : ''}</Text>
                 </View>)}
               </View>;
             })}
@@ -144,8 +141,8 @@ export function ModelRoutingScreen({ onClose }: { onClose: () => void }) {
 const createStyles = (ui: UiColors) => StyleSheet.create({
   root: { flex: 1, backgroundColor: ui.bg },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-    minHeight: 55, paddingHorizontal: SPACING.lg },
-  nav: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+    minHeight: 55, paddingHorizontal: 2 },
+  nav: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
   heading: { ...TYPOGRAPHY.cardTitle, color: ui.text },
   scroll: { flex: 1 },
   body: { padding: SPACING.lg, gap: SPACING.md },

@@ -1,5 +1,5 @@
 export type ChatBlock = {
-  kind: 'user' | 'assistant' | 'tool' | 'code' | 'output';
+  kind: 'user' | 'assistant' | 'tool' | 'code' | 'output' | 'status' | 'summary';
   text: string;
   language?: string;
 };
@@ -20,7 +20,9 @@ export function parseTerminalChat(frame: string, agentId: string): ChatBlock[] {
     lines = [];
   };
   let afterCode: ChatBlock['kind'] = 'output';
-  for (const raw of frame.slice(-32000).split(/\r?\n/)) {
+  const rows = frame.slice(-32000).split(/\r?\n/);
+  let skippingUpdate = false;
+  for (const [index,raw] of rows.entries()) {
     let line = raw.trimEnd();
     if (kind === 'code') {
       if (/^\s*```$/.test(line)) {
@@ -29,6 +31,41 @@ export function parseTerminalChat(frame: string, agentId: string): ChatBlock[] {
         kind = afterCode;
       } else lines.push(line);
       continue;
+    }
+    if (codex || claude || agentId === 'agy') {
+      const t = line.trim();
+      if (skippingUpdate && /^(?:claude-code|@anthropic-ai\/|brew upgrade)/i.test(t)) {
+        skippingUpdate = false;
+        continue;
+      }
+      skippingUpdate = false;
+      if (/^(?:Update available [·•]|[⏵▶▸►‣»]+ .*mode on \(shift\+tab|\? for shortcuts|Esc to (?:interrupt|cancel))/i.test(t)) {
+        flush();
+        kind = 'output';
+        skippingUpdate = t.startsWith('Update');
+        continue;
+      }
+      if (index < 10 && /^(?:[>_ ]*OpenAI Codex \(v|Claude Code v\d|Antigravity (?:CLI )?v\d)/i.test(t)) {
+        if (lines.every(l => /^[\s▐▛█▜▌▝▀▘▗▖▙▟▄]*$/.test(l))) lines = [];
+        flush();
+        kind = 'summary';
+        continue;
+      }
+      if (kind === 'summary') {
+        if (/^(?:permissions:|API Usage Billing|[▐▛█▜▌▝▀▘▗▖▙▟▄]+$)/i.test(t)) continue;
+        const detail = t.replace(/^[▐▛█▜▌▝▀▘▗▖▙▟▄ ]+/, '');
+        if (/^(?:~?\/\S+|(?:auto\/|claude-|gpt-|gemini-|Opus |Sonnet |Haiku )\S*)/i.test(detail)) {
+          lines.push(detail); continue;
+        }
+        flush(); kind = 'output';
+      }
+      if (codex && /^(?:• Model changed to |Local\s+\^x b cycle|[⚠△]\s*(?:Heads up,|weekly limit:|\d+ warnings?\b)|GPT-[\w.-]+ .* · |· \/status)/i.test(t)) {
+        if (kind !== 'status') flush();
+        kind = 'status';
+        if (!/^(Local\s+\^x b cycle|· \/status|GPT-)/i.test(t)) lines.push(t.replace(/^• /,''));
+        continue;
+      }
+      if (/^[›❯]$/.test(t)) { flush(); kind = 'output'; continue; }
     }
     if (/^\s*[─━═╭╮╰╯┌┐└┘│┃]{3,}$/.test(line)) {
       flush();
@@ -50,6 +87,9 @@ export function parseTerminalChat(frame: string, agentId: string): ChatBlock[] {
       line = (prompt || answer)![1]!;
       kind = prompt ? 'user' : /^(?:(?:Ran|Explored|Edited|Added|Deleted|Updated Plan|Called)\b|(?:Bash|Read|Edit|Write|Search|Grep|Glob|Task|Agent|WebFetch|TodoWrite)\()/.test(line)
         ? 'tool' : 'assistant';
+    } else if (kind === 'user' && /^\/[\w:-]+(?: |$)/.test(lines[0] ?? '')) {
+      flush();
+      kind = 'output';
     } else if ((menu && /^[›❯>]/.test(line.trimStart())) ||
       (kind === 'tool' && (menu || /^(?:Do you want|Allow |Approve |Permission required|是否允许|确认执行)/i.test(line.trimStart())))) {
       flush();
@@ -72,5 +112,11 @@ export function parseTerminalChat(frame: string, agentId: string): ChatBlock[] {
     const earlier = blocks.splice(0, blocks.length - 119);
     blocks.unshift({ kind: 'output', text: earlier.map(b => b.text).join('\n') });
   }
-  return blocks;
+  return blocks.reduce<ChatBlock[]>((result, block) => {
+    const prev = result.at(-1);
+    if (prev && prev.kind === block.kind && ['status','output','assistant'].includes(block.kind))
+      prev.text += '\n' + block.text;
+    else result.push(block);
+    return result;
+  }, []);
 }

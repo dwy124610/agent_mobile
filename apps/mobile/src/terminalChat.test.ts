@@ -33,7 +33,17 @@ test('a question after tool output stays visible outside the collapsed command',
 });
 test('dense bullet lists stay bounded without losing earlier content', () => {
   const blocks = parseTerminalChat(Array.from({ length: 500 }, (_, i) => '• item ' + i).join('\n'), 'codex');
-  expect(blocks).toHaveLength(120);
+  expect(blocks.length).toBeLessThanOrEqual(120);
+  expect(blocks.map(b=>b.text).join("\n").split("\n")).toHaveLength(500);
   expect(blocks[0]?.text).toContain('item 0');
-  expect(blocks.at(-1)?.text).toBe('item 499');
+  expect(blocks.at(-1)?.text.endsWith('item 499')).toBe(true);
+});
+
+test('CLI chrome never becomes a message', () => {
+  const claude = parseTerminalChat('Claude Code v2.1.332\nauto/deepseek-v4.1-flash[1m]\nAPI Usage Billing\n~/orca/yt-erp\n❯ /clear\n\nUpdate available · run brew upgrade\nclaude-code@la…\n───\n▶▶ auto mode on (shift+tab to cycle)', 'claude');
+  expect(claude.filter(b=>b.kind==='user')).toEqual([{kind:'user',text:'/clear'}]);
+  expect(claude.map(b=>b.text).join('')).not.toMatch(/Update|auto mode|Billing|brew/);
+  const codex = parseTerminalChat('>_ OpenAI Codex (v0.179.0)\n ~/agent_mobile\npermissions: YOLO mode\n• Model changed to gpt-6.3-astra high\n Local ^x b cycle\n⚠ weekly limit: only 2% left\n›\nGPT-6.3-Astra high fast · ~/agent_mobile\n⚠ 3 warnings · f2 to view','codex');
+  expect(codex.some(b=>b.kind==='assistant'||b.kind==='user')).toBe(false);
+  expect(codex.map(b=>b.text).join('')).toContain('weekly limit');
 });

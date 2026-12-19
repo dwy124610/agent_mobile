@@ -2,7 +2,7 @@ import { modelCatalogSchema, planModelArguments, withoutModelOptions, type Model
 import { ModelRouteHint } from './ModelRoutingScreen';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
+  ActivityIndicator, Modal, KeyboardAvoidingView, Platform,
   Alert,
   AppState,
   Keyboard,
@@ -62,7 +62,7 @@ import { AppIcon } from './AppIcons';
 import { ChoiceSheet } from './ChoiceSheet';
 import { CollapsibleSessionSection, type SessionSectionKey } from './CollapsibleSessionSection';
 import { DirectoryTreePicker } from './DirectoryTreePicker';
-import { PressableScale, PulseDot, Sheet } from './motion';
+import { PressableScale, PulseDot } from './motion';
 
 const desktopTurnLabel = {
   running: '执行中', completed: '已完成一轮 · 待输入', ready: '待输入 · 未确认完成',
@@ -244,17 +244,6 @@ export function AgentSessionsScreen({
     } finally {
       setRefreshing(false);
     }
-  };
-
-  const confirmAndResumeExternal = (item: HistoricalSessionEntry, displayTitle: string) => {
-    Alert.alert(
-      '继续电脑端会话',
-      `「${displayTitle}」正在电脑端运行。在手机端继续会打开同一上下文，请注意避免双端同时输入。`,
-      [
-        { text: '取消', style: 'cancel' },
-        { text: '继续对话', onPress: () => void handleResumeHistory(item, displayTitle) },
-      ],
-    );
   };
 
   const launchPresets = useMemo(() => getLaunchPresetsForAgent(agent.id), [agent.id]);
@@ -670,8 +659,26 @@ export function AgentSessionsScreen({
                 const updatedLabel = formatLocalDateTime(h.updatedAt);
                 return (
                   <Animated.View key={h.resumeId} entering={enterUp(idx)}>
-                    <View
-                      testID={'desktop-running-' + h.resumeId}
+                    <PressableScale
+                      testID={'observe-running-' + h.resumeId}
+                      accessibilityRole="button" accessibilityLabel={'只读观察 ' + displayTitle}
+                      onPress={async () => {
+                            if (!h.observationId) {
+                              let reason = h.observationBlock;
+                              if (!reason) {
+                                try {
+                                  const availability = await callRpc<{ status: 'disabled' | 'ready' | 'unavailable' }>('observe.list', {});
+                                  reason = availability.status === 'disabled' ? 'disabled'
+                                    : availability.status === 'unavailable' ? 'unavailable' : 'no_local_pane';
+                                } catch { reason = 'unavailable'; }
+                              }
+                              const [title, message] = observeReasons[reason];
+                              Alert.alert(title, message);
+                              return;
+                            }
+                            Keyboard.dismiss();
+                            onObserveExternal(h.observationId, externalActiveSessions.flatMap(e => e.observationId ? [e.observationId] : []));
+                          }}
                       style={[
                         styles.historyRow,
                         idx < externalActiveSessions.length - 1 && styles.historyRowDivider,
@@ -702,44 +709,8 @@ export function AgentSessionsScreen({
                           {desktopTurnLabel[h.agentActivity?.state ?? 'unknown']}
                         </Text>
                       </View>
-                      <View style={{ flexDirection: 'row', gap: 6, flexShrink: 0 }}>
-                        <PressableScale
-                          testID={'observe-running-' + h.resumeId}
-                          accessibilityRole="button" accessibilityLabel={'只读观察 ' + displayTitle}
-                          style={[styles.resumePill, { backgroundColor: h.observationId ? ui.primarySoft : ui.surfaceElevated }]}
-                          onPress={async () => {
-                            if (!h.observationId) {
-                              let reason = h.observationBlock;
-                              if (!reason) {
-                                try {
-                                  const availability = await callRpc<{ status: 'disabled' | 'ready' | 'unavailable' }>('observe.list', {});
-                                  reason = availability.status === 'disabled' ? 'disabled'
-                                    : availability.status === 'unavailable' ? 'unavailable' : 'no_local_pane';
-                                } catch { reason = 'unavailable'; }
-                              }
-                              const [title, message] = observeReasons[reason];
-                              Alert.alert(title, message);
-                              return;
-                            }
-                            Keyboard.dismiss();
-                            onObserveExternal(h.observationId, externalActiveSessions.flatMap(e => e.observationId ? [e.observationId] : []));
-                          }}>
-                          <AppIcon name="terminal" size={13} color={h.observationId ? ui.accentText : ui.textMuted} />
-                          <Text style={[styles.resumeLink, { color: h.observationId ? ui.accentText : ui.textMuted }]}>观察</Text>
-                        </PressableScale>
-                        <PressableScale
-                          testID={'continue-running-' + h.resumeId}
-                          accessibilityRole="button" accessibilityLabel={'继续 ' + displayTitle}
-                          style={[styles.resumePill, { backgroundColor: ui.successSoft }]}
-                          onPress={() => confirmAndResumeExternal(h, displayTitle)}>
-                          {launchingKey === h.resumeId ? (
-                            <ActivityIndicator size="small" color={ui.success} />
-                          ) : (
-                            <Text style={[styles.resumeLink, { color: ui.success }]}>继续</Text>
-                          )}
-                        </PressableScale>
-                      </View>
-                    </View>
+                      <AppIcon name="chevronRight" size={18} color={ui.textMuted} />
+                    </PressableScale>
                   </Animated.View>
                 );
               })}
@@ -916,7 +887,7 @@ export function AgentSessionsScreen({
         onClose={() => setShowAgentPicker(false)}
         choices={enabled.map(item => ({
           id: 'choose-agent-' + item.id,
-          label: item.displayName,
+          label: item.displayName, agentId: item.id,
           badge: (snapshot?.sessions ?? []).filter(x => x.agentId === item.id && x.status === 'waiting_input').length,
           selected: item.id === agent.id,
           onPress: () => {
@@ -944,29 +915,67 @@ export function AgentSessionsScreen({
         }))}
       />
 
-      {/* 新建会话抽屉 */}
-      <Sheet
-        variant="bottom"
-        backdrop="quiet"
-        visible={showCreateModal}
-        onClose={() => setShowCreateModal(false)}
-        contentStyle={[styles.modalSheet, { paddingBottom: Math.max(SPACING.xl, insets.bottom) }]}
-      >
-        <View style={styles.rowBetween}>
-          <Text style={styles.modalTitle}>新建 {agent.displayName} 会话</Text>
-          <PressableScale style={styles.modalCloseBtn} onPress={() => setShowCreateModal(false)}>
-            <AppIcon name="close" size={18} color={ui.textMuted} />
+      <Modal visible={showCreateModal} presentationStyle="fullScreen" animationType="slide"
+        onRequestClose={() => setShowCreateModal(false)}>
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={{ flex: 1, backgroundColor: ui.surface }}>
+        <View style={{ flex: 1, paddingTop: insets.top, paddingBottom: Math.max(12,insets.bottom),
+          paddingLeft: insets.left, paddingRight: insets.right }}>
+        <View style={[styles.rowBetween, {minHeight:55}]}>
+          <PressableScale style={{width:48,height:48,alignItems:'center',justifyContent:'center'}}
+            accessibilityLabel="返回会话" onPress={() => setShowCreateModal(false)}>
+            <AppIcon name="chevronLeft" size={26} color={ui.text} />
           </PressableScale>
+          <Text style={styles.modalTitle}>新建 {agent.displayName} 会话</Text>
+          <View style={{width:48}} />
         </View>
-
         <ScrollView
           testID="new-session-fields"
-          style={{ maxHeight: 490 }}
+          style={{ flex: 1 }} contentContainerStyle={{paddingHorizontal:18,paddingBottom:22}}
           showsVerticalScrollIndicator={false}
           keyboardDismissMode="on-drag"
           keyboardShouldPersistTaps="handled"
         >
           <Pressable accessible={false} onPress={Keyboard.dismiss}>
+            <Text style={styles.fieldLabel}>工作目录</Text>
+            <DirectoryTreePicker value={cwdInput} onChange={setCwdInput} maxHeight={210} />
+
+            {agentAccounts.length > 0 && (
+              <>
+                <Text style={styles.fieldLabel}>绑定账号</Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+                  <View style={styles.rowCenter}>
+                    {agentAccounts.map((acc: AgentAccountSlot) => {
+                      const active = selectedSlotId === acc.slotId;
+                      return (
+                        <PressableScale
+                          key={acc.slotId}
+                          style={[
+                            styles.dirChip,
+                            active && { borderColor: ui.primary, backgroundColor: ui.primarySoft },
+                          ]}
+                          onPress={() => {
+                            Keyboard.dismiss();
+                            setSelectedSlotId(acc.slotId);
+                          }}
+                        >
+                          <Text
+                            style={[
+                              styles.dirChipText,
+                              active && { color: ui.accentText, fontWeight: '700' },
+                            ]}
+                          >
+                            {acc.label}
+                            {acc.quotaWindows[0] ? ` · ${acc.quotaWindows[0].usedPercent}%` : ''}
+                          </Text>
+                        </PressableScale>
+                      );
+                    })}
+                  </View>
+                </ScrollView>
+              </>
+            )}
+
             <Text style={styles.fieldLabel}>启动时请求的模型</Text>
             <PressableScale
               style={styles.dropdownTrigger}
@@ -1036,45 +1045,6 @@ export function AgentSessionsScreen({
                 ? `请求编号：${selectedPlan.model.requested}。实际模型以运行记录为准。`
                 : '这是启动配置，不代表服务实际用了这个模型。'}
             </Text>
-
-            <Text style={styles.fieldLabel}>工作目录</Text>
-            <DirectoryTreePicker value={cwdInput} onChange={setCwdInput} maxHeight={210} />
-
-            {agentAccounts.length > 0 && (
-              <>
-                <Text style={styles.fieldLabel}>绑定账号</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-                  <View style={styles.rowCenter}>
-                    {agentAccounts.map((acc: AgentAccountSlot) => {
-                      const active = selectedSlotId === acc.slotId;
-                      return (
-                        <PressableScale
-                          key={acc.slotId}
-                          style={[
-                            styles.dirChip,
-                            active && { borderColor: ui.primary, backgroundColor: ui.primarySoft },
-                          ]}
-                          onPress={() => {
-                            Keyboard.dismiss();
-                            setSelectedSlotId(acc.slotId);
-                          }}
-                        >
-                          <Text
-                            style={[
-                              styles.dirChipText,
-                              active && { color: ui.accentText, fontWeight: '700' },
-                            ]}
-                          >
-                            {acc.label}
-                            {acc.quotaWindows[0] ? ` · ${acc.quotaWindows[0].usedPercent}%` : ''}
-                          </Text>
-                        </PressableScale>
-                      );
-                    })}
-                  </View>
-                </ScrollView>
-              </>
-            )}
 
             <Text style={styles.fieldLabel}>启动方式</Text>
             <PressableScale
@@ -1154,7 +1124,7 @@ export function AgentSessionsScreen({
           </Pressable>
         </ScrollView>
 
-        <View style={styles.modalActions}>
+        <View style={[styles.modalActions,{paddingHorizontal:18}]}>
           <PressableScale
             style={styles.cancelBtn}
             onPress={() => {
@@ -1173,11 +1143,13 @@ export function AgentSessionsScreen({
             {launchingKey === 'create' ? (
               <ActivityIndicator size="small" color="#FFFFFF" />
             ) : (
-              <Text style={[TYPOGRAPHY.bodyMedium, { color: '#FFFFFF' }]}>启动会话</Text>
+              <Text style={[TYPOGRAPHY.bodyMedium, { color: '#FFFFFF' }]}>创建会话</Text>
             )}
           </PressableScale>
         </View>
-      </Sheet>
+        </View>
+        </KeyboardAvoidingView>
+      </Modal>
 
     </View>
   );

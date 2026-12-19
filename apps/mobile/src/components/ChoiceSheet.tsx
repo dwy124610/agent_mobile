@@ -1,3 +1,4 @@
+import { AgentIcon } from './AgentIcon';
 import React from 'react';
 import { ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useStableSafeAreaInsets } from '../layoutHooks';
@@ -8,6 +9,7 @@ import { PressableScale, Sheet } from './motion';
 type Choice = {
   id: string;
   label: string;
+  agentId?: string;
   icon?: AppIconName;
   note?: string;
   badge?: number;
@@ -57,6 +59,7 @@ export function ChoiceSheet({
                 onPress={item.onPress} scaleTo={0.98}
                 style={[styles.row, item.selected && { backgroundColor: ui.primarySoft }]}
               >
+                {item.agentId && <AgentIcon id={item.agentId} />}
                 {item.icon && <AppIcon name={item.icon} size={19} color={item.selected ? ui.accentText : ui.textSecondary} />}
                 <View style={styles.label}>
                   <Text style={[TYPOGRAPHY.bodyMedium, { color }]}>{item.label}</Text>

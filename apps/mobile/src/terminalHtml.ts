@@ -644,7 +644,13 @@ ${readOnly ? `<meta http-equiv="Content-Security-Policy" content="default-src 'n
   function renderDesktopSnapshot() {
     if (desktopPaint) cancelAnimationFrame(desktopPaint);
     desktopApplying = true;
-    gridEl.textContent = desktopSnapshot;
+    const lines = desktopSnapshot ? desktopSnapshot.split('\\n') : [];
+    while (gridEl.childNodes.length > lines.length) gridEl.lastChild.remove();
+    lines.forEach((line, i) => {
+      const row = gridEl.childNodes[i] || gridEl.appendChild(document.createTextNode(''));
+      const content = line + (i < lines.length - 1 ? '\\n' : '');
+      if (row.data !== content) row.data = content;
+    });
     if (desktopSnapshot) viewportEl.scrollTop = desktopFollow ? viewportEl.scrollHeight : desktopSavedY;
     updateLatestButton();
     desktopPaint = requestAnimationFrame(() => {
@@ -674,6 +680,7 @@ ${readOnly ? `<meta http-equiv="Content-Security-Policy" content="default-src 'n
 
   function flushRender() {
     renderPending = false;
+    if (inSyncFrame) return;
     if (readOnly) { renderDesktopSnapshot(); return; }
     const buf = activeBuf();
     const wasAtBottom = nearLatest();
@@ -922,7 +929,7 @@ ${readOnly ? `<meta http-equiv="Content-Security-Policy" content="default-src 'n
     postRN({ type: 'ack', ackOffset: totalAckedBytes });
   }
 
-  function resetTerminal() {
+  function resetTerminal(replay = false) {
     clearTimeout(ackTimer);
     unackedBytes = 0;
     decoder = new TextDecoder('utf-8');
@@ -939,7 +946,7 @@ ${readOnly ? `<meta http-equiv="Content-Security-Policy" content="default-src 'n
     altBuf = createBuffer(cols, rows, true);
     useAlt = false;
     fullDomRebuild = true;
-    flushRender();
+    if (!replay) flushRender();
   }
 
   function decodeB64Utf8(b64) {
@@ -953,7 +960,8 @@ ${readOnly ? `<meta http-equiv="Content-Security-Policy" content="default-src 'n
     if (!cmd || typeof cmd !== 'object') return;
     if (readOnly) {
       if (cmd.type === 'observeSnapshot' && typeof cmd.body === 'string') {
-        desktopSnapshot = cmd.body.slice(0, 32000);
+        if (desktopSnapshot === cmd.body) return;
+        desktopSnapshot = cmd.body.slice(-32000);
         renderDesktopSnapshot();
       } else if (cmd.type === 'setPalette' && Object.prototype.hasOwnProperty.call(palettes, cmd.id)) {
         applyPalette(palettes[cmd.id]);
@@ -961,7 +969,7 @@ ${readOnly ? `<meta http-equiv="Content-Security-Policy" content="default-src 'n
       return; // Cannot feed PTY bytes, enable input, resize a host, or ACK.
     }
     if (cmd.type === 'ptyChunk') {
-      if (cmd.isSnapshotReset) resetTerminal();
+      if (cmd.isSnapshotReset) resetTerminal(Boolean(cmd.dataBase64));
       if (cmd.dataBase64) {
         const decoded = decodeB64Utf8(cmd.dataBase64);
         feedText(decoded.text);

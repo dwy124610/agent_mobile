@@ -39,7 +39,8 @@ import { formatReadableSessionTitle } from '../sessionFormat';
 import { buildOfflineTerminalHtml } from '../terminalHtml';
 import { useAppTheme, type UiColors, resolveTerminalPalette, MONO_FONT, TYPOGRAPHY } from '../theme';
 import { AgentChat, AgentViewSwitch } from './AgentChat';
-import { ChoiceSheet } from './ChoiceSheet';
+import { Commands } from './Commands';
+import { AgentIcon } from './AgentIcon';
 import { AppIcon } from './AppIcons';
 import { PressableScale, Sheet } from './motion';
 
@@ -126,7 +127,7 @@ export function TerminalWorkspaceScreen({
   const chat = useAgentMobileStore(s => s.agentChatView) && isAgent;
   const updatePrefs = useAgentMobileStore(s => s.updateUiPrefs);
   const [chatFrame, setChatFrame] = useState('');
-  const [showCommands, setShowCommands] = useState(false);
+
   const [showKeys, setShowKeys] = useState(false);
   const [showModel, setShowModel] = useState(false);
   const [rawKeyboardMode, setRawKeyboardMode] = useState(false);
@@ -274,7 +275,7 @@ export function TerminalWorkspaceScreen({
   useEffect(() => {
     if (!webViewReady) return;
     postToTerminal({ type: 'setChat', enabled: chat });
-    if (!chat) setChatFrame('');
+    // Keep the last sampled frame until the terminal publishes its next paint.
   }, [webViewReady, chat, webEpoch]);
 
   const changeView = (agentChatView: boolean) => {
@@ -300,7 +301,7 @@ export function TerminalWorkspaceScreen({
   const agentName = session.agentId === 'codex' ? 'Codex' : agentProfile?.displayName ?? session.agentId;
   const modelCommand = slashChips.find(cmd => cmd === '/model' || cmd === '/models');
   const stageCommand = (command: string) => {
-    setShowCommands(false);
+
     setShowModel(false);
     if (inputText.trim() && inputText !== command) {
       Alert.alert('替换草稿？', '将当前输入替换为 ' + command + '，点击发送后执行。', [
@@ -893,12 +894,6 @@ export function TerminalWorkspaceScreen({
         </ScrollView>
       </View>}
 
-      {chat && <ChoiceSheet visible={showCommands} title="快捷指令" testID="chat-commands"
-        onClose={() => setShowCommands(false)}
-        choices={slashChips.map((cmd, i) => ({
-          id: 'chat-command-' + i, label: cmd, note: '填入输入框，发送后执行',
-          onPress: () => stageCommand(cmd),
-        }))} />}
       {chat && <Sheet variant="bottom" visible={showModel} onClose={() => setShowModel(false)}
         contentStyle={[styles.tools, { paddingBottom: Math.max(insets.bottom, 12) }]}>
         <Text style={[TYPOGRAPHY.cardTitle, { color: ui.text, paddingVertical: 10 }]}>{agentName} · 模型</Text>
@@ -913,15 +908,16 @@ export function TerminalWorkspaceScreen({
       </Sheet>}
 
       <Animated.View testID="terminal-composer" style={[chat ? styles.chatFooter : styles.composerBar, keyboardMotion.composer]}>
-        <View style={chat ? styles.chatCard : styles.inline}>
+        {isAgent && <Commands sessionId={session.sessionId} agentId={session.agentId} text={inputText} select={setInputText} />}
+        <View style={chat ? styles.chatCard : { minHeight: 44 }}>
           {chat && input}
-          <View style={chat ? styles.chatButtons : styles.inline}>
+          <View style={chat ? styles.chatButtons : [styles.inline,{flex:undefined}]}>
             <PressableScale accessibilityLabel="添加文件" style={chat ? styles.icon : styles.attachBtn} onPress={handleUploadFileToPath}>
               <AppIcon name="plus" color={ui.text} size={21} />
             </PressableScale>
             {chat ? <>
-              {slashChips.length > 0 && <PressableScale accessibilityLabel="快捷指令" style={styles.icon}
-                onPress={() => { Keyboard.dismiss(); setShowCommands(true); }}>
+              {isAgent && <PressableScale accessibilityLabel="快捷指令" style={styles.icon}
+                onPress={() => { stageCommand('/'); composerInputRef.current?.focus(); }}>
                 <Text style={{ fontSize: 21, color: ui.textSecondary }}>/</Text>
               </PressableScale>}
               <PressableScale accessibilityLabel="终端按键" style={styles.icon} accessibilityState={{ expanded: showKeys || showNavigation }}
@@ -930,8 +926,9 @@ export function TerminalWorkspaceScreen({
               </PressableScale>
               <PressableScale accessibilityLabel="查看模型路由" accessibilityRole="button" style={styles.model}
                 onPress={() => { Keyboard.dismiss(); setShowModel(true); }}>
+                <AgentIcon id={session.agentId} size={17} />
                 <Text numberOfLines={1} style={{ color: ui.textSecondary, fontSize: 13, flexShrink: 1 }}>
-                  {session.modelLaunch?.confirmed?.id ?? agentName}
+                  {session.modelLaunch?.confirmed?.id ?? session.modelLaunch?.selected ?? session.modelLaunch?.configured ?? agentName}
                 </Text>
                 <AppIcon name="chevronDown" size={14} color={ui.textMuted} />
               </PressableScale>
@@ -1137,8 +1134,8 @@ const createStyles = (ui: UiColors) => StyleSheet.create({
   contextText: { color: ui.textMuted, fontSize: 12, flexShrink: 1 },
   inline: { flex: 1, flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
   composerBar: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
+    flexDirection: 'column',
+    alignItems: 'stretch',
     gap: 8,
     paddingHorizontal: 10,
     paddingVertical: 8,

@@ -1,5 +1,6 @@
+import { Commands } from './Commands';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, KeyboardAvoidingView, Platform, TextInput, AppState, BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
 import WebView from 'react-native-webview';
 import type { DesktopObservationFrame, DesktopObservationList } from '@agent-mobile/protocol';
 import { useAgentMobileStore } from '../store';
@@ -139,6 +140,58 @@ export function DesktopObservationScreen({ initialPane, paneIds, agentId, onClos
     web.current?.postMessage(JSON.stringify({ type: 'observeSnapshot', body: visible ?? '' }));
   }, [visible, webEpoch, webReady]);
 
+  const [token,setToken] = useState('');
+  const [draft,setDraft] = useState('');
+  const [pending,setPending] = useState(false);
+  const [activity,setActivity] = useState(0);
+  const sequence = useRef(0);
+  const generation = useRef(0);
+  const available = visible !== undefined;
+  useEffect(()=>{
+    setToken(''); setPending(false); setDraft('');
+    return ()=>{ generation.current++; };
+  },[selected,hostEpoch,available]);
+  useEffect(()=>{
+    if (!token) return;
+    return ()=>{ void callRpc('observe.releaseControl',{id:selected,token}).catch(()=>{}); };
+  },[token,selected,callRpc]);
+  useEffect(()=>{
+    if (!token) return;
+    const timeout = setTimeout(()=>setToken(''),115000);
+    return ()=>clearTimeout(timeout);
+  },[token,activity]);
+  const edit = async () => {
+    if (token) {setToken(''); return;}
+    const current = generation.current;
+    setPending(true);
+    try {
+      const res = await callRpc<{token?:string;status:string}>('observe.acquireControl',{id:selected});
+      if (current !== generation.current) {
+        if (res.token) void callRpc('observe.releaseControl',{id:selected,token:res.token}).catch(()=>{});
+        return;
+      }
+      if (res.token) {sequence.current=0; setToken(res.token);}
+      else Alert.alert('暂时无法编辑',res.status==='disabled' ? '在 Mac 上运行 am edit enable，允许所有已配对手机编辑电脑终端。' :
+        res.status==='busy' ? '另一台手机正在编辑。' : '原终端已发生变化，请重新进入。');
+    } catch { Alert.alert('无法开启编辑','请确认电脑已连接并更新宿主。'); }
+    finally { if (current===generation.current) setPending(false); }
+  };
+  const send = async (key?:string) => {
+    if (!token || pending || !available || (!key && !draft.trim())) return;
+    const current = generation.current;
+    setPending(true);
+    try {
+      const result = await callRpc<{status:string}>('observe.input',{id:selected,token,sequence:++sequence.current,
+        ...(key ? {key} : {text:draft})});
+      if (current!==generation.current) return;
+      if (result.status!=='ok') throw Error();
+      if (!key) setDraft('');
+      setActivity(Date.now());
+    } catch {
+      if (current===generation.current) { setToken(''); Alert.alert('已退出编辑','发送状态未确认，请核对电脑画面。不会自动重发。'); }
+    } finally { if (current===generation.current) setPending(false); }
+  };
+
   function move(offset: number) {
     if (!foreground || !hostOnline || index < 0 || visible === undefined || locked) return;
     const next = panes[index + offset];
@@ -151,7 +204,7 @@ export function DesktopObservationScreen({ initialPane, paneIds, agentId, onClos
   }
 
   return (
-    <View style={styles.root}>
+    <KeyboardAvoidingView style={styles.root} behavior={Platform.OS==='ios' ? 'padding' : undefined}>
       <View style={styles.topBar}>
         <Pressable testID="observe-close" accessibilityRole="button" accessibilityLabel="退出观察"
           onPress={onClose} style={styles.icon}>
@@ -161,7 +214,9 @@ export function DesktopObservationScreen({ initialPane, paneIds, agentId, onClos
           <Text numberOfLines={1} style={styles.topTitle}>{pane?.title ?? '电脑终端'}</Text>
         </View>
         <AgentViewSwitch chat={chat} onChange={agentChatView => void updatePrefs({ agentChatView })} />
-        <Text style={[local.badge, { color: ui.accentText, backgroundColor: ui.primarySoft }]} testID="observe-read-only">只读</Text>
+        <Pressable disabled={!available || pending} onPress={edit} testID="observe-edit" hitSlop={6}>
+          <Text style={[local.badge,{color:ui.accentText,backgroundColor:ui.primarySoft}]}>{token ? '完成' : '编辑'}</Text>
+        </Pressable>
       </View>
       <View style={[styles.terminalWrap, { backgroundColor: palette.bg }]} testID="observe-canvas">
         <WebView
@@ -206,14 +261,29 @@ export function DesktopObservationScreen({ initialPane, paneIds, agentId, onClos
           )}
         </View>}
       </View>
-      {allowed.length > 1 && (
+      {token && available && <View style={{backgroundColor:ui.surface,padding:10}}>
+        <Commands agentId={agentId} text={draft} select={setDraft} />
+        <View style={{flexDirection:'row',justifyContent:'space-around'}}>
+          {Object.entries({escape:'Esc',tab:'Tab',up:'↑',down:'↓',enter:'回车',interrupt:'中断'}).map(([key,label])=>
+            <Pressable key={key} disabled={pending} onPress={()=>send(key)} style={{padding:10}}>
+              <Text style={{color:ui.textSecondary}}>{label}</Text></Pressable>)}
+        </View>
+        <View style={{flexDirection:'row',alignItems:'center',gap:10}}>
+          <TextInput style={{flex:1,maxHeight:110,minHeight:44,padding:10,color:ui.text,backgroundColor:ui.surfaceElevated,borderRadius:14}}
+            multiline editable={!pending} maxLength={16000} value={draft} onChangeText={setDraft}
+            placeholderTextColor={ui.textMuted} placeholder="直接发送到电脑终端" testID="desktop-input" />
+          <Pressable disabled={pending || !draft.trim()} onPress={()=>send()} style={{padding:10}}>
+            <Text style={{color:ui.accentText}}>发送</Text></Pressable>
+        </View>
+      </View>}
+      {!token && (
         <View style={[local.footer, { backgroundColor: ui.surface, borderColor: ui.border }]}>
           <Pressable testID="observe-prev" accessibilityRole="button" accessibilityLabel="上一个观察会话"
             disabled={index <= 0 || visible === undefined} style={styles.icon} onPress={() => move(-1)}>
             <AppIcon name="chevronLeft" size={22} color={index <= 0 ? ui.textMuted : ui.text} />
           </Pressable>
-          <Text style={{ color: ui.textSecondary }} testID="observe-page-count">
-            {visible !== undefined && index >= 0 ? `${index + 1} / ${panes.length} · 左右滑动` : '只读观察'}
+          <Text style={{ color: ui.textSecondary }} testID="observe-read-only">
+            {visible !== undefined && index >= 0 && panes.length>1 ? `${index + 1} / ${panes.length} · 只读观察` : '只读观察'}
           </Text>
           <Pressable testID="observe-next" accessibilityRole="button" accessibilityLabel="下一个观察会话"
             disabled={index === panes.length - 1 || visible === undefined} style={styles.icon} onPress={() => move(1)}>
@@ -221,7 +291,7 @@ export function DesktopObservationScreen({ initialPane, paneIds, agentId, onClos
           </Pressable>
         </View>
       )}
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 

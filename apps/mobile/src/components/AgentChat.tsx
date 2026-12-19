@@ -1,3 +1,5 @@
+import { AgentIcon } from './AgentIcon';
+import * as Clipboard from 'expo-clipboard';
 import React, { useMemo, useRef, useState } from 'react';
 import { Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
@@ -20,7 +22,7 @@ export function AgentViewSwitch({ chat, onChange }: { chat: boolean; onChange: (
   </View>;
 }
 
-function Message({ block, name }: { block: ChatBlock; name: string }) {
+function Message({ block, name, agentId }: { agentId: string; block: ChatBlock; name: string }) {
   const { ui } = useAppTheme();
   const [open, setOpen] = useState(false);
   if (block.kind === 'user') {
@@ -31,22 +33,35 @@ function Message({ block, name }: { block: ChatBlock; name: string }) {
   if (block.kind === 'assistant') {
     return <View style={{ gap: 5 }}>
       <View style={styles.row}>
-        <AppIcon name="sparkle" size={16} color={ui.accentText} />
+        <AgentIcon id={agentId} size={17} />
         <Text style={[styles.label, { color: ui.textSecondary }]}>{name}</Text>
       </View>
       <Text selectable style={[styles.body, { color: ui.text }]}>{block.text}</Text>
     </View>;
   }
+  if (block.kind === 'summary' || block.kind === 'status') {
+    return <View style={styles.row}>
+      {block.kind === 'summary' && <AgentIcon id={agentId} />}
+      <Text selectable style={{flex:1,color:ui.textSecondary,fontSize:13,lineHeight:19}}>
+        {block.kind === 'summary' ? name + ' · ' + block.text.split('\n').join(' · ') : block.text}
+      </Text>
+    </View>;
+  }
   const tool = block.kind === 'tool';
-  const title = tool ? block.text.split('\n', 1)[0]! : block.kind === 'code' ? block.language || '代码' : '终端输出';
+  const title = tool ? block.text.split('\n', 1)[0]! : block.language || '代码';
   const body = tool ? block.text.slice(title.length + 1) : block.text;
-  return <View style={[styles.panel, { backgroundColor: ui.codeBg, borderColor: ui.border }]}>
+  return <View style={[styles.panel, { backgroundColor: tool ? ui.surface : ui.codeBg }]}>
     {tool ? <Pressable style={[styles.row, { minHeight: 44 }]} accessibilityRole="button"
       accessibilityState={{ expanded: open }} onPress={() => setOpen(!open)}>
       <AppIcon name="terminal" size={16} color={ui.textMuted} />
       <Text numberOfLines={open ? undefined : 1} style={[styles.label, { flex: 1, color: ui.textSecondary }]}>{title}</Text>
       <AppIcon name={open ? 'chevronDown' : 'chevronRight'} size={16} color={ui.textMuted} />
-    </Pressable> : <Text style={[styles.label, { paddingVertical: 8, color: ui.textMuted }]}>{title}</Text>}
+    </Pressable> : block.kind === 'code' ? <View style={[styles.row,{justifyContent:'space-between',height:40}]}>
+      <Text style={[styles.label,{color:ui.textMuted}]}>{title}</Text>
+      <Pressable hitSlop={10} onPress={async () => { await Clipboard.setStringAsync(body); setOpen(true); }}>
+        <Text style={{color:ui.accentText}}>{open ? '已复制' : '复制'}</Text>
+      </Pressable>
+    </View> : <View style={{height:10}} />}
     {!!body && (!tool || open) && <Text selectable style={[styles.mono, { color: ui.codeText }]}>{body}</Text>}
   </View>;
 }
@@ -56,6 +71,15 @@ export function AgentChat({ frame, name, agentId, readOnly = false, move }: {
 }) {
   const { ui } = useAppTheme();
   const blocks = useMemo(() => parseTerminalChat(frame, agentId), [frame, agentId]);
+  const keys = useMemo(() => {
+    const counts = new Map<string, number>();
+    return blocks.map(b => {
+      const base = b.kind + ':' + b.text.slice(0, 32).split('\n')[0];
+      const n = counts.get(base) ?? 0;
+      counts.set(base, n + 1);
+      return base + ':' + n;
+    });
+  }, [blocks]);
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const follow = useRef(true);
   const [away, setAway] = useState(false);
@@ -77,8 +101,8 @@ export function AgentChat({ frame, name, agentId, readOnly = false, move }: {
           setAway(!follow.current);
         }}>
         {blocks.length ? blocks.map((block, index) =>
-          <Message key={index + ':' + block.kind + (block.kind === 'tool' ? block.text.split('\n', 1)[0] : '')}
-            block={block} name={name} />)
+          <Message key={keys[index]}
+            block={block} name={name} agentId={agentId} />)
           : <View style={styles.empty}>
             <View style={[styles.circle, { backgroundColor: ui.surfaceElevated }]}>
               <AppIcon name="sessions" size={27} color={ui.text} />
@@ -98,12 +122,12 @@ export function AgentChat({ frame, name, agentId, readOnly = false, move }: {
 const styles = StyleSheet.create({
   switch: { flexDirection: 'row', padding: 2, borderRadius: 11, marginHorizontal: 4 },
   option: { minHeight: 31, minWidth: 46, paddingHorizontal: 6, borderRadius: 9, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: 'transparent' },
-  thread: { flexGrow: 1, alignSelf: 'center', width: '100%', maxWidth: 760, padding: 17, gap: 18 },
+  thread: { flexGrow: 1, alignSelf: 'center', width: '100%', maxWidth: 760, padding: 17, gap: 12 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   label: { fontSize: 13, fontWeight: '600' },
   bubble: { alignSelf: 'flex-end', maxWidth: '88%', paddingHorizontal: 15, paddingVertical: 10, borderRadius: 19 },
   body: { fontSize: 16, lineHeight: 24 },
-  panel: { paddingHorizontal: 12, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth },
+  panel: { paddingHorizontal: 12, borderRadius: 9 },
   mono: { fontFamily: MONO_FONT, fontSize: 13, lineHeight: 20, paddingBottom: 12 },
   empty: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 12 },
   circle: { width: 56, height: 56, borderRadius: 28, alignItems: 'center', justifyContent: 'center' },
