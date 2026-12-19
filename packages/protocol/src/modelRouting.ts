@@ -25,7 +25,7 @@ export type ModelLaunch = z.infer<typeof modelLaunchSchema>;
 
 export const modelCatalogSchema = z.object({
   status: z.enum(['available', 'unavailable']),
-  choices: z.array(z.object({ id: modelId, label: z.string().min(1).max(90) })).max(120),
+  choices: z.array(z.object({ id: modelId, label: z.string().min(1).max(128) })).max(2048),
 });
 export type ModelCatalog = z.infer<typeof modelCatalogSchema>;
 

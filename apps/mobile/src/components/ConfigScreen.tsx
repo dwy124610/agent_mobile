@@ -18,15 +18,16 @@ import Animated, {
   useSharedValue,
   useReducedMotion,
   withTiming,
+  type SharedValue,
 } from 'react-native-reanimated';
-import type { AgentProfileConfig } from '@agent-mobile/protocol';
+import { useAgentModels } from './useAgentModels';
+import { planModelArguments, type AgentProfileConfig } from '@agent-mobile/protocol';
 import {
   COMMON_CUSTOM_COMMAND_PRESETS,
   detectLaunchPresetId,
   formatLaunchSummary,
   formatModelLabel,
   getLaunchPresetsForAgent,
-  getModelPresetsForAgent,
 } from '../agentPresets';
 import { haptic } from '../motion';
 import { useAgentMobileStore } from '../store';
@@ -54,7 +55,7 @@ function DraggableAgentItem({
   onToggleExpand,
   onToggleEnabled,
   onDragStart,
-  onDragStep,
+  order,
   onDragEnd,
   onUpdateAgent,
   ui,
@@ -67,8 +68,8 @@ function DraggableAgentItem({
   onToggleExpand: () => void;
   onToggleEnabled: (enabled: boolean) => void;
   onDragStart: () => void;
-  onDragStep: (fromIdx: number, toIdx: number) => void;
-  onDragEnd: () => void;
+  order: SharedValue<{ from: number; to: number; height: number }>;
+  onDragEnd: (from: number, to: number) => void;
   onUpdateAgent: (patch: Partial<AgentProfileConfig>) => void;
   ui: UiColors;
   styles: ReturnType<typeof createStyles>;
@@ -76,11 +77,9 @@ function DraggableAgentItem({
   const reducedMotion = useReducedMotion();
   const translateY = useSharedValue(0);
   const dragging = useSharedValue(0);
-  const indexRef = useRef(index);
-  indexRef.current = index;
-  const lastStepOffsetRef = useRef(0);
-  const rowHeightRef = useRef(ROW_STEP_ESTIMATE);
-
+  const height = useSharedValue(ROW_STEP_ESTIMATE);
+  const callbacks = useRef({ onDragStart, onDragEnd });
+  callbacks.current = { onDragStart, onDragEnd };
   const [launchDropdownOpen, setLaunchDropdownOpen] = useState(false);
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
   const [customArgsDraft, setCustomArgsDraft] = useState(agent.defaultArgs.join(' '));
@@ -94,66 +93,64 @@ function DraggableAgentItem({
     setCustomModelDraft(agent.defaultModel ?? '');
   }, [agent.defaultModel]);
 
-  const handleStartJS = () => {
-    lastStepOffsetRef.current = 0;
-    haptic.medium();
-    onDragStart();
-  };
+  const start = () => { haptic.medium(); callbacks.current.onDragStart(); };
+  const step = () => haptic.selection();
+  const finish = (from: number, to: number) => callbacks.current.onDragEnd(from, to);
 
-  const handleMoveJS = (ty: number) => {
-    const stepH = Math.max(48, rowHeightRef.current);
-    const deltaSteps = Math.round((ty - lastStepOffsetRef.current) / stepH);
-    if (deltaSteps !== 0) {
-      const curIdx = indexRef.current;
-      const nextIdx = Math.max(0, Math.min(total - 1, curIdx + deltaSteps));
-      if (nextIdx !== curIdx) {
-        lastStepOffsetRef.current += (nextIdx - curIdx) * stepH;
-        haptic.selection();
-        onDragStep(curIdx, nextIdx);
+  // Keep the React order fixed during the gesture so the finger and the row
+  // stay in the same coordinate system, even across multiple neighbours.
+  const panGesture = useMemo(() => Gesture.Pan().activateAfterLongPress(240)
+    .onStart(() => {
+      'worklet';
+      translateY.value = 0;
+      dragging.value = 1;
+      order.value = { from: index, to: index, height: height.value };
+      runOnJS(start)();
+    })
+    .onUpdate(e => {
+      'worklet';
+      const h = order.value.height;
+      translateY.value = Math.max(-index * h, Math.min((total - index - 1) * h, e.translationY));
+      const to = index + Math.round(translateY.value / h);
+      if (to !== order.value.to) {
+        order.value = { from: index, to, height: h };
+        runOnJS(step)();
       }
-    }
-  };
-
-  const handleEndJS = () => {
-    lastStepOffsetRef.current = 0;
-    onDragEnd();
-  };
-
-  const panGesture = useMemo(
-    () =>
-      Gesture.Pan()
-        .activateAfterLongPress(240)
-        .onStart(() => {
-          'worklet';
-          dragging.value = 1;
-          runOnJS(handleStartJS)();
-        })
-        .onUpdate((e) => {
-          'worklet';
-          translateY.value = e.translationY;
-          runOnJS(handleMoveJS)(e.translationY);
-        })
-        .onFinalize(() => {
-          'worklet';
-          dragging.value = 0;
-          translateY.value = reducedMotion ? 0 : withTiming(0, { duration: 130 });
-          runOnJS(handleEndJS)();
-        }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [total, reducedMotion],
-  );
+    })
+    .onFinalize((_, success) => {
+      'worklet';
+      if (!dragging.value) return;
+      const to = success ? order.value.to : index;
+      const target = (to - index) * order.value.height;
+      order.value = { ...order.value, to };
+      const settle = () => {
+        'worklet';
+        dragging.value = 0;
+        runOnJS(finish)(index, to);
+      };
+      if (reducedMotion) {
+        translateY.value = target;
+        settle();
+      } else translateY.value = withTiming(target, { duration: 130 }, settle);
+    }), [total, index, reducedMotion, order, height, translateY, dragging]);
 
   const animStyle = useAnimatedStyle(() => {
-    'worklet';
-    const isActive = dragging.value > 0.5;
+    const { from, to, height: h } = order.value;
+    const active = from === index;
+    const shift = index > from && index <= to ? -h : index < from && index >= to ? h : 0;
     return {
-      transform: [{ translateY: reducedMotion ? 0 : Math.max(-8, Math.min(8, translateY.value * 0.12)) }],
-      zIndex: isActive ? 2 : 1,
+      transform: [{ translateY: active ? translateY.value : reducedMotion || from < 0
+        ? shift : withTiming(shift, { duration: 150 }) }],
+      backgroundColor: active ? ui.surfaceElevated : ui.surface,
+      zIndex: active ? 3 : 0,
+      elevation: active ? 6 : 0,
     };
   });
 
   const launchPresets = getLaunchPresetsForAgent(agent.id);
-  const modelPresets = getModelPresetsForAgent(agent.id);
+  const defaultSlot = useAgentMobileStore(s => s.snapshot?.accounts.find(a => a.agentId === agent.id && a.isDefaultActive)?.slotId);
+  const models = useAgentModels(agent, expanded && modelDropdownOpen, defaultSlot);
+  const argument = planModelArguments(agent.id, agent.defaultArgs).model.configured;
   const currentPresetId = detectLaunchPresetId(
     agent.id,
     agent.defaultArgs,
@@ -172,14 +169,14 @@ function DraggableAgentItem({
       ]}
     >
       <View style={styles.row} testID={`config-agent-row-${agent.id}`}
-        onLayout={e => { rowHeightRef.current = e.nativeEvent.layout.height; }}>
+        onLayout={e => { height.value = e.nativeEvent.layout.height + StyleSheet.hairlineWidth; }}>
         <GestureDetector gesture={panGesture}>
+          <View style={styles.dragArea} collapsable={false}>
           <View style={styles.dragHandle} accessibilityLabel={`长按拖动排序 ${agent.displayName}`}>
             <View style={styles.gripBar} />
             <View style={styles.gripBar} />
             <View style={styles.gripBar} />
           </View>
-        </GestureDetector>
 
         <PressableScale
           testID={`config-agent-toggle-${agent.id}`}
@@ -210,6 +207,8 @@ function DraggableAgentItem({
           />
         </PressableScale>
 
+          </View>
+        </GestureDetector>
         <Switch
           value={agent.enabledInTabBar}
           accessibilityLabel={agent.displayName}
@@ -311,7 +310,7 @@ function DraggableAgentItem({
             }}
           >
             <Text style={styles.dropdownTriggerText} numberOfLines={1}>
-              {formatModelLabel(agent.id, agent.defaultModel)}
+              {models.presets.find(m => m.value === agent.defaultModel)?.label ?? formatModelLabel(agent.id, agent.defaultModel)}
             </Text>
             <AppIcon
               name={modelDropdownOpen ? 'chevronDown' : 'chevronRight'}
@@ -320,9 +319,14 @@ function DraggableAgentItem({
             />
           </PressableScale>
 
+          {argument && <Text style={styles.detail}>启动参数指定了 {argument}，优先于默认模型</Text>}
           {modelDropdownOpen && (
             <View style={styles.dropdownMenu}>
-              {modelPresets.map((m) => {
+              {models.loading && <Text style={styles.detail}>正在读取模型…</Text>}
+              {models.unavailable && <PressableScale onPress={models.refresh}>
+                <Text style={styles.link}>暂未核验当前账号的模型，点此重试</Text>
+              </PressableScale>}
+              {models.presets.map((m) => {
                 const active = (agent.defaultModel ?? '') === m.value;
                 return (
                   <PressableScale
@@ -340,7 +344,7 @@ function DraggableAgentItem({
                         active && { color: ui.accentText, fontWeight: '700' },
                       ]}
                     >
-                      {m.label}
+                      {m.label}{m.value && m.value !== m.label ? ` · ${m.value}` : ''}
                     </Text>
                     {active && <AppIcon name="check" size={16} color={ui.accentText} />}
                   </PressableScale>
@@ -403,7 +407,10 @@ export function ConfigScreen({ pageHeader, onAddAnotherHost, onOpenPipeline }: {
   );
   const [localAgents, setLocalAgents] = useState<AgentProfileConfig[]>(snapshotAgents);
   const isDraggingRef = useRef(false);
-  const [isDragging, setIsDragging] = useState(false);
+  const order = useSharedValue({ from: -1, to: -1, height: ROW_STEP_ESTIMATE });
+  React.useLayoutEffect(() => {
+    if (scrollEnabled) order.value = { from: -1, to: -1, height: ROW_STEP_ESTIMATE };
+  }, [scrollEnabled, order]);
   const localAgentsRef = useRef(localAgents);
   localAgentsRef.current = localAgents;
 
@@ -438,28 +445,20 @@ export function ConfigScreen({ pageHeader, onAddAnotherHost, onOpenPipeline }: {
 
   const handleDragStart = () => {
     isDraggingRef.current = true;
-    setIsDragging(true);
     setExpandedAgentId(null);
     setScrollEnabled(false);
   };
 
-  const handleDragStep = (fromIdx: number, toIdx: number) => {
-    setLocalAgents((prev) => {
-      if (fromIdx < 0 || toIdx < 0 || fromIdx >= prev.length || toIdx >= prev.length) return prev;
-      const copy = [...prev];
-      const [moved] = copy.splice(fromIdx, 1);
-      if (!moved) return prev;
-      copy.splice(toIdx, 0, moved);
-      return copy.map((item, idx) => ({ ...item, sortOrder: idx }));
-    });
-  };
-
-  const handleDragEnd = () => {
+  const handleDragEnd = (from: number, to: number) => {
     if (!isDraggingRef.current) return;
     isDraggingRef.current = false;
-    setIsDragging(false);
     setScrollEnabled(true);
-    void saveUpdatedAgents(localAgentsRef.current);
+    if (from === to) return;
+    const next = [...localAgentsRef.current];
+    const [moved] = next.splice(from, 1);
+    if (!moved) return;
+    next.splice(to, 0, moved);
+    void saveUpdatedAgents(next);
   };
 
   const addCustomAgent = async () => {
@@ -558,12 +557,13 @@ export function ConfigScreen({ pageHeader, onAddAnotherHost, onOpenPipeline }: {
       </View>
 
       <View style={styles.headingRow}>
-        <View>
+        <View style={{ flex: 1 }}>
           <Text style={styles.section}>Agent 与启动方式</Text>
-          <Text style={styles.detail}>长按左侧图标拖动排序 · 点按配置默认启动与模型</Text>
+          <Text style={styles.detail}>长按拖动排序 · 点按配置启动方式与模型</Text>
         </View>
-        <PressableScale style={styles.button} onPress={() => setShowCustomForm(!showCustomForm)}>
-          <Text style={styles.link}>{showCustomForm ? '取消' : '添加命令'}</Text>
+        <PressableScale style={[styles.button, { width: 44 }]} accessibilityRole="button"
+          accessibilityLabel={showCustomForm ? '取消添加' : '添加命令'} onPress={() => setShowCustomForm(!showCustomForm)}>
+          <AppIcon name={showCustomForm ? 'close' : 'plus'} size={22} color={ui.accentText} />
         </PressableScale>
       </View>
 
@@ -621,7 +621,7 @@ export function ConfigScreen({ pageHeader, onAddAnotherHost, onOpenPipeline }: {
               }
               onToggleEnabled={(value) => toggleAgentInMenu(ag.id, value)}
               onDragStart={handleDragStart}
-              onDragStep={handleDragStep}
+              order={order}
               onDragEnd={handleDragEnd}
               onUpdateAgent={(patch) => updateAgentConfig(ag.id, patch)}
               ui={ui}
@@ -717,6 +717,7 @@ const createStyles = (ui: UiColors) => StyleSheet.create({
   rule: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: ui.border },
   button: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   sample: { width: 22, height: 22, borderRadius: 7, borderWidth: 2, marginRight: 6 },
+  dragArea: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 48 },
   dragHandle: {
     width: 30,
     height: 44,

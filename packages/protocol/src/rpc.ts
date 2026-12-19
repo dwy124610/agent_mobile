@@ -12,7 +12,7 @@ import {
   shellSnippetSchema,
   simulatorAiActionOverlaySchema,
   simulatorFramePacketSchema,
-  usagePeriodSchema,
+  usageQuerySchema,
 } from './models';
 
 export const rpcRequestSchema = z.object({
@@ -125,7 +125,11 @@ export const rpcParamsSchemas = {
   }).strict(),
   'host.getSnapshot': z.object({}),
   'host.modelRoutes': z.object({}).strict(),
-  'agent.modelCatalog': z.object({ agentId: z.literal('agy') }).strict(),
+  'agent.modelCatalog': z.object({
+    agentId: z.enum(['agy', 'codex', 'claude', 'opencode', 'grok']),
+    accountSlotId: z.string().min(1).max(128).optional(),
+    refresh: z.boolean().optional(),
+  }).strict(),
   'host.ping': z.object({ clientSentAt: z.number() }),
   'config.saveAgents': z.object({ agents: z.array(agentProfileConfigSchema) }),
   'config.saveSnippets': z.object({ snippets: z.array(shellSnippetSchema) }),
@@ -274,8 +278,9 @@ export const rpcParamsSchemas = {
   'quota.refresh': z.object({
     agentId: z.string().optional(),
   }),
+  'usage.query': usageQuerySchema,
   'usage.getAnalytics': z.object({
-    period: usagePeriodSchema.default('7d'),
+    period: z.enum(['today', '7d', '30d']).default('7d'),
     selectedDate: z.string().optional(),
   }),
   'sim.listDevices': z.object({}),

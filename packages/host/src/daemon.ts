@@ -1,4 +1,4 @@
-import { AgyModelCatalog, noCatalog } from './modelRouting';
+import { AgentModelCatalog, noCatalog } from './modelRouting';
 import { isBuiltinShellSnippet, pipelineTemplateSchema, sameShellSnippet } from '@agent-mobile/protocol';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { freemem, totalmem } from 'node:os';
@@ -98,7 +98,7 @@ export class AgentMobileHostDaemon {
     string,
     { resolve: (expiresAt: string) => void; reject: (err: Error) => void }
   >();
-  private readonly agyModelCatalog = new AgyModelCatalog();
+  private readonly modelCatalog = new AgentModelCatalog();
   private webDashboard?: { port: number; stop: () => Promise<void> };
 
   constructor(opts: HostDaemonOptions = {}) {
@@ -798,9 +798,11 @@ export class AgentMobileHostDaemon {
           break;
         }
         case 'agent.modelCatalog': {
-          const agy = this.state.agents.find(a => a.id === 'agy');
-          result = agy?.isBuiltin && agy.command === 'agy' && agy.resolvedBinaryPath
-            ? await this.agyModelCatalog.get(agy.resolvedBinaryPath) : noCatalog;
+          const { agentId, accountSlotId, refresh } = p as { agentId: string; accountSlotId?: string; refresh?: boolean };
+          const agent = this.state.agents.find(a => a.id === agentId);
+          const { slot, env } = this.accountMgr.resolveSlotForSession(agentId, accountSlotId);
+          result = agent?.isBuiltin && agent.command === agentId && agent.resolvedBinaryPath
+            ? await this.modelCatalog.get(agent.resolvedBinaryPath, agentId, slot?.slotId, env, refresh) : noCatalog;
           break;
         }
 
@@ -913,7 +915,9 @@ export class AgentMobileHostDaemon {
             const plan = planModelArguments(args.agentId, args.launchArgs ?? profile.defaultArgs, args.model, profile.defaultModel);
             if (plan.invalid) throw new Error('模型编号无效，请重新选择模型。');
             if (plan.model.configured) {
-              const catalog = profile.resolvedBinaryPath ? await this.agyModelCatalog.get(profile.resolvedBinaryPath) : noCatalog;
+              const { slot, env } = this.accountMgr.resolveSlotForSession(args.agentId, args.accountSlotId);
+              const catalog = profile.resolvedBinaryPath
+                ? await this.modelCatalog.get(profile.resolvedBinaryPath, args.agentId, slot?.slotId, env) : noCatalog;
               if (catalog.status !== 'available') throw new Error('暂时无法获取 Antigravity 模型列表，请重试或清除额外设置后跟随默认。');
               if (!catalog.choices.some(item => item.id === plan.model.configured)) {
                 throw new Error('Antigravity 当前不提供所选模型。请选择本机列表中的模型。');
@@ -1193,6 +1197,11 @@ export class AgentMobileHostDaemon {
           const analytics = await this.accountMgr.computeUsageAnalytics('today', undefined, true);
           this.broadcastSnapshot();
           result = { accounts: this.state.accounts, todayTotals: analytics.totals };
+          break;
+        }
+
+        case 'usage.query': {
+          result = { analytics: await this.accountMgr.queryUsage(p as import('@agent-mobile/protocol').UsageQuery) };
           break;
         }
 

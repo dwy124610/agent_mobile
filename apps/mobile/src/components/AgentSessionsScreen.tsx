@@ -1,4 +1,5 @@
-import { modelCatalogSchema, planModelArguments, withoutModelOptions, type ModelCatalog } from '@agent-mobile/protocol';
+import { useAgentModels } from './useAgentModels';
+import { planModelArguments, withoutModelOptions } from '@agent-mobile/protocol';
 import { ModelRouteHint } from './ModelRoutingScreen';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -32,7 +33,6 @@ import {
   detectLaunchPresetId,
   formatModelLabel,
   getLaunchPresetsForAgent,
-  getModelPresetsForAgent,
 } from '../agentPresets';
 import { getHomeQuotaBadges } from '../homeQuota';
 import {
@@ -130,8 +130,7 @@ export function AgentSessionsScreen({
   const [selectedModel, setSelectedModel] = useState<string>('');
   const [launchDropdownOpen, setLaunchDropdownOpen] = useState(false);
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
-  const [agyCatalog, setAgyCatalog] = useState<ModelCatalog>();
-  const dynamicModels = agent.id === 'agy' && agent.isBuiltin && agent.command === 'agy';
+
   const [initialPrompt, setInitialPrompt] = useState('');
   const [historyQuery, setHistoryQuery] = useState('');
   const [historyTimeFilter, setHistoryTimeFilter] = useState<HistoryTimeFilter>('all');
@@ -247,25 +246,12 @@ export function AgentSessionsScreen({
   };
 
   const launchPresets = useMemo(() => getLaunchPresetsForAgent(agent.id), [agent.id]);
-  const modelPresets = useMemo(() => dynamicModels
-    ? [{ id: 'default', label: '跟随默认模型', value: '' },
-        ...(agyCatalog?.choices ?? []).map(m => ({ id: m.id, label: m.label, value: m.id }))]
-    : getModelPresetsForAgent(agent.id), [agent.id, agyCatalog, dynamicModels]);
+  const models = useAgentModels(agent, showCreateModal, selectedSlotId);
+  const { presets: modelPresets, dynamic: dynamicModels } = models;
   const selectedPlan = planModelArguments(agent.id, selectedLaunchArgs, selectedModel, agent.defaultModel);
   const namedModel = (id?: string) => modelPresets.find(m => m.value === id)?.label ?? formatModelLabel(agent.id, id);
   const modelButtonLabel = selectedModel.trim() ? namedModel(selectedPlan.model.configured ?? selectedModel.trim())
-    : selectedPlan.model.configured ? `跟随设置 · ${namedModel(selectedPlan.model.configured)}` : '跟随默认模型';
-
-  useEffect(() => {
-    if (!showCreateModal || !hostOnline || !dynamicModels) return;
-    let closed = false;
-    setAgyCatalog(undefined);
-    void callRpc('agent.modelCatalog', { agentId: 'agy' }).then(result => {
-      const parsed = modelCatalogSchema.safeParse(result);
-      if (!closed) setAgyCatalog(parsed.success ? parsed.data : { status: 'unavailable', choices: [] });
-    }).catch(() => { if (!closed) setAgyCatalog({ status: 'unavailable', choices: [] }); });
-    return () => { closed = true; };
-  }, [showCreateModal, hostOnline, dynamicModels, callRpc]);
+    : selectedPlan.model.configured ? `${selectedPlan.model.source === 'arguments' ? '启动参数' : '跟随设置'} · ${namedModel(selectedPlan.model.configured)}` : '跟随默认模型';
 
   const openNewSessionSheet = () => {
     Keyboard.dismiss();
@@ -956,6 +942,7 @@ export function AgentSessionsScreen({
                           ]}
                           onPress={() => {
                             Keyboard.dismiss();
+                            if (acc.slotId !== selectedSlotId) setSelectedModel('');
                             setSelectedSlotId(acc.slotId);
                           }}
                         >
@@ -997,10 +984,10 @@ export function AgentSessionsScreen({
             </PressableScale>
             {modelDropdownOpen && (
               <View style={styles.dropdownMenu}>
-                {dynamicModels && agyCatalog?.status === 'unavailable' && <Text style={styles.previewMono}>
-                  无法获取这台电脑的模型列表。请重试，或在未配置模型时跟随默认。
-                </Text>}
-                {dynamicModels && !agyCatalog && <ActivityIndicator color={ui.primary} />}
+                {models.unavailable && <PressableScale onPress={models.refresh}>
+                  <Text style={styles.previewMono}>暂未核验当前账号的模型，点此重试</Text>
+                </PressableScale>}
+                {models.loading && <ActivityIndicator color={ui.primary} />}
                 {modelPresets.map((m) => {
                   const active = selectedModel === m.value;
                   return (
@@ -1022,7 +1009,7 @@ export function AgentSessionsScreen({
                           active && { color: ui.accentText, fontWeight: '700' },
                         ]}
                       >
-                        {m.label}
+                        {m.label}{m.value && m.value !== m.label ? ` · ${m.value}` : ''}
                       </Text>
                       {active && <AppIcon name="check" size={15} color={ui.accentText} />}
                     </PressableScale>

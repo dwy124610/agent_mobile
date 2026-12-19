@@ -2,7 +2,7 @@ import { createReadStream } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
-import type { QuotaWindowItem } from '@agent-mobile/protocol';
+import { cleanModelId, type QuotaWindowItem } from '@agent-mobile/protocol';
 
 interface Usage {
   date: string;
@@ -71,7 +71,7 @@ async function parseSession(file: string, agent: Usage['agent'], modified: numbe
         const event = {
           date: dayKey(date), agent, input, output: count(usage.output_tokens), cached,
           cwd: typeof obj.cwd === 'string' ? obj.cwd : cwd,
-          model: typeof obj.message?.model === 'string' ? obj.message.model : model,
+          model: cleanModelId(obj.message?.model ?? model) ?? 'unknown',
         };
         const id = agent === 'claude' && obj.message?.id;
         const index = id && seen.get(id);

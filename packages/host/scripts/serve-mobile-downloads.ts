@@ -11,6 +11,7 @@ const apkName = `agent-mobile-${config.expo.version}-${config.expo.android.versi
 const privateIpv4 = /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/;
 const ownAddresses = Object.values(networkInterfaces()).flat().filter(a => a?.family === 'IPv4' && !a.internal);
 const loopback = bind === '127.0.0.1';
+const localQA = state.split('/').includes('qa-only');
 if (!bind || (!loopback && (!privateIpv4.test(bind) || !ownAddresses.some(a => a?.address === bind))) ||
     !Number.isInteger(port) || port < 1024 || port > 65535) {
   throw new Error('AM_DOWNLOAD_BIND must be loopback or an existing private LAN IPv4 address of this Mac and the port must be 1024–65535.');
@@ -39,7 +40,7 @@ const headers = {
 const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Agent Mobile · 本地安装</title><link rel="stylesheet" href="/style.css"></head><body><main>
 <p class="tag">${loopback ? '仅此 Mac · 本地安装' : '同一局域网 · 本地安装'}</p><h1>Agent Mobile</h1><p class="intro">在手机上安装 Android 版，或申请加入 iOS TestFlight。</p>
 <div class="grid"><section><h2>Android</h2>${hash ?
-  `<p class="tag">${config.expo.version}（${config.expo.android.versionCode}）· 本地侧载</p>${qr ? '<img class="android" src="/android/qr.svg" width="230" height="230" alt="Android APK 下载二维码"><p>手机与 Mac 连同一 Wi‑Fi 后扫码，直接下载 APK。</p>' : '<p>网页目前只在 Mac 上打开。请在可信局域网中启用手机扫码。</p>'}<a class="button" href="${download}" download>下载 APK</a><details><summary>查看 SHA‑256 校验值</summary><code>${hash}</code></details>`
+  `<p class="tag">${config.expo.version}（${config.expo.android.versionCode}）· ${localQA ? '仅供本机 QA · 测试签名，不能覆盖正式版' : '本地侧载'}</p>${qr ? '<img class="android" src="/android/qr.svg" width="230" height="230" alt="Android APK 下载二维码"><p>手机与 Mac 连同一 Wi‑Fi 后扫码，直接下载 APK。</p>' : '<p>网页目前只在 Mac 上打开。请在可信局域网中启用手机扫码。</p>'}<a class="button" href="${download}" download>下载 APK</a><details><summary>查看 SHA‑256 校验值</summary><code>${hash}</code></details>`
   : '<p role="status">暂无已校验的 Android 安装包。</p>'}</section>
 <section><h2>iOS</h2>${iosBuild ?
   `<p class="tag">TestFlight ${iosBuild} · 已启用内部测试</p>` :
@@ -50,7 +51,8 @@ const style = `*{box-sizing:border-box}body{margin:0;font:16px/1.6 system-ui,san
 function respond(body: BodyInit | null, type: string, status = 200, extra = {}) {
   return new Response(body, { status, headers: { ...headers, ...extra, 'Content-Type': type } });
 }
-Bun.serve({ hostname: bind, port, fetch(req) {
+Bun.serve({ hostname: bind, port, fetch(req, server) {
+  if (localQA && !loopback && server.requestIP(req)?.address !== bind) return respond(null, 'text/plain', 403);
   if (req.headers.get('host') !== `${bind}:${port}`) return respond(null, 'text/plain', 421);
   if (req.method !== 'GET' && req.method !== 'HEAD') return respond(null, 'text/plain', 405, { Allow: 'GET, HEAD' });
   const path = new URL(req.url).pathname;

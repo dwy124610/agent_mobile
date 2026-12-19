@@ -26,7 +26,7 @@ import type {
   SimulatorFramePacket,
   TerminalSessionSummary,
   UsageAnalyticsOverview,
-  UsagePeriod,
+  UsageQuery,
 } from '@agent-mobile/protocol';
 import { assertMobileRelayTransport, authenticateMobileSocket, claimHost, openMobileSocket, preparePairingSocket, readPairingCode } from './pairing';
 import type { AppThemeMode, TerminalPreference } from './palettes';
@@ -79,6 +79,7 @@ export interface MobileAppState {
   usageAnalytics: UsageAnalyticsOverview | null;
   usageAnalyticsCache: Record<string, UsageAnalyticsOverview>;
   usageAnalyticsLoading: boolean;
+  usageError?: string;
 
   activeTab: ActiveBottomTab;
   openedSessionId: string | null;
@@ -124,7 +125,7 @@ export interface MobileAppState {
   setSimTouchEnabled: (enabled: boolean) => void;
   selectSimDevice: (deviceId: string | null) => void;
   loadHistoryForAgent: (agentId: string, force?: boolean) => Promise<void>;
-  loadUsageAnalytics: (period: UsagePeriod, selectedDate?: string, force?: boolean) => Promise<void>;
+  loadUsageAnalytics: (query: UsageQuery, force?: boolean) => Promise<void>;
   updateUiPrefs: (
     patch: Partial<
       Pick<
@@ -230,7 +231,7 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
       historyByAgent: {}, historyLoadingByAgent: {}, historyLoadedByAgent: {},
       queuedPrompts: {}, pendingEchoText: null,
       simPaneOpen: false, selectedSimDeviceId: null, latestSimFrame: null, recentSimActions: [],
-      usageAnalytics: null, usageAnalyticsCache: {}, usageAnalyticsLoading: false,
+      usageAnalytics: null, usageError: undefined, usageAnalyticsCache: {}, usageAnalyticsLoading: false,
       activeTab: { kind: 'agent', agentId: '' } as const,
     };
   }
@@ -896,64 +897,35 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
       return task;
     },
 
-    loadUsageAnalytics: async (period, selectedDate, force = false) => {
-      const key = `${period}:${selectedDate ?? ''}`;
-      const reqSeq = ++usageRequestSeq;
+    loadUsageAnalytics: async (query, force = false) => {
+      const host = get().activeHostId;
+      const key = JSON.stringify([host, query]);
+      const seq = ++usageRequestSeq;
       const cached = get().usageAnalyticsCache[key];
-      const lastAt = lastUsageFetchAt.get(key) ?? 0;
-      const isFresh = Boolean(cached) && Date.now() - lastAt < 15_000;
-
-      if (cached) {
-        set({ usageAnalytics: cached });
-        if (!force && isFresh) return;
-      }
-
-      const fetchKey = async (p: UsagePeriod, d?: string): Promise<UsageAnalyticsOverview | null> => {
-        const k = `${p}:${d ?? ''}`;
-        const existing = inflightUsage.get(k);
-        if (existing) return existing;
-        const promise = get()
-          .callRpc<{ analytics: UsageAnalyticsOverview }>('usage.getAnalytics', {
-            period: p,
-            selectedDate: d,
-          })
-          .then((res) => {
-            lastUsageFetchAt.set(k, Date.now());
-            set((s) => ({
-              usageAnalyticsCache: { ...s.usageAnalyticsCache, [k]: res.analytics },
-            }));
-            return res.analytics;
-          })
+      const fresh = cached && Date.now() - (lastUsageFetchAt.get(key) ?? 0) < 15_000;
+      set({ usageAnalytics: cached ?? null, usageError: undefined, usageAnalyticsLoading: !fresh || force });
+      if (fresh && !force) return;
+      let request = inflightUsage.get(key);
+      if (!request) {
+        request = get().callRpc<{ analytics: UsageAnalyticsOverview }>('usage.query', query)
+          .then(res => res.analytics)
           .catch(() => null)
-          .finally(() => {
-            inflightUsage.delete(k);
-          });
-        inflightUsage.set(k, promise);
-        return promise;
-      };
-
-      set({ usageAnalyticsLoading: !cached });
-      try {
-        const analytics = await fetchKey(period, selectedDate);
-        if (analytics && reqSeq === usageRequestSeq) {
-          set({ usageAnalytics: analytics });
-        }
-        // Pre-warm sibling periods quietly in background so switching is instant
-        if (!selectedDate) {
-          const others: UsagePeriod[] = (['today', '7d', '30d'] as const).filter((p) => p !== period);
-          for (const other of others) {
-            const otherKey = `${other}:`;
-            const otherLast = lastUsageFetchAt.get(otherKey) ?? 0;
-            if (!get().usageAnalyticsCache[otherKey] || Date.now() - otherLast >= 15_000) {
-              void fetchKey(other);
-            }
-          }
-        }
-      } finally {
-        if (reqSeq === usageRequestSeq) {
-          set({ usageAnalyticsLoading: false });
-        }
+          .finally(() => inflightUsage.delete(key));
+        inflightUsage.set(key, request);
       }
+      const result = await request;
+      if (seq !== usageRequestSeq || get().activeHostId !== host) return;
+      if (!result) {
+        set({ usageError: '查询失败，请检查连接并更新电脑端。点此重试', usageAnalyticsLoading: false });
+        return;
+      }
+      const cache = { ...get().usageAnalyticsCache, [key]: result };
+      lastUsageFetchAt.set(key, Date.now());
+      for (const old of Object.keys(cache).slice(0, -12)) {
+        delete cache[old];
+        lastUsageFetchAt.delete(old);
+      }
+      set({ usageAnalyticsCache: cache, usageAnalytics: result, usageAnalyticsLoading: false });
     },
 
     updateUiPrefs: async (patch) => {

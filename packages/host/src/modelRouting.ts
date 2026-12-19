@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -18,21 +18,114 @@ export function parseAgyCatalog(output: string): ModelCatalog {
   return choices.length ? { status: 'available', choices } : noCatalog;
 }
 
-export class AgyModelCatalog {
-  private cached?: { path: string; expires: number; value: ModelCatalog };
-  private pending?: { path: string; promise: Promise<ModelCatalog> };
+type Choice = ModelCatalog['choices'][number];
 
-  get(path: string): Promise<ModelCatalog> {
-    if (this.cached?.path === path && this.cached.expires > Date.now()) return Promise.resolve(this.cached.value);
-    if (this.pending?.path === path) return this.pending.promise;
-    const promise = run(path, ['models'], {
-      encoding: 'utf8', timeout: 6000, maxBuffer: 32 * 1024, cwd: '/', env: process.env,
-    }).then(({ stdout }) => parseAgyCatalog(stdout)).catch(() => noCatalog).then(value => {
-      this.cached = { path, expires: Date.now() + (value.status === 'available' ? 90_000 : 8000), value };
+function catalog(rows: Choice[]): ModelCatalog {
+  const unique = new Map<string, Choice>();
+  for (const row of rows) {
+    const id = cleanModelId(row.id);
+    if (!id || id === 'default' || unique.has(id)) continue;
+    const label = typeof row.label === 'string' && row.label.length <= 128 &&
+      !/[\u0000-\u001f\u007f]|:\/\/|\b(?:sk-|ghp_|ya29\.)/i.test(row.label) ? row.label.trim() : '';
+    unique.set(id, { id, label: label || id });
+  }
+  const choices = [...unique.values()].slice(0, 2048);
+  return choices.length ? { status: 'available', choices } : noCatalog;
+}
+
+export function parseModelList(agent: string, text: string): ModelCatalog {
+  if (agent === 'agy') return parseAgyCatalog(text);
+  const rows: Choice[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const id = agent === 'grok' ? /^\s*[-*]\s+(\S+)/.exec(line)?.[1]
+      : agent === 'opencode' && /^\S+\/\S+$/.test(line.trim()) ? line.trim() : undefined;
+    if (id) rows.push({ id, label: id });
+  }
+  return catalog(rows);
+}
+
+// Ask only for the CLI's picker metadata. No user turn, prompt or session resume.
+function queryPicker(agent: 'codex' | 'claude', path: string, env: NodeJS.ProcessEnv): Promise<ModelCatalog> {
+  return new Promise(resolve => {
+    const codex = agent === 'codex';
+    const child = spawn(path, codex ? ['app-server'] : [
+      '-p', '--input-format', 'stream-json', '--output-format', 'stream-json',
+      '--verbose', '--no-session-persistence', '--tools', '', '--strict-mcp-config',
+    ], { cwd: '/', env, stdio: ['pipe', 'pipe', 'ignore'] });
+    let done = false;
+    const timer = setTimeout(() => finish(noCatalog), 12000);
+    const rows: Choice[] = [];
+    function finish(value: ModelCatalog) {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      child.stdin.end();
+      child.kill();
+      resolve(value);
+    }
+    const send = (data: unknown) => child.stdin.write(JSON.stringify(data) + '\n');
+    child.on('error', () => finish(noCatalog));
+    child.stdin.on('error', () => finish(noCatalog));
+    child.on('close', () => finish(noCatalog));
+    let buffer = '';
+    let size = 0;
+    let requestId = 1;
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
+      size += chunk.length;
+      if (size > 2_000_000) return finish(noCatalog);
+      const lines = (buffer + chunk).split('\n');
+      buffer = lines.pop()!;
+      for (const line of lines) {
+        if (done) return;
+        try {
+          const msg = JSON.parse(line);
+          if (!codex) {
+            if (msg.type !== 'control_response' || msg.response?.request_id !== 'picker') continue;
+            for (const m of msg.response.response?.models ?? []) {
+              rows.push({ id: m.value, label: m.displayName });
+            }
+            return finish(catalog(rows));
+          }
+          if (msg.id !== requestId || msg.method) continue;
+          if (msg.error) return finish(noCatalog);
+          if (requestId === 1) send({ method: 'initialized' });
+          else {
+            for (const m of msg.result.data) {
+              if (!m.hidden) rows.push({ id: m.model ?? m.id, label: m.displayName });
+            }
+            if (!msg.result.nextCursor || rows.length >= 2048) return finish(catalog(rows));
+          }
+          send({ id: ++requestId, method: 'model/list', params: { includeHidden: false, cursor: msg.result.nextCursor } });
+        } catch { /* Ignore non-protocol diagnostics. */ }
+      }
+    });
+    send(codex ? { id: 1, method: 'initialize', params: { clientInfo: { name: 'agent_mobile', version: '1' } } }
+      : { type: 'control_request', request_id: 'picker', request: { subtype: 'initialize' } });
+  });
+}
+
+export class AgentModelCatalog {
+  private cache = new Map<string, { expires: number; value: ModelCatalog }>();
+  private pending = new Map<string, Promise<ModelCatalog>>();
+
+  get(path: string, agent = 'agy', slot = '', overrides: Record<string, string> = {}, refresh = false): Promise<ModelCatalog> {
+    const key = JSON.stringify([path, agent, slot]);
+    const cached = this.cache.get(key);
+    if (!refresh && cached && cached.expires > Date.now()) return Promise.resolve(cached.value);
+    const pending = this.pending.get(key);
+    if (pending) return pending;
+    const env = { ...process.env, ...overrides, NO_COLOR: '1' };
+    const task = agent === 'codex' || agent === 'claude' ? queryPicker(agent, path, env)
+      : run(path, ['models'], { encoding: 'utf8', timeout: 12000, maxBuffer: 512 * 1024, cwd: '/', env })
+        .then(({ stdout }) => parseModelList(agent, stdout));
+    const result = task.catch(() => noCatalog).then(value => {
+      if (this.cache.size >= 64) this.cache.delete(this.cache.keys().next().value!);
+      this.cache.set(key, { expires: Date.now() + (value.status === 'available' ? 90_000 : 8000), value });
       return value;
-    }).finally(() => { if (this.pending?.promise === promise) this.pending = undefined; });
-    this.pending = { path, promise };
-    return promise;
+    }).finally(() => this.pending.delete(key));
+    this.pending.set(key, result);
+    return result;
   }
 }
 

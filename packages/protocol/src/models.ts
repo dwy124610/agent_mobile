@@ -237,11 +237,28 @@ export const accountPoolPolicySchema = z.object({
 });
 export type AccountPoolPolicy = z.infer<typeof accountPoolPolicySchema>;
 
-export const usagePeriodSchema = z.enum(['today', '7d', '30d']);
+export const usagePeriodSchema = z.enum(['today', '7d', '30d', 'custom']);
 export type UsagePeriod = z.infer<typeof usagePeriodSchema>;
+
+const calendarDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(day => {
+  const date = new Date(day + 'T00:00:00Z');
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day;
+});
+export const usageQuerySchema = z.object({
+  period: usagePeriodSchema,
+  start: calendarDay.optional(),
+  end: calendarDay.optional(),
+  selectedDate: calendarDay.optional(),
+  agent: z.enum(['codex', 'claude']).optional(),
+  model: z.string().min(1).max(256).optional(),
+}).strict().refine(q => q.period === 'custom'
+  ? !!q.start && !!q.end && q.start <= q.end && (!q.selectedDate || (q.start <= q.selectedDate && q.selectedDate <= q.end))
+  : !q.start && !q.end);
+export type UsageQuery = z.infer<typeof usageQuerySchema>;
 
 export const usageAnalyticsOverviewSchema = z.object({
   period: usagePeriodSchema,
+  availableModels: z.array(z.string()).optional(),
   selectedDate: z.string().optional(),
   totals: z.object({
     turns: z.number().int().nonnegative(),

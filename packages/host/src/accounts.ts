@@ -14,6 +14,7 @@ import type {
   AgentAccountSlot,
   UsageAnalyticsOverview,
   UsagePeriod,
+  UsageQuery,
 } from '@agent-mobile/protocol';
 import type { HostDirectories, HostPersistedState, StoredAccountSecret } from './paths';
 
@@ -349,16 +350,49 @@ export class AccountAndQuotaManager {
     return task;
   }
 
-  /**
-   * 扫描本机 ~/.claude/projects 与 ~/.codex/sessions 的 JSONL 日志，聚合真实 Token、缓存命中率与折算成本
-   */
-  async computeUsageAnalytics(period: UsagePeriod, selectedDate?: string, forceRefresh = false): Promise<UsageAnalyticsOverview> {
-    const daysCount = period === 'today' ? 1 : period === '7d' ? 7 : 30;
+  // Historical queries never update the current quota windows or switch accounts.
+  async queryUsage(query: UsageQuery): Promise<UsageAnalyticsOverview> {
     const now = new Date();
+    // Custom dates include restored archives even if their original timestamp is old.
+    const cutoff = query.period === 'custom' ? -Infinity
+      : new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29).getTime();
+    const tasks = [];
+    for (const agent of ['codex', 'claude'] as const) {
+      if (query.agent && query.agent !== agent) continue;
+      const dirs = new Set([join(this.home, '.' + agent)]);
+      for (const secret of this.state.accountSecrets) {
+        if (secret.agentId === agent && secret.profileDir) dirs.add(secret.profileDir);
+      }
+      for (const dir of dirs) {
+        for (const folder of agent === 'codex' ? ['sessions', 'archived_sessions'] : ['projects']) {
+          tasks.push(this.usage.collect(join(dir, folder), agent, cutoff));
+        }
+      }
+    }
+    const reports = await Promise.all(tasks);
+    return this.aggregateUsage(query, reports.flatMap(r => r.events));
+  }
+
+  async computeUsageAnalytics(period: UsagePeriod, selectedDate?: string, forceRefresh = false): Promise<UsageAnalyticsOverview> {
+    return this.aggregateUsage({ period, selectedDate }, await this.collectAllRecentUsageEvents(forceRefresh));
+  }
+
+  private aggregateUsage(query: UsageQuery, allEvents: Awaited<ReturnType<UsageIndex['collect']>>['events']): UsageAnalyticsOverview {
+    const { period, selectedDate } = query;
+    const now = new Date();
+    const offset = period === 'today' ? 0 : period === '7d' ? 6 : 29;
+    const start = query.start ?? dayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset));
+    const end = query.end ?? dayKey(now);
+    // Keys already represent host calendar days. Iterate in UTC to avoid DST jumps.
+    const from = Date.parse(start + 'T00:00:00Z');
+    const until = Date.parse(end + 'T00:00:00Z');
     const dayKeys: string[] = [];
-    for (let i = daysCount - 1; i >= 0; i--) {
-      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
-      dayKeys.push(dayKey(d));
+    if (until - from > 3660 * 86400000) {
+      // Avoid exceeding the relay frame limit with decades of empty days.
+      dayKeys.push(...new Set(allEvents.filter(e => e.date >= start && e.date <= end).map(e => e.date)));
+      dayKeys.sort();
+    } else {
+      for (let t = from; t <= until; t += 86400000) dayKeys.push(new Date(t).toISOString().slice(0, 10));
     }
 
     const dailyMap = new Map<
@@ -422,8 +456,11 @@ export class AccountAndQuotaManager {
       modelAgg.set(model, md);
     };
 
-    const allEvents = await this.collectAllRecentUsageEvents(forceRefresh);
+    const availableModels = new Set<string>();
     for (const event of allEvents) {
+      if (!dailyMap.has(event.date) || (query.agent && event.agent !== query.agent)) continue;
+      availableModels.add(event.model);
+      if (query.model && query.model !== event.model) continue;
       recordEvent(event.date, event.agent, event.cwd, event.model, event.input, event.output, event.cached);
     }
 
@@ -434,6 +471,7 @@ export class AccountAndQuotaManager {
 
     return {
       period,
+      availableModels: [...availableModels].sort(),
       selectedDate,
       totals: {
         turns: totalTurns,

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
+  ActivityIndicator, FlatList,
   Keyboard,
   Pressable,
   ScrollView,
@@ -8,7 +8,8 @@ import {
   Text,
   View,
 } from 'react-native';
-import type { UsagePeriod } from '@agent-mobile/protocol';
+import { UsageFilters } from './UsageFilters';
+import type { UsageQuery } from '@agent-mobile/protocol';
 import { enterUp, haptic } from '../motion';
 import { useAgentMobileStore } from '../store';
 import {
@@ -33,10 +34,12 @@ export function QuotaAccountsScreen({ pageHeader }: { pageHeader?: React.ReactNo
   const analytics = useAgentMobileStore((s) => s.usageAnalytics);
   const analyticsLoading = useAgentMobileStore((s) => s.usageAnalyticsLoading);
   const loadUsageAnalytics = useAgentMobileStore((s) => s.loadUsageAnalytics);
-  const [period, setPeriod] = useState<UsagePeriod>('7d');
-  const [selectedDate, setSelectedDate] = useState<string | undefined>(undefined);
-
-  useEffect(() => { void loadUsageAnalytics(period, selectedDate); }, [period, selectedDate, loadUsageAnalytics]);
+  const [query, setQuery] = useState<UsageQuery>({ period: '7d' });
+  const { selectedDate } = query;
+  const error = useAgentMobileStore(s => s.usageError);
+  const online = useAgentMobileStore(s => s.hostOnline);
+  const host = useAgentMobileStore(s => s.activeHostId);
+  useEffect(() => { if (online) void loadUsageAnalytics(query); }, [query, online, host, loadUsageAnalytics]);
 
   const maxDailyTokens = Math.max(1, ...(analytics?.dailyBars.map((b) => b.totalTokens) ?? [1]));
   const maxProjectTokens = Math.max(1, ...(analytics?.byProject.map((p) => p.tokens) ?? [1]));
@@ -55,40 +58,12 @@ export function QuotaAccountsScreen({ pageHeader }: { pageHeader?: React.ReactNo
       <Pressable accessible={false} onPress={Keyboard.dismiss}>
         <Text style={styles.title}>额度</Text>
           <View>
-            {/* 周期切换胶囊 */}
-            <View style={styles.rowBetween}>
-              <View style={styles.rowCenter}>
-                {(['today', '7d', '30d'] as UsagePeriod[]).map((p) => (
-                  <PressableScale
-                    key={p}
-                    style={[
-                      styles.miniBtn,
-                      period === p && { backgroundColor: ui.primary },
-                    ]}
-                    onPress={() => {
-                      if (period !== p) haptic.selection();
-                      setPeriod(p);
-                      setSelectedDate(undefined);
-                    }}
-                  >
-                    <Text style={[styles.miniBtnText, period === p && { color: ui.onPrimary }]}>
-                      {p === 'today' ? '今日' : p === '7d' ? '近 7 天' : '近 30 天'}
-                    </Text>
-                  </PressableScale>
-                ))}
-              </View>
-              <View style={styles.rowCenter}>
-                {analyticsLoading && <ActivityIndicator size="small" color={ui.primary} />}
-                {selectedDate && (
-                  <PressableScale onPress={() => setSelectedDate(undefined)}>
-                    <Text style={{ color: ui.accentText, fontSize: 13, fontWeight: '700' }}>
-                      {selectedDate} ×
-                    </Text>
-                  </PressableScale>
-                )}
-              </View>
-            </View>
-
+            <UsageFilters query={query} change={setQuery} models={analytics?.availableModels ?? []} />
+            {analyticsLoading && <ActivityIndicator color={ui.primary} />}
+            {!!error && <PressableScale onPress={() => void loadUsageAnalytics(query, true)}>
+              <Text style={styles.cardTitle}>{error}</Text>
+            </PressableScale>}
+            {analytics && <>
             {/* 核心四宫格 KPI */}
             <View style={styles.kpiGrid}>
               <View style={styles.kpiCard}>
@@ -119,42 +94,47 @@ export function QuotaAccountsScreen({ pageHeader }: { pageHeader?: React.ReactNo
 
             {/* 按日柱状趋势图（支持点按单根日期柱下钻当日明细） */}
             <View style={styles.card}>
-              <Text style={styles.cardTitle}>每日用量</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 12 }}>
-                <View style={styles.barsRow}>
-                  {(analytics?.dailyBars ?? []).map((bar, idx) => {
+              <View style={styles.rowBetween}>
+                <Text style={styles.cardTitle}>每日用量</Text>
+                {selectedDate && <PressableScale onPress={() => setQuery({ ...query, selectedDate: undefined })}>
+                  <Text style={{ color: ui.accentText }}>{selectedDate} ×</Text>
+                </PressableScale>}
+              </View>
+              <FlatList horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 12 }}
+                key={[query.period,query.start,query.end].join('-')}
+                data={analytics.dailyBars} contentContainerStyle={styles.barsRow}
+                keyExtractor={bar => bar.date}
+                renderItem={({ item: bar, index: idx }) => {
                     const pct = Math.max(6, Math.round((bar.totalTokens / maxDailyTokens) * 100));
                     const isSel = selectedDate === bar.date;
                     return (
                       <PressableScale
                         key={bar.date}
                         style={styles.barCol}
-                        onPress={() => setSelectedDate(isSel ? undefined : bar.date)}
+                        onPress={() => setQuery({ ...query, selectedDate: isSel ? undefined : bar.date })}
                       >
                         <View style={styles.barTrack}>
                           <AnimatedBar
                             axis="height"
-                            delay={idx * 20}
+                            delay={idx < 10 ? idx * 20 : 0}
                             percent={pct}
                             color={isSel ? ui.warning : ui.primary}
                             style={styles.barRect}
                           />
                         </View>
                         <Text numberOfLines={1} style={styles.barDate}>
-                          {bar.date.slice(5)}
+                          {query.start?.slice(0, 4) !== query.end?.slice(0, 4) ? bar.date : bar.date.slice(5)}
                         </Text>
                       </PressableScale>
                     );
-                  })}
-                </View>
-              </ScrollView>
+                }} />
             </View>
 
             {!!analytics?.byProject.length && (
               <View style={styles.card}>
                 <Text style={styles.cardTitle}>项目排行</Text>
                 {analytics.byProject.map((proj, idx) => (
-                  <View key={proj.projectName} style={styles.rankItem}>
+                  <View key={proj.cwd} style={styles.rankItem}>
                     <View style={styles.rankRow}>
                       <Text numberOfLines={2} style={styles.rankName}>
                         {proj.projectName}
@@ -180,10 +160,10 @@ export function QuotaAccountsScreen({ pageHeader }: { pageHeader?: React.ReactNo
               <View style={styles.card}>
                 <Text style={styles.cardTitle}>模型排行</Text>
                 {analytics.byModel.map((m, idx) => (
-                  <View key={m.model} style={styles.rankItem}>
+                  <View key={m.model === 'unknown' ? '未识别' : m.model} style={styles.rankItem}>
                     <View style={styles.rankRow}>
                       <Text numberOfLines={2} style={styles.rankName}>
-                        {m.model}
+                        {m.model === 'unknown' ? '未识别' : m.model}
                       </Text>
                       <Text style={styles.rankVal}>
                         {formatCompactTokens(m.tokens)} · ${m.costUsd}
@@ -201,6 +181,7 @@ export function QuotaAccountsScreen({ pageHeader }: { pageHeader?: React.ReactNo
                 ))}
               </View>
             )}
+            </>}
           </View>
       </Pressable>
     </ScrollView>
@@ -240,16 +221,6 @@ const createStyles = (ui: UiColors) =>
       alignItems: 'center',
       gap: 8,
     },
-    rowCenter: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-    miniBtn: {
-      minHeight: 44,
-      justifyContent: 'center',
-      backgroundColor: ui.surfaceElevated,
-      paddingHorizontal: 10,
-      paddingVertical: 6,
-      borderRadius: 8,
-    },
-    miniBtnText: { color: ui.text, fontSize: 13, fontWeight: '700' },
     card: {
       backgroundColor: ui.surface,
       borderRadius: RADIUS.lg,

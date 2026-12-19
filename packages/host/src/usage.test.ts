@@ -1,3 +1,4 @@
+import { usageQuerySchema } from '@agent-mobile/protocol';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -263,4 +264,51 @@ test('scanHistoricalSessions extracts human-readable titles and real cwds for Cl
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('custom usage includes archived dates, filters before totals and keeps every model without mutating accounts', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'am-range-'));
+  try {
+    const archive = join(root, '.codex/archived_sessions');
+    const claude = join(root, '.claude/projects/history');
+    mkdirSync(archive, { recursive: true });
+    mkdirSync(claude, { recursive: true });
+    const write = (file: string, records: unknown[]) => writeFileSync(file, records.map(r => JSON.stringify(r)).join('\n'));
+    write(join(archive, 'archived.jsonl'), [
+      { type: 'turn_context', payload: { model: 'old' } },
+      { timestamp: '2020-12-31T12:00:00', payload: { type: 'token_count',
+        rate_limits: { primary: { used_percent: 100, window_minutes: 300 } },
+        info: { last_token_usage: { input_tokens: 50, cached_input_tokens: 10 } } } },
+    ]);
+    write(join(claude, 'session.jsonl'), Array.from({ length: 13 }, (_, i) => ({
+      timestamp: i === 12 ? '2021-01-02T00:00:00' : '2021-01-01T23:59:59',
+      message: { id: String(i), model: i ? 'history-' + i : undefined, usage: { output_tokens: i + 1 } },
+    })));
+    const dirs = resolveHostDirectories(root);
+    const state = loadOrInitHostState(dirs, () => [], () => [], () => []);
+    const manager = new AccountAndQuotaManager(dirs, state, () => {}, root);
+    const accounts = JSON.stringify(state.accounts);
+    const range = { period: 'custom', start: '2020-12-31', end: '2021-01-01' } as const;
+    const full = await manager.queryUsage(range);
+    expect(full.availableModels).toHaveLength(13);
+    expect(full.byModel).toHaveLength(10);
+    expect(full.dailyBars.map(b => b.totalTokens)).toEqual([50, 78]);
+    const filtered = await manager.queryUsage({ ...range, agent: 'claude', model: 'unknown' });
+    expect(filtered.availableModels).toHaveLength(12);
+    expect(filtered.totals).toMatchObject({ turns: 1, outputTokens: 1 });
+    expect(filtered.dailyBars.map(b => b.totalTokens)).toEqual([0, 1]);
+    const one = await manager.queryUsage({ ...range, selectedDate: range.start });
+    expect(one.totals).toMatchObject({ turns: 1, inputTokens: 40, cacheReadTokens: 10 });
+    expect(one.dailyBars).toEqual(full.dailyBars);
+    expect((await manager.queryUsage({ ...range, agent: 'codex', model: 'history-1' })).totals.turns).toBe(0);
+    expect(JSON.stringify(state.accounts)).toBe(accounts);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('range validation rejects inverted, imaginary and missing dates', () => {
+  const check = (start?: string, end?: string) => usageQuerySchema.safeParse({ period: 'custom', start, end }).success;
+  expect(check('2024-02-29', '2024-02-29')).toBe(true);
+  expect(check('2025-02-29', '2025-03-01')).toBe(false);
+  expect(check('2025-01-02', '2025-01-01')).toBe(false);
+  expect(check()).toBe(false);
 });
