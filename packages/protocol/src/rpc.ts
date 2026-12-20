@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { transportModeSchema } from './wire';
 import {
   agentProfileConfigSchema,
   extractedSkillDraftSchema,
@@ -59,6 +60,7 @@ export const rpcEventSchema = z.discriminatedUnion('event', [
       pendingApproval: pendingApprovalPromptSchema.optional(),
       lastLinePreview: z.string(),
       memoryRssMb: z.number().optional(),
+      exitCode: z.number().int().optional(),
     }),
   }),
   z.object({
@@ -88,6 +90,11 @@ export const rpcEventSchema = z.discriminatedUnion('event', [
     kind: z.literal('rpc.evt'),
     event: z.literal('pipeline.updated'),
     data: pipelineRunStateSchema,
+  }),
+  z.object({
+    kind: z.literal('rpc.evt'),
+    event: z.literal('transport.rebindRequired'),
+    data: z.object({ mode: transportModeSchema.optional() }).default({}),
   }),
 ]);
 export type RpcEventFrame = z.infer<typeof rpcEventSchema>;

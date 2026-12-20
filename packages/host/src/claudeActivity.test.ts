@@ -13,7 +13,9 @@ test('Claude treats only structured current-turn evidence as complete', () => {
   expect(parseClaudeTurn({...meta,status:'idle'}, done.slice(0,1)).state).toBe('ready');
   expect(parseClaudeTurn({...meta,status:'idle'}, done).state).toBe('completed');
   expect(parseClaudeTurn({...meta,status:'working'}, done).state).toBe('running');
-  expect(parseClaudeTurn({...meta,status:'waiting_input'}, done).state).toBe('waiting');
+  const waiting = parseClaudeTurn({...meta,status:'waiting_input'}, done);
+  expect(waiting.state).toBe('waiting');
+  expect(waiting.eventId).toMatch(/^[a-f0-9]{64}$/);
   expect(parseClaudeTurn({...meta,status:'idle'}, [...done,row('user',{},50)]).state).toBe('ready');
   expect(parseClaudeTurn({...meta,status:'idle'}, done.map(r=>({...r,isSidechain:true}))).state).toBe('ready');
   expect(parseClaudeTurn({...meta,status:'idle',startedAtMs:base+80}, done).state).toBe('ready');

@@ -13,25 +13,227 @@
     <div class="wrap top">
       <div class="brand"><span class="logo" data-icon="terminal"></span>Agent Mobile</div>
       <nav aria-label="控制台">
-        <button data-tab="workspace" class="selected" aria-pressed="true" data-icon="grid">脚本工作台</button>
-        <button data-tab="devices" aria-pressed="false" data-icon="phone">设备绑定</button>
+        <button data-tab="devices" class="selected" aria-pressed="true" data-icon="phone">设备绑定</button>
+        <button data-tab="workspace" aria-pressed="false" data-icon="grid">脚本工作台</button>
         <button data-tab="agents" aria-pressed="false" data-icon="layers">Agent 配置</button>
       </nav>
       <div class="end">
-        <span class="state" id="relayState" role="status">连接中</span>
-        <button class="icon" id="settings" aria-label="中继设置" data-icon="settings"></button>
+        <button type="button" class="state-btn" id="relayStateBtn" aria-label="查看连接方式">
+          <span class="state" id="relayState" role="status">连接中</span>
+        </button>
+        <button type="button" class="icon" id="openGuide" aria-label="连接与部署教程" title="连接与部署教程" data-icon="book"></button>
+        <button type="button" class="icon" id="settings" aria-label="连接方式设置" title="连接方式设置" data-icon="settings"></button>
       </div>
     </div>
   </header>
+
   <main class="wrap" hidden>
     <div class="titlebar">
       <div>
-        <h1 id="pageTitle">脚本工作台</h1>
+        <h1 id="pageTitle">设备绑定</h1>
         <div class="row small muted host"><span data-icon="computer" id="host"></span><span id="os"></span><span id="summary"></span></div>
       </div>
-      <button class="primary" id="create" data-icon="plus">新建脚本</button>
+      <div class="row">
+        <button type="button" class="outline" id="guideHeaderBtn" data-icon="book">连接教程</button>
+        <button type="button" class="primary" id="create" data-icon="plus" hidden>新建脚本</button>
+      </div>
     </div>
-    <section id="workspace">
+
+    <!-- 1. 设备绑定（默认首页：自动展示配对二维码 + 三模式连接设置 + 已绑定设备） -->
+    <section id="devices">
+      <div class="stack">
+        <!-- 卡片 1：一次性扫码配对 -->
+        <article class="pad pair-card">
+          <div class="card-head">
+            <div>
+              <span class="kicker">扫码配对 · 端到端加密</span>
+              <h2 data-icon="scan">扫码绑定这台电脑</h2>
+            </div>
+            <div class="pill-group">
+              <span class="pill" id="pairModeBadge">官方中继</span>
+              <span class="pill pill-muted">X25519 · AES-256-GCM</span>
+            </div>
+          </div>
+
+          <div class="pair-layout">
+            <div class="pair-qr-col">
+              <div id="qrArea" class="qr-frame">
+                <div id="placeholder" class="qr-placeholder">
+                  <span data-icon="scan"></span>
+                  <strong id="qrStateTitle">正在准备配对码</strong>
+                  <span id="qrStateDetail" class="small muted">连接中继后自动生成一次性二维码</span>
+                </div>
+                <img hidden id="qr" alt="一次性手机配对二维码" width="240" height="240">
+              </div>
+              <progress id="qrProgress" class="qr-progress" max="300" value="300" hidden></progress>
+              <p id="expiry" class="qr-expiry">等待中继连接</p>
+            </div>
+
+            <div class="pair-info-col">
+              <ol class="steps">
+                <li>
+                  <span class="step-num">1</span>
+                  <div>
+                    <strong>打开手机 Agent Mobile App</strong>
+                    <span class="small muted">进入配对页，点击「扫描二维码」或「粘贴配对链接」。</span>
+                  </div>
+                </li>
+                <li>
+                  <span class="step-num">2</span>
+                  <div>
+                    <strong>扫描左侧一次性配对码</strong>
+                    <span class="small muted">配对码 5 分钟内有效且仅限使用一次，重新生成会立即作废旧码。</span>
+                  </div>
+                </li>
+                <li>
+                  <span class="step-num">3</span>
+                  <div>
+                    <strong>开始远程接管终端与 Agent</strong>
+                    <span class="small muted">配对后可管理 Claude Code、Codex、OpenCode、Antigravity 等会话与终端。</span>
+                  </div>
+                </li>
+              </ol>
+
+              <div class="row wrap-row">
+                <button type="button" class="primary" id="generate" data-icon="refresh">刷新配对码</button>
+                <button type="button" hidden id="copyLink" class="outline" data-icon="copy">复制配对链接</button>
+                <button type="button" hidden id="toggleLink" class="outline" data-icon="link">查看链接</button>
+              </div>
+
+              <div id="pairLinkWrap" class="link-box" hidden>
+                <label class="small muted" for="pairLinkInput">一次性配对链接（可复制到手机粘贴绑定）</label>
+                <input id="pairLinkInput" type="text" readonly spellcheck="false" autocomplete="off">
+              </div>
+
+              <p class="security-note">绑定设备拥有当前系统用户的终端权限。请仅授权你信任的手机，勿转发配对二维码或链接。</p>
+            </div>
+          </div>
+        </article>
+
+        <!-- 卡片 2：移动端安装入口（下载服务仍只监听指定私网接口） -->
+        <article class="pad mobile-download-card">
+          <div class="card-head">
+            <div>
+              <span class="kicker">手机端安装 · 同一局域网</span>
+              <h2 data-icon="phone">下载 Agent Mobile</h2>
+            </div>
+            <span class="pill pill-muted">Android APK · iOS TestFlight</span>
+          </div>
+          <div class="download-layout">
+            <div>
+              <p class="subcopy">手机与这台 Mac 连接同一个 Wi‑Fi 后，在手机浏览器打开下面的地址。下载页会提供已核验的 Android 安装包和 TestFlight 申请入口。</p>
+              <div class="link-box download-link-box">
+                <label class="small muted" for="mobileDownloadUrl">手机访问地址</label>
+                <input id="mobileDownloadUrl" type="text" readonly spellcheck="false" autocomplete="off" value="正在读取局域网地址…">
+              </div>
+              <div class="row wrap-row download-actions">
+                <button type="button" class="primary" id="copyMobileDownload" data-icon="copy">复制下载地址</button>
+                <button type="button" class="outline" id="openMobileDownload" data-icon="link">在 Mac 打开下载页</button>
+              </div>
+              <p id="mobileDownloadHint" class="small muted">请先启动本地移动端下载服务。手机不能访问 127.0.0.1。</p>
+            </div>
+            <div class="download-steps">
+              <strong>连接步骤</strong>
+              <ol class="steps compact-steps">
+                <li><span class="step-num">1</span><span>Mac 启动本地移动端下载服务</span></li>
+                <li><span class="step-num">2</span><span>手机和 Mac 连接同一 Wi‑Fi</span></li>
+                <li><span class="step-num">3</span><span>手机浏览器打开上面的地址</span></li>
+              </ol>
+            </div>
+          </div>
+        </article>
+
+        <!-- 卡片 3：连接方式（官方中继 / 自定义中继 / 局域网） -->
+        <article class="pad transport-card" id="transportCard">
+          <div class="card-head">
+            <div>
+              <h2 data-icon="network">连接方式</h2>
+              <p class="subcopy">按网络环境三选一。手机无需选择模式，扫描上方二维码即沿用对应连接地址。</p>
+            </div>
+            <div class="segmented" id="transportModes" role="group" aria-label="选择连接方式">
+              <button type="button" data-mode="official" aria-pressed="true">官方中继</button>
+              <button type="button" data-mode="custom" aria-pressed="false">自定义中继</button>
+              <button type="button" data-mode="lan" aria-pressed="false">局域网</button>
+            </div>
+          </div>
+
+          <div id="transportIssue" class="banner banner-warn" role="alert" hidden></div>
+
+          <!-- 官方中继面板 -->
+          <div class="mode-panel" data-mode-panel="official">
+            <div class="mode-desc">
+              <div class="kv-row">
+                <span class="kv-label">默认中继地址</span>
+                <code id="officialEndpoint" class="kv-val">http://121.41.12.23:8790</code>
+              </div>
+              <p>免服务器部署、免 KEY，朋友通过 <code>npm install -g agent-mobile-host &amp;&amp; am start</code> 安装后扫码即用。数据全程端到端加密，中继仅在内存转发密文帧，不落盘终端内容。</p>
+            </div>
+            <div class="row wrap-row mode-actions">
+              <button type="button" class="primary" id="saveOfficial">使用官方中继</button>
+              <button type="button" class="outline" data-open-guide="official" data-icon="book">官方模式说明</button>
+            </div>
+          </div>
+
+          <!-- 自定义中继面板 -->
+          <div class="mode-panel" data-mode-panel="custom" hidden>
+            <div class="field-grid">
+              <label for="customRelayUrl">自建中继地址（公网推荐 wss://）</label>
+              <div class="input-row">
+                <input id="customRelayUrl" type="url" maxlength="256" spellcheck="false" autocomplete="off" placeholder="wss://relay.example.com">
+                <button type="button" class="outline" id="probeCustom">测试连接</button>
+                <button type="button" class="primary" id="saveCustom">保存并切换</button>
+              </div>
+              <div id="customProbeStatus" class="probe-status small muted" role="status">保存前会自动检测 /health 连通性与延迟。</div>
+            </div>
+            <p class="mode-tip">在自有 Linux VPS 运行 <code>npm install -g agent-mobile-host &amp;&amp; am relay</code> 并前置 Caddy / Nginx 开启 HTTPS/WSS，流量完全只经过你自己的服务器。</p>
+            <div class="row wrap-row mode-actions">
+              <button type="button" class="outline" data-open-guide="custom" data-icon="book">查看自建中继部署教程</button>
+            </div>
+          </div>
+
+          <!-- 局域网面板 -->
+          <div class="mode-panel" data-mode-panel="lan" hidden>
+            <div class="lan-grid">
+              <div class="field-grid">
+                <label for="lanHost">电脑的局域网 IPv4</label>
+                <div class="input-row">
+                  <select id="lanHost" aria-label="电脑的局域网 IPv4"></select>
+                  <button type="button" class="outline" id="refreshLan" data-icon="refresh">刷新网卡</button>
+                </div>
+              </div>
+              <div class="field-grid">
+                <label for="lanPort">本机中继端口（1024–65535）</label>
+                <input id="lanPort" type="number" min="1024" max="65535" value="18790">
+              </div>
+            </div>
+            <ul class="checklist">
+              <li>手机与电脑需连接<strong>同一 Wi-Fi / 局域网</strong>，路由器关闭 AP 隔离与访客隔离。</li>
+              <li>扫码和连接时确保手机走 Wi-Fi，iOS 首次弹窗请允许「本地网络」权限；Android 需使用支持局域网私网的版本（1.0.22+）。</li>
+              <li>若 macOS / Linux 防火墙提示是否允许传入连接，请选择「允许」并放行该 TCP 端口。</li>
+              <li>电脑切换 Wi-Fi 导致局域网 IP 变化后，重新选择当前 IP 保存并重新扫码。</li>
+            </ul>
+            <div class="row wrap-row mode-actions">
+              <button type="button" class="primary" id="saveLan">启动并切换局域网</button>
+              <button type="button" class="outline" data-open-guide="lan" data-icon="book">查看局域网配对教程</button>
+            </div>
+          </div>
+
+          <div id="transportFeedback" class="banner" role="status" hidden></div>
+        </article>
+
+        <!-- 卡片 4：已绑定设备 -->
+        <article>
+          <div class="bar">
+            <h2 data-icon="phone">已绑定设备 <small id="deviceCount">0</small></h2>
+            <span class="muted small">解绑后立即断开，旧令牌失效</span>
+          </div>
+          <div id="deviceList"></div>
+        </article>
+      </div>
+    </section>
+
+    <!-- 2. 脚本工作台 -->
+    <section id="workspace" hidden>
       <div class="columns">
         <article>
           <div class="bar">
@@ -44,8 +246,8 @@
           <div class="bar">
             <h2 data-icon="terminal">运行输出</h2>
             <div class="row">
-              <button id="copy" class="icon" data-icon="copy" aria-label="复制输出"></button>
-              <button id="expand" class="icon" data-icon="expand" aria-label="展开或收起输出"></button>
+              <button type="button" id="copy" class="icon" data-icon="copy" aria-label="复制输出"></button>
+              <button type="button" id="expand" class="icon" data-icon="expand" aria-label="展开或收起输出"></button>
             </div>
           </div>
           <div class="terminal" tabindex="0" role="region" aria-label="脚本输出">
@@ -56,7 +258,7 @@
           </div>
           <div class="bar controls">
             <span id="status" role="status">选择脚本后运行</span>
-            <button class="primary" id="run" data-icon="play">运行脚本</button>
+            <button type="button" class="primary" id="run" data-icon="play">运行脚本</button>
           </div>
         </article>
       </div>
@@ -65,40 +267,25 @@
         <div id="records"></div>
       </article>
     </section>
-    <section id="devices" hidden>
-      <div class="columns">
-        <article class="pad pairing">
-          <h2 data-icon="scan">绑定新设备</h2>
-          <p>用 Agent Mobile 扫码连接这台电脑。</p>
-          <div id="qrArea">
-            <div data-icon="scan" id="placeholder"></div>
-            <img hidden id="qr" alt="一次性手机配对二维码" width="260" height="260">
-          </div>
-          <p id="expiry"></p>
-          <div class="row center">
-            <button class="primary" id="generate" data-icon="scan">生成配对码</button>
-            <button hidden id="copyLink" class="outline" data-icon="copy">复制链接</button>
-          </div>
-        </article>
-        <article>
-          <div class="bar"><h2 data-icon="phone">已绑定设备 <small id="deviceCount"></small></h2></div>
-          <div id="deviceList"></div>
-        </article>
-      </div>
-    </section>
+
+    <!-- 3. Agent 配置 -->
     <section id="agents" hidden>
       <article>
         <div class="bar"><h2 data-icon="layers">会话页 Agent</h2></div>
         <div id="agentList"></div>
       </article>
     </section>
-    <footer><span>Agent Mobile</span><button id="endpoint" data-icon="link"></button></footer>
+
+    <footer><span>Agent Mobile</span><button type="button" id="endpoint" data-icon="link"></button></footer>
   </main>
+
   <article class="pad locked" id="locked" hidden>
     <h1 data-icon="lock">打开本机控制台</h1>
     <p>在电脑终端运行</p><pre>am open</pre>
-    <button class="outline" id="retry">重新连接</button>
+    <button type="button" class="outline" id="retry">重新连接</button>
   </article>
+
+  <!-- 新建/编辑脚本弹窗 -->
   <dialog id="editor">
     <form>
       <div class="row between"><h2 id="editorTitle">新建脚本</h2><button type="button" class="icon" data-close data-icon="x" aria-label="关闭"></button></div>
@@ -109,13 +296,161 @@
       <div class="row"><button type="button" class="danger" id="remove">删除脚本</button><button class="primary push">保存脚本</button></div>
     </form>
   </dialog>
-  <dialog id="relay">
-    <form>
-      <div class="row between"><h2>中继设置</h2><button type="button" class="icon" data-close data-icon="x" aria-label="关闭"></button></div>
-      <label>中继域名或局域网地址<input required name="relayEndpoint" maxlength="256" spellcheck="false"></label>
-      <div class="row between actions"><button type="button" id="reset" class="outline">恢复默认</button><button class="primary">保存并重连</button></div>
-    </form>
+
+  <!-- 切换连接方式确认弹窗 -->
+  <dialog id="transportConfirm">
+    <div class="row between">
+      <h2>更换连接方式？</h2>
+      <button type="button" class="icon" data-close data-icon="x" aria-label="关闭"></button>
+    </div>
+    <p>当前已有 <strong id="confirmCount">0</strong> 台已绑定手机。更换连接方式或更改中继地址后，已绑定设备会立即离线并清除旧授权，需要重新扫描新二维码。</p>
+    <div class="row between actions">
+      <button type="button" class="outline" id="confirmCancel">取消</button>
+      <button type="button" class="danger outline" id="confirmProceed">更换并断开</button>
+    </div>
   </dialog>
+
+  <!-- 三种连接方式完整教程弹窗 -->
+  <dialog id="tutorialDialog" class="guide-dialog">
+    <div class="row between guide-head">
+      <h2>连接方式与部署教程</h2>
+      <button type="button" class="icon" data-close data-icon="x" aria-label="关闭"></button>
+    </div>
+
+    <div class="segmented guide-tabs" id="guideTabs" role="tablist" aria-label="选择教程">
+      <button type="button" role="tab" data-guide="official" aria-selected="true">官方中继</button>
+      <button type="button" role="tab" data-guide="custom" aria-selected="false">自定义中继（VPS）</button>
+      <button type="button" role="tab" data-guide="lan" aria-selected="false">局域网直连</button>
+    </div>
+
+    <div class="guide-body">
+      <!-- 教程 1：官方中继 -->
+      <section data-guide-panel="official">
+        <p class="guide-lead">最快的启用方式：无需自备公网服务器，也无需填写 KEY，适合个人跨网远程与朋友快速安装试用。</p>
+        <ol class="guide-steps">
+          <li>
+            <strong>1. 在 Mac / Linux 电脑通过 npm 安装并启动</strong>
+            <div class="code-block">
+              <pre id="codeOfficialInstall">npm install -g agent-mobile-host &amp;&amp; am start</pre>
+              <button type="button" class="outline copy-code" data-copy-target="codeOfficialInstall">复制</button>
+            </div>
+            <p class="small muted">需要 Node.js 20+ 与 npm；安装包自带平台版 Bun 运行时，无需预装 Bun。无桌面服务器可用 <code>am daemon</code> 启动并在终端运行 <code>am pair</code> 扫码。</p>
+          </li>
+          <li>
+            <strong>2. 打开手机 App 扫码绑定</strong>
+            <p class="small muted"><code>am start</code> 会自动打开本页并生成一次性配对二维码。在手机 Agent Mobile App 中点击「扫描二维码」即可完成 X25519 密钥协商与绑定。</p>
+          </li>
+          <li>
+            <strong>3. 加密与隐私说明</strong>
+            <p class="small muted">终端内容、输入与截图均使用每台设备独立派生的 AES-256-GCM 密钥端到端加密，官方中继仅在内存中转发密文帧，不存储明文内容与登录凭证。</p>
+          </li>
+        </ol>
+      </section>
+
+      <!-- 教程 2：自定义中继 -->
+      <section data-guide-panel="custom" hidden>
+        <p class="guide-lead">将中继部署到自己的公网 Linux VPS，所有密文流量只经过你的服务器。前置条件：拥有域名（解析至 VPS IP）并放行 TCP 80 / 443 端口。</p>
+        <ol class="guide-steps">
+          <li>
+            <strong>1. 在 VPS 安装宿主包并测试启动中继（需 Node.js 20+）</strong>
+            <div class="code-block">
+              <pre id="codeCustomInstall">npm install -g agent-mobile-host
+am relay --host 127.0.0.1 --port 8790</pre>
+              <button type="button" class="outline copy-code" data-copy-target="codeCustomInstall">复制</button>
+            </div>
+            <p class="small muted">新开终端执行 <code>curl -fsS http://127.0.0.1:8790/health</code> 返回 <code>{"ok":true,"service":"agent-mobile-relay"}</code> 即表示运行正常，测试后按 Ctrl+C 退出。</p>
+          </li>
+          <li>
+            <strong>2. 配置 systemd 后台常驻运行</strong>
+            <div class="code-block">
+              <pre id="codeCustomSystemd">sudo tee /etc/systemd/system/agent-mobile-relay.service &gt;/dev/null &lt;&lt;'UNIT'
+[Unit]
+Description=Agent Mobile Encrypted Relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+Environment=AM_RELAY_HOST=127.0.0.1
+Environment=AM_RELAY_PORT=8790
+ExecStart=/usr/bin/env am relay --host 127.0.0.1 --port 8790
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+sudo systemctl daemon-reload
+sudo systemctl enable --now agent-mobile-relay</pre>
+              <button type="button" class="outline copy-code" data-copy-target="codeCustomSystemd">复制</button>
+            </div>
+          </li>
+          <li>
+            <strong>3. 使用 Caddy 自动签发 HTTPS 证书并反代 WebSocket</strong>
+            <div class="code-block">
+              <pre id="codeCustomCaddy">sudo tee /etc/caddy/Caddyfile &gt;/dev/null &lt;&lt;'CADDY'
+relay.example.com {
+  @relay path /health /pair/claim /ws/*
+  handle @relay {
+    reverse_proxy 127.0.0.1:8790
+  }
+  handle {
+    respond 404
+  }
+}
+CADDY
+sudo systemctl reload caddy</pre>
+              <button type="button" class="outline copy-code" data-copy-target="codeCustomCaddy">复制</button>
+            </div>
+            <p class="small muted">将 <code>relay.example.com</code> 替换为你的真实域名。如使用 Nginx，可参考仓库 <code>packages/relay/deploy/nginx-am.dyyrjj.xyz.conf</code>，务必开启 WebSocket <code>Upgrade</code> 转发。</p>
+          </li>
+          <li>
+            <strong>4. 在本机验证并回填地址</strong>
+            <div class="code-block">
+              <pre id="codeCustomVerify">curl -fsS https://relay.example.com/health</pre>
+              <button type="button" class="outline copy-code" data-copy-target="codeCustomVerify">复制</button>
+            </div>
+            <p class="small muted">确认返回 <code>{"ok":true,"service":"agent-mobile-relay"}</code> 后，在「连接方式 → 自定义中继」填入 <code>wss://relay.example.com</code>，点「保存并切换」即可自动测活并生成新配对二维码。</p>
+          </li>
+        </ol>
+      </section>
+
+      <!-- 教程 3：局域网直连 -->
+      <section data-guide-panel="lan" hidden>
+        <p class="guide-lead">手机与电脑在同一 Wi-Fi 下直连本机内嵌中继，数据完全不出局域网、延迟最低，无需任何公网服务器。</p>
+        <ol class="guide-steps">
+          <li>
+            <strong>1. 在「连接方式 → 局域网」选择电脑局域网 IPv4</strong>
+            <p class="small muted">本机会自动列出当前有效私网 IPv4（如 <code>192.168.x.x</code>、<code>10.x.x.x</code> 或 <code>172.16-31.x.x</code>），默认监听端口 <code>18790</code>。点击「启动并切换局域网」后，宿主会在 <code>0.0.0.0:18790</code> 启动内嵌中继并自动生成局域网配对二维码。</p>
+          </li>
+          <li>
+            <strong>2. 检查 Wi-Fi 与系统权限</strong>
+            <ul class="checklist compact">
+              <li><strong>同网要求</strong>：手机与电脑连入同一个 Wi-Fi，不能使用访客网络或开启了 AP 隔离（客户端隔离）的路由器。</li>
+              <li><strong>iOS 本地网络权限</strong>：首次扫码若弹出「是否允许查找并连接到本地网络上的设备」，请点「允许」；如误拒请前往「系统设置 → 隐私与安全性 → 本地网络」开启 Agent Mobile。</li>
+              <li><strong>Android 局域网支持</strong>：请确保 Android App 升级到 <code>1.0.22</code> 及以上版本（已放开局域网私网连接，仍拦截不安全的公网明文）。</li>
+              <li><strong>电脑防火墙</strong>：macOS 弹窗请点「允许传入连接」；Linux 若启用了 UFW，可执行：</li>
+            </ul>
+            <div class="code-block">
+              <pre id="codeLanFirewall">sudo ufw allow 18790/tcp</pre>
+              <button type="button" class="outline copy-code" data-copy-target="codeLanFirewall">复制</button>
+            </div>
+          </li>
+          <li>
+            <strong>3. 常见问题排查</strong>
+            <p class="small muted">如果手机扫码提示连接超时：① 确认手机已关闭蜂窝移动数据优先或 VPN 全局代理；② 在手机浏览器访问 <code>http://&lt;电脑局域网IP&gt;:18790/health</code> 验证网络可达；③ 若电脑换了 Wi-Fi 导致 IP 变化，回本页点「刷新网卡」重新保存并扫码。</p>
+          </li>
+        </ol>
+      </section>
+    </div>
+
+    <div class="row between actions">
+      <span class="small muted">更换连接方式后需重新扫描二维码绑定</span>
+      <button type="button" class="primary" data-close>我知道了</button>
+    </div>
+  </dialog>
+
   <div id="toast" role="alert" hidden></div>
 </body>
 </html>

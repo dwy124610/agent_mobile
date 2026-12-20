@@ -26,7 +26,10 @@ export type AppIconName =
   | 'check'
   | 'lock'
   | 'sparkle'
-  | 'search';
+  | 'search'
+  | 'alertTriangle'
+  | 'alertCircle'
+  | 'checkCircle';
 
 interface AppIconProps {
   name: AppIconName;
@@ -224,6 +227,29 @@ export function AppIcon({ name, size = 18, color, strokeWidth = 1.85 }: AppIconP
         <Svg width={size} height={size} viewBox="0 0 24 24">
           <Circle cx="11" cy="11" r="7" {...common} />
           <Line x1="20" y1="20" x2="16.2" y2="16.2" {...common} />
+        </Svg>
+      );
+    case 'alertTriangle':
+      return (
+        <Svg width={size} height={size} viewBox="0 0 24 24">
+          <Path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" {...common} />
+          <Line x1="12" y1="9" x2="12" y2="13" {...common} />
+          <Line x1="12" y1="17" x2="12.01" y2="17" {...common} />
+        </Svg>
+      );
+    case 'alertCircle':
+      return (
+        <Svg width={size} height={size} viewBox="0 0 24 24">
+          <Circle cx="12" cy="12" r="9" {...common} />
+          <Line x1="12" y1="8" x2="12" y2="12" {...common} />
+          <Line x1="12" y1="16" x2="12.01" y2="16" {...common} />
+        </Svg>
+      );
+    case 'checkCircle':
+      return (
+        <Svg width={size} height={size} viewBox="0 0 24 24">
+          <Circle cx="12" cy="12" r="9" {...common} />
+          <Polyline points="8.5 12.5 11 15 15.8 9.5" {...common} />
         </Svg>
       );
   }

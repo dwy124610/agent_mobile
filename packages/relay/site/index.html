@@ -25,9 +25,9 @@
     <section class="hero" id="top">
       <div class="hero-glow" aria-hidden="true"></div>
       <div class="hero-head">
-        <div class="eyebrow">宿主 CLI · v1.0.20</div>
+        <div class="eyebrow">宿主 CLI · v1.0.23 · npm 一键安装</div>
         <h1>电脑上运行脚本，<br>手机上接管终端。</h1>
-        <p class="hero-sub">在 Mac 或 Linux 上安装宿主，打开手机扫码连接。</p>
+        <p class="hero-sub">在 Mac 或 Linux 通过 npm 安装宿主，启动后自动展示配对二维码，支持官方中继、自定义中继与局域网直连。</p>
         <div class="hero-cta">
           <a class="btn-primary" href="#get">获取安装命令</a>
           <a class="btn-secondary" href="https://github.com/dwy124610/agent_mobile">在 GitHub 查看 ›</a>
@@ -203,14 +203,14 @@
                 <circle cx="12" cy="16" r="1"/>
               </svg>
             </div>
-            <h3>加密中继</h3>
-            <p>终端数据以加密帧传输，中继仅负责转发。</p>
+            <h3>三种连接模式</h3>
+            <p>控制台内置官方中继、自建 VPS（am relay）与局域网内嵌中继，配完整部署教程。</p>
             <div class="f-visual f-visual-relay" aria-hidden="true">
-              <span class="fv-node">宿主</span>
+              <span class="fv-node">官方</span>
               <span class="fv-wire"><i>加密帧</i></span>
-              <span class="fv-node fv-node-mid">中继</span>
+              <span class="fv-node fv-node-mid">自建</span>
               <span class="fv-wire"><i>加密帧</i></span>
-              <span class="fv-node fv-node-mint">手机</span>
+              <span class="fv-node fv-node-mint">局域网</span>
             </div>
           </article>
 
@@ -288,15 +288,15 @@
     <section class="get-section" id="get">
       <div class="wrap">
         <div class="get-card reveal">
-          <h2>下载后，用一行命令安装。</h2>
+          <h2>一行 npm 命令安装，扫码即用。</h2>
           <p class="get-req">Node.js 20+ · npm · macOS / Linux · x64 / arm64</p>
           <div class="command">
-            <code id="install">npm install -g ./agent-mobile-host-1.0.20.tgz &amp;&amp; am start</code>
+            <code id="install">npm install -g agent-mobile-host &amp;&amp; am start</code>
             <button id="copy" type="button">复制命令</button>
           </div>
           <div class="get-meta">
-            <small><a id="download-install" href="/releases/agent-mobile-host-1.0.20.tgz" download>下载安装包 ↓</a> · <a href="/releases/agent-mobile-host-1.0.20.tgz.sha256">校验 SHA-256 ↗</a></small>
-            <p class="get-note">在下载目录运行上方命令。<code>am start</code> 会自动打开本机管理页。</p>
+            <small>离线安装包：<a id="download-install" href="/releases/agent-mobile-host-1.0.23.tgz" download>agent-mobile-host-1.0.23.tgz ↓</a> · <a href="/releases/agent-mobile-host-1.0.23.tgz.sha256">校验 SHA-256 ↗</a></small>
+            <p class="get-note"><code>am start</code> 会自动打开本机管理页并展示一次性配对二维码；支持在页内切换官方中继、自定义中继（<code>am relay</code>）或局域网直连。</p>
           </div>
         </div>
       </div>

@@ -2,6 +2,7 @@
 import { editPolicy, desktopObservationAllowed, setDesktopObservationAllowed } from './desktopObservation';
 import { readDashboardToken } from './webDashboard';
 import QRCode from 'qrcode';
+import { startAgentMobileRelay } from '@agent-mobile/relay';
 import { AgentMobileHostDaemon } from './daemon';
 import { MobileSimulatorBridge } from './simulatorBridge';
 import { resolveHostDirectories } from './paths';
@@ -59,6 +60,42 @@ async function main() {
     return;
   }
 
+  if (subcmd === 'relay') {
+    let hostname = process.env.AM_RELAY_HOST ?? '0.0.0.0';
+    let port = Number(process.env.AM_RELAY_PORT ?? '8790');
+    let siteDir = process.env.AM_SITE_DIR || undefined;
+    for (let i = 0; i < args.length; i++) {
+      const flag = args[i];
+      if (flag === '--host' && args[i + 1]) {
+        hostname = args[++i]!;
+      } else if (flag === '--port' && args[i + 1]) {
+        port = Number(args[++i]);
+      } else if (flag === '--site-dir' && args[i + 1]) {
+        siteDir = args[++i];
+      } else if (flag === '--help' || flag === '-h') {
+        console.log('用法: am relay [--host 0.0.0.0] [--port 8790] [--site-dir <dir>]');
+        return;
+      } else {
+        throw new Error('未知参数: ' + flag + '（用法：am relay [--host 0.0.0.0] [--port 8790]）');
+      }
+    }
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error('中继端口无效，请使用 1–65535 的整数');
+    }
+    const relay = startAgentMobileRelay({ hostname, port, siteDir });
+    console.log(`[agent-mobile-relay] 加密中继已启动: http://${relay.hostname}:${relay.port}`);
+    console.log(`[agent-mobile-relay] 健康检查地址: http://${relay.hostname === '0.0.0.0' ? '127.0.0.1' : relay.hostname}:${relay.port}/health`);
+    console.log('建议在公网服务器前置 Caddy 或 Nginx 启用 HTTPS/WSS，按 Ctrl+C 停止服务。');
+    const shutdown = async () => {
+      console.log('\n[agent-mobile-relay] stopping relay...');
+      await relay.stop(true);
+      process.exit(0);
+    };
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
+    return;
+  }
+
   if (subcmd === 'open') {
     if (!(await api('/api/status')).ok) throw new Error('本机控制台不可用');
     return openConsole();
@@ -77,8 +114,10 @@ async function main() {
       dashboardPortOverride: dashboardPort,
     });
     daemon.start();
+    const transport = daemon.getTransportStatus();
+    const modeName = transport.mode === 'official' ? '官方中继' : transport.mode === 'lan' ? '局域网' : '自定义中继';
     console.log(`[agent-mobile-host] Host ID: ${daemon.state.hostId} (${daemon.state.hostName})`);
-    console.log(`[agent-mobile-host] Relay Endpoint: ${daemon.state.relayEndpoint}`);
+    console.log(`[agent-mobile-host] Transport Mode: ${modeName} (${transport.pairRelay})`);
     console.log(`[agent-mobile-host] Local Pairing Console: ${HTTP_LOCAL_PREFIX}:${daemon.dashboardPort}`);
 
     const shutdown = async () => {
@@ -226,7 +265,7 @@ async function main() {
     }
   }
 
-  console.log('用法: am [start [--no-open] | daemon | open [--print] | pair | status | edit enable|disable|status | observe enable|disable|status | sim list|boot|tap|swipe|type|button|screenshot|install-skill]');
+  console.log('用法: am [start [--no-open] | daemon | open [--print] | pair | status | relay [--host 0.0.0.0] [--port 8790] | edit enable|disable|status | observe enable|disable|status | sim list|boot|tap|swipe|type|button|screenshot|install-skill]');
   if (!['help', '--help', '-h'].includes(subcmd)) process.exitCode = 1;
 }
 

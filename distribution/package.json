@@ -1,7 +1,16 @@
 {
   "name": "agent-mobile-host",
-  "version": "1.0.21",
-  "description": "Local terminal host and browser console for Agent Mobile on macOS and Linux",
+  "version": "1.0.23",
+  "description": "Local terminal host, QR pairing console, and encrypted relay CLI for Agent Mobile on macOS and Linux",
+  "keywords": [
+    "agent-mobile",
+    "terminal",
+    "remote-terminal",
+    "cli",
+    "claude",
+    "codex",
+    "relay"
+  ],
   "license": "UNLICENSED",
   "repository": {
     "type": "git",

@@ -22,7 +22,11 @@ const paths = {
   node: 'M12 2l9 5v10l-9 5-9-5V7zM8 15V9l8 6V9',
   system: 'M5 5h14v14H5zM9 9h6v6H9zM9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3',
   next: 'M9 5l7 7-7 7',
+  refresh: 'M21 12a9 9 0 1 1-2.64-6.36L21 8M21 3v5h-5',
+  book: 'M4 19.5A2.5 2.5 0 0 1 6.5 17H20M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z',
+  network: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z',
 };
+
 function icon(name) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   const path = document.createElementNS(svg.namespaceURI, 'path');
@@ -45,6 +49,7 @@ const el = (tag, cls, text = '') => {
 };
 function button(label, glyph, action, cls = 'icon') {
   const node = el('button', cls);
+  node.type = 'button';
   node.title = label;
   node.setAttribute('aria-label', label);
   if (glyph) node.append(icon(glyph));
@@ -57,6 +62,20 @@ function empty(glyph, text) {
   box.prepend(icon(glyph));
   return box;
 }
+function formatDateTime(input) {
+  const d = new Date(input);
+  if (Number.isNaN(d.getTime())) return '—';
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+function formatCountdown(seconds) {
+  const total = Math.max(0, Math.ceil(seconds));
+  const min = Math.floor(total / 60);
+  const sec = total % 60;
+  if (!min) return `${sec} 秒`;
+  return sec ? `${min} 分 ${sec} 秒` : `${min} 分钟`;
+}
+
 document.querySelectorAll('[data-icon]').forEach((node) => node.prepend(icon(node.dataset.icon)));
 document.querySelectorAll('[data-close]').forEach((btn) => btn.onclick = () => btn.closest('dialog').close());
 
@@ -68,6 +87,16 @@ if (location.hash) {
 const token = sessionStorage.getItem(key);
 const main = document.querySelector('main');
 let data, current, runId, offer, timer, toastTimer, busy = false, revision = 0;
+let activeTab = 'devices';
+let pairInFlight = false;
+let autoPairBackoffUntil = 0;
+let pairErrorMsg = '';
+let draftMode = 'official';
+let transportDirty = false;
+let transportBusy = false;
+let pendingTransportDraft = null;
+let customProbeHint = null;
+
 const tabs = [...document.querySelectorAll('[data-tab]')];
 const nav = document.querySelector('nav');
 const pill = el('span', 'nav-pill');
@@ -110,6 +139,7 @@ const active = (run) => ['running', 'stopping'].includes(run?.status);
 const labels = { running: '运行中', stopping: '停止中', stopped: '已停止', succeeded: '已完成', failed: '运行失败' };
 const time = (ms) => new Date(ms).toLocaleTimeString('zh-CN', { hour12: false });
 const duration = (run) => ((run.endedAt || Date.now()) - run.startedAt) / 1000;
+
 function notify(text) {
   const toast = $('toast');
   (document.querySelector('dialog[open]') || document.body).append(toast);
@@ -125,7 +155,7 @@ function locked() {
   $('relayState').classList.remove('online');
   document.querySelectorAll('dialog[open]').forEach((d) => d.close());
 }
-async function api(path, body) {
+async function api(path, body, { allowConfirm = false } = {}) {
   const res = await fetch('/api/' + path, {
     method: body ? 'POST' : 'GET',
     headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
@@ -134,7 +164,8 @@ async function api(path, body) {
   });
   if (res.status === 401) locked();
   const result = await res.json();
-  if (!result.ok) throw new Error(result.error);
+  if (allowConfirm && res.status === 409 && result.confirm) return result;
+  if (!result.ok) throw new Error(result.error || '请求失败');
   return result;
 }
 async function change(fn) {
@@ -146,6 +177,7 @@ async function change(fn) {
   catch (err) { notify(err.message); }
   finally { busy = false; refresh(); }
 }
+
 const version = new Map();
 function changed(id, value) {
   const next = JSON.stringify(value);
@@ -153,6 +185,326 @@ function changed(id, value) {
   version.set(id, next);
   return true;
 }
+
+function transportModeBadgeText(t) {
+  if (!t) return '官方中继';
+  if (t.mode === 'official') return '官方中继';
+  if (t.mode === 'lan') return '局域网 · ' + t.displayHost;
+  return '自定义中继 · ' + t.displayHost;
+}
+
+function setBanner(node, tone, text) {
+  if (!text) {
+    node.hidden = true;
+    node.textContent = '';
+    return;
+  }
+  node.hidden = false;
+  node.className = 'banner ' + (tone === 'ok' ? 'banner-ok' : tone === 'warn' ? 'banner-warn' : 'banner-err');
+  node.textContent = text;
+}
+
+async function requestPair(isAuto = false) {
+  if (pairInFlight || !data?.relayConnected) return;
+  pairInFlight = true;
+  pairErrorMsg = '';
+  revision++;
+  clearTimeout(timer);
+  renderPairArea();
+  try {
+    const res = await api('pair', {});
+    const now = Date.now();
+    const end = Date.parse(res.expiresAt);
+    offer = { ...res, start: now, end, totalMs: Math.max(1000, end - now) };
+    if (data) data.activeOffer = res.activeOffer;
+    $('qr').src = res.qr;
+    $('pairLinkInput').value = res.uri;
+    autoPairBackoffUntil = 0;
+  } catch (err) {
+    pairErrorMsg = err instanceof Error ? err.message : '配对码生成失败';
+    if (isAuto) autoPairBackoffUntil = Date.now() + 6000;
+    else notify(pairErrorMsg);
+  } finally {
+    pairInFlight = false;
+    renderPairArea();
+    if (!document.hidden && $('locked').hidden) {
+      timer = setTimeout(refresh, offer ? 950 : 2400);
+    }
+  }
+}
+
+function renderPairArea() {
+  const t = data?.transport;
+  $('pairModeBadge').textContent = transportModeBadgeText(t);
+  if (offer && (offer.activeOffer !== data?.activeOffer || !data?.relayConnected || Date.now() >= offer.end)) {
+    offer = null;
+    $('qr').removeAttribute('src');
+    $('pairLinkWrap').hidden = true;
+  }
+  const hasQr = Boolean(offer);
+  $('qr').hidden = !hasQr;
+  $('copyLink').hidden = !hasQr;
+  $('toggleLink').hidden = !hasQr;
+  $('placeholder').hidden = hasQr;
+  $('qrProgress').hidden = !hasQr;
+  $('generate').disabled = !data?.relayConnected || pairInFlight;
+  $('generate').lastChild.textContent = pairInFlight ? '生成中…' : hasQr ? '刷新配对码' : '生成配对码';
+
+  if (hasQr) {
+    const remainMs = Math.max(0, offer.end - Date.now());
+    const totalSec = Math.round(offer.totalMs / 1000);
+    const remainSec = Math.ceil(remainMs / 1000);
+    $('qrProgress').max = totalSec;
+    $('qrProgress').value = remainSec;
+    $('expiry').textContent = '仅限一次 · ' + formatCountdown(remainSec) + '后失效';
+  } else if (pairInFlight) {
+    $('qrStateTitle').textContent = '正在生成配对二维码…';
+    $('qrStateDetail').textContent = '正在向中继注册一次性加密配对凭证';
+    $('expiry').textContent = '请稍候';
+  } else if (!data?.relayConnected) {
+    $('qrStateTitle').textContent = '等待中继连接';
+    $('qrStateDetail').textContent = t?.issue || '连接成功后将自动展示一次性配对二维码';
+    $('expiry').textContent = t?.mode === 'lan' ? '等待本机局域网中继就绪' : '正在连接中继服务器';
+  } else if (pairErrorMsg) {
+    $('qrStateTitle').textContent = '暂未生成配对码';
+    $('qrStateDetail').textContent = pairErrorMsg;
+    $('expiry').textContent = '请检查连接方式或点下方「生成配对码」重试';
+  } else {
+    $('qrStateTitle').textContent = '正在准备配对码';
+    $('qrStateDetail').textContent = '连接就绪后自动生成一次性二维码';
+    $('expiry').textContent = '配对码 5 分钟内有效';
+  }
+}
+
+const modeButtons = [...document.querySelectorAll('#transportModes [data-mode]')];
+const modePanels = [...document.querySelectorAll('[data-mode-panel]')];
+
+function renderTransport() {
+  const t = data?.transport;
+  if (!t) return;
+  if (!transportDirty) {
+    draftMode = t.mode;
+    $('customRelayUrl').value = t.customUrl || '';
+    $('lanPort').value = String(t.lanPort || 18790);
+  }
+  $('officialEndpoint').textContent = t.defaultRelay;
+
+  const select = $('lanHost');
+  const prevChoice = transportDirty ? select.value : (t.lanHost || '');
+  const options = t.lanHosts.length ? t.lanHosts : [''];
+  if (JSON.stringify([...select.options].map((o) => o.value)) !== JSON.stringify(options)) {
+    select.replaceChildren(...options.map((host) => new Option(host || '未检测到局域网 IPv4', host)));
+  }
+  select.value = options.includes(prevChoice) ? prevChoice : options[0];
+
+  for (const btn of modeButtons) {
+    const selected = btn.dataset.mode === draftMode;
+    btn.setAttribute('aria-pressed', String(selected));
+    btn.classList.toggle('active', selected);
+    btn.disabled = transportBusy;
+  }
+  for (const panel of modePanels) {
+    panel.hidden = panel.dataset.modePanel !== draftMode;
+  }
+
+  const isOfficialActive = t.mode === 'official' && !transportDirty;
+  $('saveOfficial').disabled = transportBusy || isOfficialActive;
+  $('saveOfficial').textContent = isOfficialActive ? '当前已启用官方中继' : '切换为官方中继';
+
+  $('probeCustom').disabled = transportBusy;
+  $('saveCustom').disabled = transportBusy;
+  $('customRelayUrl').disabled = transportBusy;
+  $('lanHost').disabled = transportBusy || !t.lanHosts.length;
+  $('lanPort').disabled = transportBusy;
+  $('refreshLan').disabled = transportBusy;
+  $('saveLan').disabled = transportBusy || !t.lanHosts.length;
+  $('saveLan').textContent = (t.mode === 'lan' && !transportDirty) ? '重新应用局域网设置' : '启动并切换局域网';
+
+  if (customProbeHint) {
+    $('customProbeStatus').textContent = customProbeHint.text;
+    $('customProbeStatus').className = 'probe-status small ' + customProbeHint.cls;
+  } else if (t.mode === 'custom' && !transportDirty) {
+    const bits = [data.relayConnected ? '中继在线' : '正在连接中继'];
+    if (t.customLatencyMs != null) bits.push(t.customLatencyMs + ' ms');
+    bits.push('已保存');
+    $('customProbeStatus').textContent = bits.join(' · ');
+    $('customProbeStatus').className = 'probe-status small ' + (data.relayConnected ? 'online' : 'muted');
+  } else {
+    $('customProbeStatus').textContent = '保存前会自动检测 /health 连通性与延迟。';
+    $('customProbeStatus').className = 'probe-status small muted';
+  }
+
+  if (t.issue) {
+    setBanner($('transportIssue'), 'warn', t.issue);
+  } else {
+    setBanner($('transportIssue'), 'warn', '');
+  }
+}
+
+function mobileDownloadUrl() {
+  const port = data?.mobileDownloadPort || 45981;
+  const hosts = data?.transport?.lanHosts || [];
+  const configured = data?.transport?.lanHost;
+  const host = configured && hosts.includes(configured) ? configured : hosts[0];
+  return host ? `http://${host}:${port}/` : '';
+}
+
+function renderMobileDownload() {
+  const url = mobileDownloadUrl();
+  const input = $('mobileDownloadUrl');
+  const hint = $('mobileDownloadHint');
+  input.value = url || '未检测到局域网 IPv4';
+  $('copyMobileDownload').disabled = !url;
+  $('openMobileDownload').disabled = !url;
+  hint.textContent = url
+    ? '手机和 Mac 需连接同一 Wi‑Fi。下载页必须已在该局域网接口启动。'
+    : '未检测到局域网 IPv4，请连接 Wi‑Fi 或以太网后刷新。';
+}
+
+function buildDraftFor(mode) {
+  if (mode === 'official') return { mode: 'official' };
+  if (mode === 'custom') return { mode: 'custom', customUrl: $('customRelayUrl').value.trim() };
+  return {
+    mode: 'lan',
+    lanHost: $('lanHost').value || undefined,
+    lanPort: $('lanPort').valueAsNumber,
+  };
+}
+
+async function submitTransport(draft) {
+  if (transportBusy || !data) return;
+  transportBusy = true;
+  setBanner($('transportFeedback'), 'warn', '');
+  if (draft.mode === 'custom') {
+    customProbeHint = { text: '正在检测自定义中继 /health…', cls: 'muted' };
+  }
+  renderTransport();
+  try {
+    const res = await api('transport', draft, { allowConfirm: true });
+    if (res.confirm) {
+      pendingTransportDraft = draft;
+      $('confirmCount').textContent = String(res.pairedCount);
+      $('transportConfirm').showModal();
+      return;
+    }
+    transportDirty = false;
+    customProbeHint = res.latencyMs != null
+      ? { text: `测活通过 · ${res.latencyMs} ms · 已保存`, cls: 'online' }
+      : null;
+    if (res.switched) {
+      offer = null;
+      $('qr').removeAttribute('src');
+      $('pairLinkWrap').hidden = true;
+      autoPairBackoffUntil = 0;
+      setBanner($('transportFeedback'), 'ok', '连接方式已切换，请使用上方新生成的二维码重新扫码绑定。');
+      notify('连接方式已切换');
+    } else {
+      setBanner($('transportFeedback'), 'ok', '连接设置已保存。');
+      notify('连接设置已保存');
+    }
+    await refresh();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '保存失败';
+    if (draft.mode === 'custom') {
+      customProbeHint = { text: '检测失败 · ' + msg, cls: 'failed' };
+    }
+    setBanner($('transportFeedback'), 'err', msg);
+    notify(msg);
+  } finally {
+    transportBusy = false;
+    renderTransport();
+  }
+}
+
+for (const btn of modeButtons) {
+  btn.onclick = () => {
+    draftMode = btn.dataset.mode;
+    transportDirty = draftMode !== data?.transport?.mode;
+    customProbeHint = null;
+    setBanner($('transportFeedback'), 'ok', '');
+    renderTransport();
+  };
+}
+$('customRelayUrl').oninput = () => {
+  transportDirty = true;
+  customProbeHint = null;
+  renderTransport();
+};
+$('lanHost').onchange = $('lanPort').oninput = () => {
+  transportDirty = true;
+  renderTransport();
+};
+$('saveOfficial').onclick = () => submitTransport(buildDraftFor('official'));
+$('saveCustom').onclick = () => submitTransport(buildDraftFor('custom'));
+$('saveLan').onclick = () => submitTransport(buildDraftFor('lan'));
+$('refreshLan').onclick = () => {
+  notify('已刷新本机网卡列表');
+  refresh();
+};
+$('probeCustom').onclick = async () => {
+  const customUrl = $('customRelayUrl').value.trim();
+  if (!customUrl) {
+    customProbeHint = { text: '请先填写自定义中继地址，例如 wss://relay.example.com', cls: 'failed' };
+    renderTransport();
+    return;
+  }
+  transportBusy = true;
+  customProbeHint = { text: '正在测活 /health…', cls: 'muted' };
+  renderTransport();
+  try {
+    const res = await api('transport/probe', { customUrl });
+    customProbeHint = { text: `测活成功 · ${res.displayHost} · ${res.latencyMs} ms（点击「保存并切换」生效）`, cls: 'online' };
+    setBanner($('transportFeedback'), 'ok', '');
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '测活失败';
+    customProbeHint = { text: '测活失败 · ' + msg, cls: 'failed' };
+  } finally {
+    transportBusy = false;
+    renderTransport();
+  }
+};
+
+$('confirmCancel').onclick = () => {
+  pendingTransportDraft = null;
+  $('transportConfirm').close();
+};
+$('confirmProceed').onclick = () => {
+  const draft = pendingTransportDraft;
+  pendingTransportDraft = null;
+  $('transportConfirm').close();
+  if (draft) void submitTransport({ ...draft, confirmed: true });
+};
+
+function openGuide(section = 'official') {
+  const guideTabs = [...document.querySelectorAll('#guideTabs [data-guide]')];
+  const guidePanels = [...document.querySelectorAll('[data-guide-panel]')];
+  const show = (id) => {
+    for (const tab of guideTabs) tab.setAttribute('aria-selected', String(tab.dataset.guide === id));
+    for (const panel of guidePanels) panel.hidden = panel.dataset.guidePanel !== id;
+  };
+  for (const tab of guideTabs) tab.onclick = () => show(tab.dataset.guide);
+  show(section);
+  if (!$('tutorialDialog').open) $('tutorialDialog').showModal();
+}
+$('openGuide').onclick = $('guideHeaderBtn').onclick = () => openGuide(draftMode || data?.transport?.mode || 'official');
+document.querySelectorAll('[data-open-guide]').forEach((btn) => {
+  btn.onclick = () => openGuide(btn.dataset.openGuide);
+});
+document.querySelectorAll('[data-copy-target]').forEach((btn) => {
+  btn.onclick = () => {
+    const target = $(btn.dataset.copyTarget);
+    if (target) void copy(target.textContent);
+  };
+});
+$('copyMobileDownload').onclick = () => {
+  const url = mobileDownloadUrl();
+  if (url) void copy(url);
+};
+$('openMobileDownload').onclick = () => {
+  const url = mobileDownloadUrl();
+  if (url) window.open(url, '_blank', 'noopener,noreferrer');
+};
+
 function library() {
   const q = $('search').value.toLowerCase().trim();
   const scripts = data.scripts.filter((s) => (s.name + ' ' + s.command).toLowerCase().includes(q));
@@ -193,6 +545,7 @@ function historyList() {
   if (!data.runs.length) return $('records').replaceChildren(empty('history', '暂无运行记录'));
   $('records').replaceChildren(...data.runs.map((run) => {
     const row = el('button', 'record');
+    row.type = 'button';
     row.append(el('span', '', run.name), el('span', run.status, labels[run.status]),
       el('span', 'small duration', active(run) ? '—' : duration(run).toFixed(2) + ' s'),
       el('span', 'small', time(run.startedAt)), icon('next'));
@@ -241,7 +594,6 @@ function terminal(run) {
   btn.className = live ? 'danger outline' : 'primary';
   btn.replaceChildren(icon(live ? 'stop' : 'play'), live ? '停止运行' : old ? '返回当前脚本' : '运行脚本');
   btn.onclick = () => live ? stop(live.id) : old ? select(saved.id) : start(saved);
-
 }
 function deviceList() {
   const devices = data.pairedDevices;
@@ -250,7 +602,7 @@ function deviceList() {
     $('deviceList').replaceChildren(...devices.map((device) => {
       const entry = el('div', 'entry');
       const detail = el('span', 'detail');
-      detail.append(el('strong', '', device.deviceName), el('span', 'small', '绑定于 ' + new Date(device.pairedAt).toLocaleString('zh-CN')));
+      detail.append(el('strong', '', device.deviceName), el('span', 'small', '绑定于 ' + formatDateTime(device.pairedAt)));
       entry.append(icon('phone'), detail, el('span', device.online ? 'online' : 'muted', device.online ? '在线' : '离线'),
         button('解绑', null, () => {
           if (confirm('立即撤销「' + device.deviceName + '」的访问权限？')) {
@@ -259,18 +611,18 @@ function deviceList() {
         }, 'danger'));
       return entry;
     }));
-    if (!devices.length) $('deviceList').append(empty('phone', '暂无绑定设备'));
+    if (!devices.length) $('deviceList').append(empty('phone', '暂无绑定设备，请扫描上方二维码'));
   }
-  if (offer && (offer.activeOffer !== data.activeOffer || !data.relayConnected || Date.now() >= offer.end)) {
-    offer = null;
-    $('qr').removeAttribute('src');
+  renderPairArea();
+  if (
+    activeTab === 'devices' &&
+    data.relayConnected &&
+    !offer &&
+    !pairInFlight &&
+    Date.now() >= autoPairBackoffUntil
+  ) {
+    void requestPair(true);
   }
-  $('qr').hidden = $('copyLink').hidden = !offer;
-  $('placeholder').hidden = !!offer;
-  $('generate').disabled = !data.relayConnected;
-  $('generate').lastChild.textContent = offer ? '重新生成' : '生成配对码';
-  $('expiry').textContent = offer ? '仅限一次 · ' + Math.ceil((offer.end - Date.now()) / 1000) + ' 秒后失效' :
-    data.relayConnected ? '配对码 5 分钟内有效' : '等待中继连接';
 }
 function agentList() {
   if (!changed('agents', data.agents)) return;
@@ -301,6 +653,7 @@ function agentList() {
     return entry;
   }));
 }
+
 async function refresh() {
   if (!token) return locked();
   clearTimeout(timer);
@@ -321,17 +674,23 @@ async function refresh() {
     main.hidden = false;
     $('host').replaceChildren(icon('computer'), data.hostName);
     $('os').textContent = (data.platform === 'darwin' ? 'macOS' : 'Linux') + ' / ' + data.arch;
-    $('summary').textContent = data.runs.filter(active).length + ' 个运行中';
-    $('relayState').textContent = data.relayConnected ? '中继在线' : '中继离线';
+    const runningCount = data.runs.filter(active).length;
+    $('summary').textContent = activeTab === 'workspace'
+      ? runningCount + ' 个运行中'
+      : '已绑定 ' + data.pairedDevices.length + ' 台设备';
+    const modeLabel = transportModeBadgeText(data.transport);
+    $('relayState').textContent = data.relayConnected ? modeLabel + ' · 在线' : '中继离线';
     $('relayState').classList.toggle('online', data.relayConnected);
+    renderMobileDownload();
     placePill(true);
-    $('endpoint').replaceChildren(icon('link'), data.relayEndpoint);
+    $('endpoint').replaceChildren(icon('link'), modeLabel + ' (' + data.relayEndpoint + ')');
     library();
     terminal(run);
     historyList();
+    renderTransport();
     deviceList();
     agentList();
-  } catch (err) {
+  } catch {
     if (seq !== revision) return;
     $('relayState').textContent = '服务已断开';
     $('relayState').classList.remove('online');
@@ -340,14 +699,15 @@ async function refresh() {
       $('status').textContent = '本机服务已断开，正在重试';
       $('run').disabled = true;
       $('generate').disabled = true;
-      $('qr').hidden = $('copyLink').hidden = true;
+      $('qr').hidden = $('copyLink').hidden = $('toggleLink').hidden = true;
     }
   } finally {
     if (seq === revision && !document.hidden && $('locked').hidden) {
-      timer = setTimeout(refresh, data?.runs.some(active) ? 500 : offer ? 950 : 2800);
+      timer = setTimeout(refresh, data?.runs.some(active) ? 500 : offer ? 950 : 2400);
     }
   }
 }
+
 function editor(script) {
   const fields = $('editor').querySelector('form').elements;
   for (const name of ['id', 'name', 'cwd', 'command']) {
@@ -380,17 +740,22 @@ $('editor').querySelector('form').onsubmit = (e) => {
 };
 $('create').onclick = () => editor();
 $('search').oninput = library;
-$('generate').onclick = () => change(async () => {
-  $('generate').disabled = true;
-  const res = await api('pair', {});
-  offer = { ...res, end: Date.parse(res.expiresAt) };
-  $('qr').src = res.qr;
-});
+$('generate').onclick = () => {
+  autoPairBackoffUntil = 0;
+  void requestPair(false);
+};
 async function copy(text) {
-  try { await navigator.clipboard.writeText(text); notify('已复制'); }
-  catch { notify('浏览器未授权访问剪贴板'); }
+  try { await navigator.clipboard.writeText(text); notify('已复制到剪贴板'); }
+  catch { notify('浏览器未授权访问剪贴板，请手动复制'); }
 }
 $('copyLink').onclick = () => offer && copy(offer.uri);
+$('toggleLink').onclick = () => {
+  const box = $('pairLinkWrap');
+  box.hidden = !box.hidden;
+  if (!box.hidden) {
+    $('pairLinkInput').select();
+  }
+};
 $('copy').onclick = () => copy($('cmd').textContent + '\n' + $('log').textContent);
 $('expand').onclick = () => swapExcluding(main, () => $('console').classList.toggle('full'));
 document.addEventListener('keydown', (e) => {
@@ -398,38 +763,35 @@ document.addEventListener('keydown', (e) => {
     swapExcluding(main, () => $('console').classList.remove('full'));
   }
 });
-const relayForm = $('relay').querySelector('form');
-$('endpoint').onclick = $('settings').onclick = () => {
-  if (!data) return;
-  relayForm.elements.relayEndpoint.value = data.relayEndpoint;
-  $('relay').showModal();
-};
-$('reset').onclick = () => relayForm.elements.relayEndpoint.value = data.defaultRelay;
-relayForm.onsubmit = (e) => {
-  e.preventDefault();
-  const next = relayForm.elements.relayEndpoint.value.trim();
-  if (next !== data.relayEndpoint && !confirm('切换中继将断开当前连接，继续？')) return;
-  change(async () => {
-    await api('relay', Object.fromEntries(new FormData(relayForm)));
-    $('relay').close();
-  });
-};
-tabs.forEach((button) => button.onclick = () => {
-  if (!data || button.classList.contains('selected')) return;
+
+function switchTab(targetTab) {
+  const btn = tabs.find((b) => b.dataset.tab === targetTab);
+  if (!data || !btn || btn.classList.contains('selected')) return;
+  activeTab = targetTab;
   const useVT = canVT();
   swapExcluding($('console'), () => {
     for (const tab of tabs) {
-      const selected = tab === button;
+      const selected = tab === btn;
       tab.classList.toggle('selected', selected);
       tab.setAttribute('aria-pressed', String(selected));
       $(tab.dataset.tab).hidden = !selected;
     }
-    $('pageTitle').textContent = button.textContent;
-    $('create').hidden = button.dataset.tab !== 'workspace';
+    $('pageTitle').textContent = btn.textContent;
+    $('create').hidden = targetTab !== 'workspace';
+    $('guideHeaderBtn').hidden = targetTab !== 'devices';
     placePill(useVT);
   });
   refresh();
-});
+}
+tabs.forEach((btn) => btn.onclick = () => switchTab(btn.dataset.tab));
+
+function jumpToTransport() {
+  if (!data) return;
+  if (activeTab !== 'devices') switchTab('devices');
+  $('transportCard').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+$('settings').onclick = $('endpoint').onclick = $('relayStateBtn').onclick = jumpToTransport;
+
 $('retry').onclick = refresh;
 document.addEventListener('visibilitychange', () => {
   clearTimeout(timer);

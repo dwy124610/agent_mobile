@@ -950,8 +950,24 @@ export function TerminalWorkspaceScreen({
             <AppIcon name="branch" size={14} color={ui.textMuted} />
             <Text numberOfLines={1} style={styles.contextText}>{session.gitBranch}</Text>
           </>}
-          <Text style={{ marginLeft: 'auto', color: session.status === 'working' ? ui.accentText : ui.textMuted, fontSize: 12 }}>
-            {{ working: '处理中', idle: '空闲', waiting_input: '等待输入', exited: '已结束' }[session.status]}
+          <Text style={{
+            marginLeft: 'auto',
+            color:
+              session.status === 'waiting_input'
+                ? ui.warning
+                : session.status === 'exited' && session.exitCode
+                  ? ui.danger
+                  : session.status === 'working'
+                    ? ui.accentText
+                    : ui.textMuted,
+            fontSize: 12,
+            fontWeight: session.status === 'waiting_input' || (session.status === 'exited' && session.exitCode) ? '700' : '500',
+          }}>
+            {session.status === 'waiting_input'
+              ? '待审核'
+              : session.status === 'exited' && session.exitCode
+                ? `异常 · 退出码 ${session.exitCode}`
+                : ({ working: '执行中', idle: '就绪', exited: '已结束' }[session.status])}
           </Text>
         </View>}
       </Animated.View>

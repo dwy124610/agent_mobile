@@ -33,13 +33,31 @@ try {
   await page.goto(base + '/#' + readDashboardToken(daemon.dirs.configDir, daemon.dashboardPort));
   await page.locator('main').waitFor();
   assert.equal(new URL(page.url()).hash, '');
+  // Default landing tab is 设备绑定 and auto-generates the pairing QR code on load.
+  await page.waitForFunction(() => document.querySelector('#qr')?.naturalWidth > 0);
+  await page.locator('#mobileDownloadUrl').waitFor();
+  assert.match(await page.locator('#mobileDownloadUrl').inputValue(), /^http:\/\/[^:]+:\d+\/$/);
+  assert.equal(await page.locator('#copyMobileDownload').isEnabled(), true);
   if (screenshot) {
-    await page.getByLabel('运行 Node 环境', { exact: true }).click();
-    await page.waitForFunction(() => document.querySelector('#status').textContent.includes('退出码 0'));
     await page.mouse.move(0, 0);
-    await page.waitForTimeout(200);
+    await page.waitForTimeout(250);
     await page.screenshot({ path: screenshot });
   }
+  // Test 3-mode transport switcher & tutorial dialog
+  await page.click('#transportModes [data-mode=custom]');
+  await page.click('#probeCustom');
+  await page.locator('#customProbeStatus').getByText('测活成功', { exact: false }).waitFor();
+  await page.click('[data-open-guide=custom]');
+  await page.locator('#tutorialDialog[open]').waitFor();
+  await page.click('#guideTabs [data-guide=lan]');
+  await page.locator('[data-guide-panel=lan]:not([hidden])').waitFor();
+  await page.click('#tutorialDialog [data-close]');
+  await page.locator('#tutorialDialog').waitFor({ state: 'hidden' });
+  await page.click('#transportModes [data-mode=lan]');
+  await page.locator('[data-mode-panel=lan]:not([hidden])').waitFor();
+
+  // Switch to 脚本工作台 for script CRUD & execution checks
+  await page.locator('[data-tab=workspace]').click();
   await page.click('#create');
   await page.fill('[name=name]', '浏览器验收');
   await page.fill('[name=command]', "printf '输出正常\\n'; sleep 60");
@@ -279,14 +297,12 @@ try {
   });
   await install.goto(site);
   await install.getByText('中继在线', { exact: true }).waitFor({ timeout: 5000 });
-  // A local-only host build need not change the public install target.
-  const publishedTarball = (await install.locator('#install').textContent())
-    .match(/^npm install -g \.\/(agent-mobile-host-\d+\.\d+\.\d+\.tgz)(?:\s|$)/)?.[1];
-  assert.ok(publishedTarball, 'installer must name an exact version');
-  const release = '/releases/' + publishedTarball;
-  assert.equal(await install.locator('#download-install').getAttribute('href'), release);
+  const installCmd = (await install.locator('#install').textContent())?.trim() ?? '';
+  assert.match(installCmd, /^npm install -g (?:agent-mobile-host|\.\/agent-mobile-host-\d+\.\d+\.\d+\.tgz)(?:\s|$)/);
+  const downloadHref = await install.locator('#download-install').getAttribute('href');
+  assert.match(downloadHref ?? '', /^\/releases\/agent-mobile-host-\d+\.\d+\.\d+\.tgz$/);
   assert.ok(!(await install.locator('body').textContent()).includes(new URL(site).hostname));
-  assert.equal(await install.locator('a[href$=".sha256"]').getAttribute('href'), release + '.sha256');
+  assert.equal(await install.locator('a[href$=".sha256"]').getAttribute('href'), downloadHref + '.sha256');
   for (const width of [320, 390, 768, 1366]) {
     await install.setViewportSize({ width, height: 820 });
     assert.equal(await install.evaluate(() => document.documentElement.scrollWidth), width);

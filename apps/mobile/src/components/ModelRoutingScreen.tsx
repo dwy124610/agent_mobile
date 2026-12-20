@@ -122,14 +122,30 @@ export function ModelRoutingScreen({ onClose }: { onClose: () => void }) {
                   {first?.confirmed?.id ?? first?.selected ?? first?.configured ?? '暂未识别'}
                 </Text>
                 <Text style={styles.caption}>{first?.confirmed ? '已确认实际模型' : first?.selected ? '会话选择' : first?.configured ? '启动配置' : '等待模型信息'}</Text>
-                {model.items.map(({ row, count }) => <View style={styles.project} key={row.sessionId}>
-                  <View style={styles.projectRow}>
-                    <AppIcon name="folder" size={15} color={ui.textMuted} />
-                    <Text style={styles.projectName} testID="model-route-project">{row.projectLabel}</Text>
-                    <Text style={styles.caption}>{row.origin === 'desktop' ? '电脑端' : '手机端'} · {row.activity === 'working' ? '运行中' : row.activity === 'waiting_input' ? '等待输入' : row.activity ? '空闲' : '已连接'}</Text>
-                  </View>
-                  <Text style={styles.caption}>会话 {row.sessionId.slice(-6)}{row.model?.configured && (row.model.selected || row.model.confirmed) ? ' · 启动配置 ' + row.model.configured : ''}</Text>
-                </View>)}
+                {model.items.map(({ row }) => {
+                  const tone =
+                    row.activity === 'waiting_input'
+                      ? { label: '待审核', color: ui.warning, bg: ui.warningSoft }
+                      : row.activity === 'working'
+                        ? { label: '执行中', color: ui.primary, bg: ui.primarySoft }
+                        : row.activity
+                          ? { label: '空闲', color: ui.textSecondary, bg: ui.surface }
+                          : { label: '已连接', color: ui.textSecondary, bg: ui.surface };
+                  return (
+                    <View style={styles.project} key={row.sessionId}>
+                      <View style={styles.projectRow}>
+                        <AppIcon name="folder" size={15} color={ui.textMuted} />
+                        <Text style={styles.projectName} testID="model-route-project">{row.projectLabel}</Text>
+                        <View style={[styles.statusBadge, { backgroundColor: tone.bg }]}>
+                          <Text style={[styles.statusBadgeText, { color: tone.color }]}>
+                            {row.origin === 'desktop' ? '电脑端' : '手机端'} · {tone.label}
+                          </Text>
+                        </View>
+                      </View>
+                      <Text style={styles.caption}>会话 {row.sessionId.slice(-6)}{row.model?.configured && (row.model.selected || row.model.confirmed) ? ' · 启动配置 ' + row.model.configured : ''}</Text>
+                    </View>
+                  );
+                })}
               </View>;
             })}
           </View>)}
@@ -159,7 +175,9 @@ const createStyles = (ui: UiColors) => StyleSheet.create({
   agent: { ...TYPOGRAPHY.cardTitle, color: ui.text },
   modelBlock: { marginLeft: 12, paddingLeft: SPACING.sm, borderLeftWidth: 2, borderColor: ui.border, gap: 3 },
   model: { ...TYPOGRAPHY.bodyMedium },
-  project: { marginVertical: 3, borderRadius: RADIUS.md, backgroundColor: ui.surfaceElevated, paddingHorizontal: 10, paddingTop: 7 },
+  project: { marginVertical: 3, borderRadius: RADIUS.md, backgroundColor: ui.surfaceElevated, paddingHorizontal: 10, paddingTop: 7, paddingBottom: 7 },
   projectRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   projectName: { ...TYPOGRAPHY.bodyMedium, flex: 1, color: ui.text },
+  statusBadge: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: RADIUS.pill },
+  statusBadgeText: { fontSize: 11.5, fontWeight: '600' },
 });

@@ -6,21 +6,43 @@ import {
   DEFAULT_RELAY_DOMAIN, constantTimeEqual, pendingApprovalPromptSchema, randomSecret,
   sessionStatusSchema, simulatorAiActionOverlaySchema, transportIdSchema, normalizeRelayEndpoints,
 } from '@agent-mobile/protocol';
-import type { PendingApprovalPrompt, SessionStatus, SimulatorAiActionOverlay } from '@agent-mobile/protocol';
+import type { PendingApprovalPrompt, SessionStatus, SimulatorAiActionOverlay, TransportMode } from '@agent-mobile/protocol';
 import { atomicWriteJson } from './paths';
 import type { HostPersistedState } from './paths';
 import { LocalScripts, scriptSchema } from './localScripts';
+import { transportDraftSchema } from './transport';
+import type { TransportDraft } from './transport';
 import html from './dashboard/index.html' with { type: 'text' };
 import css from './dashboard/style.css' with { type: 'text' };
 import js from './dashboard/app.js' with { type: 'text' };
 
+export interface HostTransportStatus {
+  mode: TransportMode;
+  pairRelay: string;
+  displayHost: string;
+  defaultRelay: string;
+  customUrl?: string;
+  customLatencyMs?: number;
+  lanHost?: string;
+  lanPort: number;
+  lanHosts: string[];
+  lanRunning: boolean;
+  issue?: string;
+}
+
 export interface DashboardControllerHooks {
   getState: () => HostPersistedState;
+  getTransportStatus: () => HostTransportStatus;
   isRelayConnected: () => boolean;
   isOnline: (mobileId: string) => boolean;
   activeOffer: () => string | null;
   createPairingOffer: () => Promise<{ uri: string; expiresAt: string; relayHost: string }>;
   updateRelayEndpoint: (next: string) => Promise<void>;
+  configureTransport: (draft: TransportDraft) => Promise<
+    | { confirm: true; pairedCount: number }
+    | { confirm: false; switched: boolean; reconnected: boolean; latencyMs?: number; transport: HostTransportStatus }
+  >;
+  probeCustomRelay: (url: string) => Promise<{ relay: string; displayHost: string; latencyMs: number }>;
   revokeMobileDevice: (mobileId: string) => void;
   toggleAgent: (id: string, enabled: boolean) => void;
   onLocalSimAiAction: (action: Omit<SimulatorAiActionOverlay, 'actionId' | 'timestamp'>) => SimulatorAiActionOverlay;
@@ -28,6 +50,11 @@ export interface DashboardControllerHooks {
 }
 
 const tokenFile = (dir: string, port: number) => join(dir, 'dashboard-' + port + '.json');
+const DEFAULT_MOBILE_DOWNLOAD_PORT = 45981;
+const mobileDownloadPort = (() => {
+  const value = Number(process.env.AM_DOWNLOAD_PORT ?? DEFAULT_MOBILE_DOWNLOAD_PORT);
+  return Number.isInteger(value) && value >= 1024 && value <= 65535 ? value : DEFAULT_MOBILE_DOWNLOAD_PORT;
+})();
 export function readDashboardToken(dir: string, port: number): string {
   return JSON.parse(readFileSync(tokenFile(dir, port), 'utf8')).token;
 }
@@ -75,9 +102,11 @@ export function startLocalWebDashboard(port: number, configDir: string, hooks: D
       try {
         if (get && path === '/api/status') {
           const st = hooks.getState();
+          const transport = hooks.getTransportStatus();
           return ok({
-            hostId: st.hostId, hostName: st.hostName, relayEndpoint: st.relayEndpoint,
+            hostId: st.hostId, hostName: st.hostName, relayEndpoint: transport.pairRelay,
             defaultRelay: DEFAULT_RELAY_DOMAIN, relayConnected: hooks.isRelayConnected(),
+            transport, mobileDownloadPort,
             platform: process.platform, arch: process.arch, activeOffer: hooks.activeOffer(),
             pairedDevices: st.pairedDevices.map(({ mobileId, deviceName, pairedAt, lastSeenAt }) => ({
               mobileId, deviceName, pairedAt, lastSeenAt, online: hooks.isOnline(mobileId),
@@ -115,6 +144,19 @@ export function startLocalWebDashboard(port: number, configDir: string, hooks: D
             normalizeRelayEndpoints(endpoint);
             await hooks.updateRelayEndpoint(endpoint);
             return ok();
+          }
+          case '/api/transport/probe': {
+            const { customUrl } = z.object({ customUrl: z.string().trim().min(1).max(256) }).parse(body);
+            const result = await hooks.probeCustomRelay(customUrl);
+            return ok(result);
+          }
+          case '/api/transport': {
+            const draft = transportDraftSchema.parse(body);
+            const result = await hooks.configureTransport(draft);
+            if (result.confirm) {
+              return Response.json({ ok: false, confirm: true, pairedCount: result.pairedCount }, { headers, status: 409 });
+            }
+            return ok(result);
           }
           case '/api/revoke':
             hooks.revokeMobileDevice(z.object({ mobileId: transportIdSchema }).parse(body).mobileId);

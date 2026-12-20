@@ -7,6 +7,7 @@ import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'ex
 import { isDevice } from 'expo-device';
 import * as Clipboard from 'expo-clipboard';
 import Animated from 'react-native-reanimated';
+import { classifyRelayEndpoint } from '@agent-mobile/protocol';
 import { useAgentMobileStore } from '../store';
 import { useAndroidImeInset, useIosKeyboardPadding, useStableSafeAreaInsets } from '../layoutHooks';
 import { enterUp } from '../motion';
@@ -127,6 +128,20 @@ export function PairingScreen({ onCancel }: { onCancel?: () => void }) {
     }
   };
   const busy = step !== 'idle';
+  const relayHint = useMemo(() => {
+    if (!input.trim()) return null;
+    try {
+      const { payload } = readPairingCode(input);
+      const info = classifyRelayEndpoint(payload.relay);
+      return info.mode === 'official'
+        ? '将通过官方中继连接'
+        : info.mode === 'lan'
+          ? `将通过局域网连接 · ${info.host}`
+          : `将通过自定义中继连接 · ${info.host}`;
+    } catch {
+      return null;
+    }
+  }, [input]);
   return (
     <View style={[styles.root, { paddingBottom: keyboardPadding }]}>
       <View style={styles.top}>
@@ -168,7 +183,7 @@ export function PairingScreen({ onCancel }: { onCancel?: () => void }) {
             <Text style={styles.heading}>Agent Mobile</Text>
           </Animated.View>
           <Animated.View entering={enterUp(2)}>
-            <Text style={styles.hint}>在电脑上运行 <Text style={styles.command}>am pair</Text> 获取配对码</Text>
+            <Text style={styles.hint}>在电脑上运行 <Text style={styles.command}>am start</Text> 或 <Text style={styles.command}>am pair</Text> 获取配对码</Text>
           </Animated.View>
           <Animated.View entering={enterUp(3)} style={{ gap: 12 }}>
             <PressableScale accessibilityRole="button" disabled={busy} style={styles.primary} haptic="light" onPress={openCamera}>
@@ -180,14 +195,17 @@ export function PairingScreen({ onCancel }: { onCancel?: () => void }) {
               <Text style={styles.label}>粘贴配对链接</Text>
             </PressableScale>
           </Animated.View>
-          {manual ? <View style={styles.form}>
-            <TextInput accessibilityLabel="配对链接" style={styles.input} autoFocus autoCapitalize="none" autoCorrect={false}
-              value={input} onChangeText={v => { setInput(v); setError(''); }} editable={!busy}
-              placeholder="输入配对链接" placeholderTextColor={ui.textMuted} returnKeyType="go"
-              onSubmitEditing={() => submit(input, 'idle')} />
-            <PressableScale style={styles.icon} disabled={busy || !input.trim()} onPress={() => submit(input, 'idle')}>
-              <Text style={{ ...TYPOGRAPHY.bodyMedium, color: input.trim() ? ui.accentText : ui.textMuted }}>连接</Text>
-            </PressableScale>
+          {manual ? <View style={{ gap: 8 }}>
+            <View style={styles.form}>
+              <TextInput accessibilityLabel="配对链接" style={styles.input} autoFocus autoCapitalize="none" autoCorrect={false}
+                value={input} onChangeText={v => { setInput(v); setError(''); }} editable={!busy}
+                placeholder="输入配对链接" placeholderTextColor={ui.textMuted} returnKeyType="go"
+                onSubmitEditing={() => submit(input, 'idle')} />
+              <PressableScale style={styles.icon} disabled={busy || !input.trim()} onPress={() => submit(input, 'idle')}>
+                <Text style={{ ...TYPOGRAPHY.bodyMedium, color: input.trim() ? ui.accentText : ui.textMuted }}>连接</Text>
+              </PressableScale>
+            </View>
+            {!!relayHint && <Text testID="pair-relay-kind" style={[TYPOGRAPHY.caption, { textAlign: 'center', color: ui.accentText }]}>{relayHint}</Text>}
           </View> : <PressableScale disabled={busy} style={styles.textButton} onPress={() => setManual(true)}>
             <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.accentText }]}>手动输入</Text>
           </PressableScale>}

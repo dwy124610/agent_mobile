@@ -14,6 +14,7 @@ import type {
   PipelineTemplate,
   ShellSnippetItem,
 } from '@agent-mobile/protocol';
+import type { HostTransportConfig } from './transport';
 
 export interface PairedMobileRecord {
   mobileId: string;
@@ -37,6 +38,7 @@ export interface HostPersistedState {
   hostId: string;
   hostName: string;
   relayEndpoint: string;
+  transport?: HostTransportConfig;
   dashboardPort: number;
   signingKeys: { privateKey: string; publicKey: string };
   kemKeys: { privateKey: string; publicKey: string };

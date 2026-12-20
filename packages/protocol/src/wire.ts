@@ -9,11 +9,39 @@ export const MAX_ENVELOPE_BYTES = 1_572_864;
 
 const PROTO_SEP = ':' + '//';
 
+export const transportModeSchema = z.enum(['official', 'custom', 'lan']);
+export type TransportMode = z.infer<typeof transportModeSchema>;
+
 export interface NormalizedRelayEndpoints {
   wsBase: string;
   httpBase: string;
   displayHost: string;
   isSecure: boolean;
+}
+
+export interface ClassifiedRelayTransport {
+  mode: TransportMode;
+  host: string;
+  label: string;
+  endpoint: NormalizedRelayEndpoints;
+}
+
+export function isLanIPv4(host: string): boolean {
+  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return false;
+  const parts = host.split('.').map(Number);
+  if (parts.some((part) => Number.isNaN(part) || part < 0 || part > 255)) return false;
+  const [a, b] = parts as [number, number, number, number];
+  return (
+    a === 10 ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 169 && b === 254)
+  );
+}
+
+export function isLoopbackHost(host: string): boolean {
+  const lower = host.trim().toLowerCase();
+  return lower === 'localhost' || lower === '127.0.0.1' || lower === '[::1]' || lower === '::1';
 }
 
 const RETIRED_DEFAULT_HASHES = new Set([
@@ -75,6 +103,30 @@ export function normalizeRelayEndpoints(rawRelayInput?: string): NormalizedRelay
     httpBase: `${httpProto}${hostPort}`,
     displayHost: hostPort,
     isSecure,
+  };
+}
+
+export function classifyRelayEndpoint(rawRelayInput?: string): ClassifiedRelayTransport {
+  const migrated = migrateRelayEndpoint(rawRelayInput ?? DEFAULT_RELAY_DOMAIN);
+  const endpoint = normalizeRelayEndpoints(migrated);
+  const official = normalizeRelayEndpoints(DEFAULT_RELAY_DOMAIN);
+  if (endpoint.httpBase === official.httpBase) {
+    return { mode: 'official', host: endpoint.displayHost, label: '官方中继', endpoint };
+  }
+  const hostname = new URL(endpoint.httpBase).hostname;
+  if (!endpoint.isSecure && (isLanIPv4(hostname) || isLoopbackHost(hostname))) {
+    return {
+      mode: 'lan',
+      host: endpoint.displayHost,
+      label: `局域网 · ${endpoint.displayHost}`,
+      endpoint,
+    };
+  }
+  return {
+    mode: 'custom',
+    host: endpoint.displayHost,
+    label: `自定义中继 · ${endpoint.displayHost}`,
+    endpoint,
   };
 }
 

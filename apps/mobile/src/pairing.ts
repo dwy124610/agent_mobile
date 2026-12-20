@@ -1,6 +1,6 @@
 import {
-  DEFAULT_RELAY_DOMAIN, createPairProof, decryptEnvelope, deriveSessionKey, envelopeSchema,
-  generateX25519KeyPair, normalizeRelayEndpoints, parsePairingUri, randomId,
+  DEFAULT_RELAY_DOMAIN, classifyRelayEndpoint, createPairProof, decryptEnvelope, deriveSessionKey, envelopeSchema,
+  generateX25519KeyPair, isLanIPv4, isLoopbackHost, normalizeRelayEndpoints, parsePairingUri, randomId,
   relayClaimTokenFromSecret, welcomePayloadSchema, type RandomBytesFn,
 } from '@agent-mobile/protocol';
 
@@ -11,14 +11,17 @@ const failures = new Map([
   ['TOO_MANY_DEVICES', '已达设备上限，请先解绑一台设备'],
 ]);
 
-/** Mirrors the Android manifest's exact-host cleartext rules. iOS behavior is unchanged. */
+/** Allows TLS, loopback, private LAN IPv4 (RFC1918 / link-local), and the default official relay. Refuses arbitrary public cleartext. */
 export function assertMobileRelayTransport(endpoint: ReturnType<typeof normalizeRelayEndpoints>, platform: string) {
   if (platform !== 'android') return;
   const dest = new URL(endpoint.httpBase);
   const legacy = new URL(DEFAULT_RELAY_DOMAIN);
-  if (dest.protocol === 'http:' && dest.hostname !== '127.0.0.1' && dest.hostname !== 'localhost' &&
-      (legacy.protocol !== 'http:' || dest.hostname !== legacy.hostname)) {
-    throw new Error('Android 不支持此明文中继，请使用默认中继或 HTTPS 中继重新生成配对码');
+  const allowedCleartext =
+    isLoopbackHost(dest.hostname) ||
+    isLanIPv4(dest.hostname) ||
+    (legacy.protocol === 'http:' && dest.hostname === legacy.hostname);
+  if (dest.protocol === 'http:' && !allowedCleartext) {
+    throw new Error('Android 不支持公网明文中继，请使用官方中继、HTTPS/WSS 自建中继或局域网私网地址');
   }
 }
 
@@ -100,6 +103,14 @@ export async function claimHost(
     });
     text = await response.text();
   } catch {
+    const mode = classifyRelayEndpoint(payload.relay).mode;
+    if (mode === 'lan') {
+      throw new Error(
+        controller.signal.aborted
+          ? '无法连接局域网中继（超时），请确认与电脑连同一 Wi-Fi、允许本地网络权限并放行电脑防火墙'
+          : '无法连接局域网中继，请确认手机与电脑在同一 Wi-Fi 且关闭路由器 AP 隔离',
+      );
+    }
     throw new Error(controller.signal.aborted ? '连接超时，请重试' : '连接失败，请检查网络');
   } finally {
     clearTimeout(timer);

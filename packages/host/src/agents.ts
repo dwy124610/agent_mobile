@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -765,15 +766,20 @@ function scanAgyFromSummariesDb(
         cleanSessionTitle(row.preview) ??
         fallbackSessionTitle(cwd, home, 'AGY');
 
+      const agyObservedAt = mtimeMs || Date.now();
+      const agyEventId =
+        state === 'waiting' && mtimeMs > 0
+          ? createHash('sha256').update(JSON.stringify(['agy', id, state, mtimeMs])).digest('hex')
+          : undefined;
       candidates.push({
         resumeId: id,
         agentId: 'agy',
         title,
         cwd,
-        updatedAt: new Date(mtimeMs || Date.now()).toISOString(),
+        updatedAt: new Date(agyObservedAt).toISOString(),
         resumeArgs: ['--resume', id],
         externallyActive: active ? true : undefined,
-        agentActivity: state ? { state, observedAt: Date.now() } : undefined,
+        agentActivity: state ? { state, observedAt: agyObservedAt, ...(agyEventId ? { eventId: agyEventId } : {}) } : undefined,
         mtimeMs,
         active,
       });

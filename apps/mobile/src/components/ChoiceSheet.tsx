@@ -13,6 +13,7 @@ type Choice = {
   icon?: AppIconName;
   note?: string;
   badge?: number;
+  badgeTone?: 'danger' | 'warning' | 'success' | 'primary';
   selected?: boolean;
   onPress: () => void;
 };
@@ -65,7 +66,16 @@ export function ChoiceSheet({
                   <Text style={[TYPOGRAPHY.bodyMedium, { color }]}>{item.label}</Text>
                   {item.note && <Text style={[TYPOGRAPHY.caption, { color: ui.textSecondary }]}>{item.note}</Text>}
                 </View>
-                {!!item.badge && <Text style={[TYPOGRAPHY.caption, { color: ui.accentText }]}>{item.badge}</Text>}
+                {!!item.badge && (() => {
+                  const tone = item.badgeTone;
+                  const fg = tone === 'danger' ? ui.danger : tone === 'warning' ? ui.warning : tone === 'success' ? ui.success : ui.accentText;
+                  const bg = tone === 'danger' ? ui.dangerSoft : tone === 'warning' ? ui.warningSoft : tone === 'success' ? ui.successSoft : undefined;
+                  return (
+                    <View style={bg ? [styles.badgePill, { backgroundColor: bg }] : undefined}>
+                      <Text style={[TYPOGRAPHY.caption, { color: fg, fontWeight: bg ? '700' : '500' }]}>{item.badge}</Text>
+                    </View>
+                  );
+                })()}
                 {item.selected && <AppIcon name="check" size={18} color={ui.accentText} />}
               </PressableScale>
             );
@@ -86,4 +96,5 @@ const styles = StyleSheet.create({
   row: { minHeight: 46, borderRadius: RADIUS.md, paddingHorizontal: SPACING.md, paddingVertical: 7,
     flexDirection: 'row', alignItems: 'center', gap: SPACING.md },
   label: { flex: 1 },
+  badgePill: { minWidth: 24, paddingHorizontal: 8, paddingVertical: 2, borderRadius: RADIUS.pill, alignItems: 'center' },
 });

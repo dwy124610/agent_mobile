@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { freemem, totalmem } from 'node:os';
 import { join } from 'node:path';
 import {
+  DEFAULT_RELAY_DOMAIN,
   constantTimeEqual,
   createPairProof,
   decryptEnvelope,
@@ -33,6 +34,7 @@ import type {
   RpcMethodName,
   RpcRequestFrame,
   RpcResponseFrame,
+  TransportMode,
   WelcomePayload,
 } from '@agent-mobile/protocol';
 import { AccountAndQuotaManager } from './accounts';
@@ -54,7 +56,24 @@ import { commandCatalog } from './commandCatalog';
 import { editPolicy, DesktopObservation, desktopObservationAllowed, initializeDesktopObservationPolicy } from './desktopObservation';
 import { PtySessionManager } from './ptyManager';
 import { MobileSimulatorBridge } from './simulatorBridge';
+import {
+  DEFAULT_LAN_PORT,
+  buildTransportConfig,
+  deriveTransportConfigFromRelay,
+  hostTransportConfigSchema,
+  listLanIPv4Addresses,
+  probeCustomRelay,
+  resolveDirectOverrideRoute,
+  resolveTransportRoute,
+  startEmbeddedLanRelay,
+} from './transport';
+import type {
+  EmbeddedLanRelayHandle,
+  ResolvedTransportRoute,
+  TransportDraft,
+} from './transport';
 import { startLocalWebDashboard } from './webDashboard';
+import type { HostTransportStatus } from './webDashboard';
 
 export interface HostDaemonOptions {
   customStateRootDir?: string;
@@ -100,6 +119,10 @@ export class AgentMobileHostDaemon {
   >();
   private readonly modelCatalog = new AgentModelCatalog();
   private webDashboard?: { port: number; stop: () => Promise<void> };
+  private embeddedLanRelay?: EmbeddedLanRelayHandle;
+  private activeRoute: ResolvedTransportRoute;
+  private lastTransportIssue?: string;
+  private customLatencyMs?: number;
 
   constructor(opts: HostDaemonOptions = {}) {
     this.dirs = resolveHostDirectories(opts.customStateRootDir);
@@ -116,6 +139,27 @@ export class AgentMobileHostDaemon {
       this.state.dashboardPort = opts.dashboardPortOverride;
     }
     normalizeRelayEndpoints(this.state.relayEndpoint);
+    if (opts.relayOverride) {
+      this.activeRoute = resolveDirectOverrideRoute(opts.relayOverride);
+      if (!this.state.transport) {
+        this.state.transport = deriveTransportConfigFromRelay(this.state.relayEndpoint);
+      }
+    } else {
+      const parsedTransport = this.state.transport
+        ? hostTransportConfigSchema.safeParse(this.state.transport)
+        : null;
+      this.state.transport = parsedTransport?.success
+        ? parsedTransport.data
+        : deriveTransportConfigFromRelay(this.state.relayEndpoint);
+      try {
+        this.activeRoute = resolveTransportRoute(this.state.transport);
+      } catch {
+        this.state.transport = deriveTransportConfigFromRelay(DEFAULT_RELAY_DOMAIN);
+        this.state.relayEndpoint = DEFAULT_RELAY_DOMAIN;
+        this.activeRoute = resolveTransportRoute(this.state.transport);
+      }
+      this.state.relayEndpoint = this.activeRoute.pairRelay;
+    }
     this.state.agents = refreshAgentInstallStatus(this.state.agents);
     this.persistState();
 
@@ -148,6 +192,7 @@ export class AgentMobileHostDaemon {
                 pendingApproval: summary.pendingApproval,
                 lastLinePreview: summary.lastLinePreview,
                 memoryRssMb: summary.memoryRssMb,
+                exitCode: summary.exitCode,
               },
             },
             'high',
@@ -202,9 +247,12 @@ export class AgentMobileHostDaemon {
           this.broadcastSnapshot();
         },
         getState: () => this.state,
+        getTransportStatus: () => this.getTransportStatus(),
         isRelayConnected: () => this.relayAuthed,
         createPairingOffer: () => this.createPairingOffer(),
         updateRelayEndpoint: (next) => this.updateRelayEndpoint(next),
+        configureTransport: (draft) => this.configureTransport(draft),
+        probeCustomRelay: (url) => probeCustomRelay(url),
         revokeMobileDevice: (mobId) => this.revokeMobileDevice(mobId),
         onLocalSimAiAction: (act) => this.simBridge.recordAndBroadcastAiAction(act),
         onLocalSessionHook: (sid, st, appr) => this.ptyMgr.applyHookEvent(sid, st, appr),
@@ -227,6 +275,15 @@ export class AgentMobileHostDaemon {
 
   start(): void {
     this.stopped = false;
+    if (this.activeRoute.embeddedLanPort !== undefined && !this.embeddedLanRelay) {
+      try {
+        this.embeddedLanRelay = startEmbeddedLanRelay(this.activeRoute.embeddedLanPort);
+        this.lastTransportIssue = undefined;
+      } catch (err) {
+        this.lastTransportIssue = err instanceof Error ? err.message : '无法启动局域网中继';
+        return;
+      }
+    }
     this.connectRelay();
   }
 
@@ -236,26 +293,152 @@ export class AgentMobileHostDaemon {
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.simBridge.stopAll();
     await this.ptyMgr.shutdownAll();
+    const prevWs = this.ws;
+    this.ws = undefined;
     try {
-      this.ws?.close(1000, 'daemon_shutdown');
+      prevWs?.close(1000, 'daemon_shutdown');
     } catch {
       // ignore
+    }
+    if (this.embeddedLanRelay) {
+      const lan = this.embeddedLanRelay;
+      this.embeddedLanRelay = undefined;
+      await lan.stop(true);
     }
     if (this.webDashboard) {
       await this.webDashboard.stop();
     }
   }
 
-  async updateRelayEndpoint(nextEndpoint: string): Promise<void> {
-    normalizeRelayEndpoints(nextEndpoint);
-    this.state.relayEndpoint = migrateRelayEndpoint(nextEndpoint);
-    this.persistState();
+  getTransportStatus(): HostTransportStatus {
+    const cfg = this.state.transport ?? deriveTransportConfigFromRelay(this.state.relayEndpoint);
+    const lanHosts = listLanIPv4Addresses();
+    const lanIpStale =
+      this.activeRoute.mode === 'lan' &&
+      this.activeRoute.embeddedLanPort !== undefined &&
+      (!cfg.lanHost || !lanHosts.includes(cfg.lanHost));
+    return {
+      mode: this.activeRoute.mode,
+      pairRelay: this.activeRoute.pairRelay,
+      displayHost: this.activeRoute.displayHost,
+      defaultRelay: DEFAULT_RELAY_DOMAIN,
+      customUrl: cfg.customUrl ?? (this.activeRoute.mode === 'custom' ? this.activeRoute.pairRelay : undefined),
+      customLatencyMs: this.activeRoute.mode === 'custom' ? this.customLatencyMs : undefined,
+      lanHost: cfg.lanHost ?? lanHosts[0],
+      lanPort: cfg.lanPort || DEFAULT_LAN_PORT,
+      lanHosts,
+      lanRunning: Boolean(this.embeddedLanRelay),
+      issue: lanIpStale
+        ? '当前局域网 IP 已变化，请重新选择电脑的局域网 IP 并保存'
+        : this.lastTransportIssue,
+    };
+  }
+
+  async configureTransport(draft: TransportDraft): Promise<
+    | { confirm: true; pairedCount: number }
+    | { confirm: false; switched: boolean; reconnected: boolean; latencyMs?: number; transport: HostTransportStatus }
+  > {
+    const currentCfg = this.state.transport ?? deriveTransportConfigFromRelay(this.state.relayEndpoint);
+    const nextCfg = buildTransportConfig(currentCfg, draft);
+    const nextRoute = resolveTransportRoute(nextCfg);
+    const prevPair = normalizeRelayEndpoints(this.activeRoute.pairRelay).wsBase;
+    const nextPair = normalizeRelayEndpoints(nextRoute.pairRelay).wsBase;
+    const switched = this.activeRoute.mode !== nextRoute.mode || prevPair !== nextPair;
+
+    if (switched && this.state.pairedDevices.length > 0 && !draft.confirmed) {
+      return { confirm: true, pairedCount: this.state.pairedDevices.length };
+    }
+
+    let latencyMs: number | undefined;
+    if (nextCfg.mode === 'custom') {
+      const probe = await probeCustomRelay(nextCfg.customUrl!);
+      latencyMs = probe.latencyMs;
+    }
+
+    let nextLanRelay: EmbeddedLanRelayHandle | undefined = this.embeddedLanRelay;
+    let startedNewLanRelay = false;
+    if (nextRoute.embeddedLanPort !== undefined) {
+      if (!this.embeddedLanRelay || this.embeddedLanRelay.port !== nextRoute.embeddedLanPort) {
+        nextLanRelay = startEmbeddedLanRelay(nextRoute.embeddedLanPort);
+        startedNewLanRelay = true;
+      }
+    } else {
+      nextLanRelay = undefined;
+    }
+
+    if (!switched) {
+      this.state.transport = nextCfg;
+      this.state.relayEndpoint = nextRoute.pairRelay;
+      this.customLatencyMs = latencyMs;
+      this.lastTransportIssue = undefined;
+      this.persistState();
+      if (!this.relayAuthed && !this.stopped) {
+        this.connectRelay();
+      }
+      return { confirm: false, switched: false, reconnected: false, latencyMs, transport: this.getTransportStatus() };
+    }
+
+    if (this.onlineMobileIds.size > 0) {
+      this.broadcastEvent({ kind: 'rpc.evt', event: 'transport.rebindRequired', data: { mode: nextRoute.mode } }, 'high');
+      await Bun.sleep(40);
+    }
+
+    const oldLanRelay = this.embeddedLanRelay;
+    const prevWs = this.ws;
+    this.ws = undefined;
+    this.resetRelayState();
+    this.state.pairedDevices = [];
+    this.sessionKeys.clear();
     try {
-      this.ws?.close(1000, 'switch_relay');
+      prevWs?.close(1000, 'switch_transport');
     } catch {
       // ignore
     }
-    this.connectRelay();
+    if (oldLanRelay && (startedNewLanRelay || !nextLanRelay)) {
+      await oldLanRelay.stop(true);
+    }
+
+    this.embeddedLanRelay = nextLanRelay;
+    this.activeRoute = nextRoute;
+    this.state.transport = nextCfg;
+    this.state.relayEndpoint = nextRoute.pairRelay;
+    this.customLatencyMs = latencyMs;
+    this.lastTransportIssue = undefined;
+    this.persistState();
+
+    if (!this.stopped) {
+      this.connectRelay();
+      for (let i = 0; i < 30 && !this.relayAuthed; i++) {
+        await Bun.sleep(50);
+      }
+    }
+
+    return { confirm: false, switched: true, reconnected: true, latencyMs, transport: this.getTransportStatus() };
+  }
+
+  async updateRelayEndpoint(nextEndpoint: string): Promise<void> {
+    const migrated = migrateRelayEndpoint(nextEndpoint);
+    normalizeRelayEndpoints(migrated);
+    const derived = deriveTransportConfigFromRelay(migrated);
+    const prevWs = this.ws;
+    this.ws = undefined;
+    this.resetRelayState();
+    try {
+      prevWs?.close(1000, 'switch_relay');
+    } catch {
+      // ignore
+    }
+    if (this.embeddedLanRelay) {
+      const oldLan = this.embeddedLanRelay;
+      this.embeddedLanRelay = undefined;
+      await oldLan.stop(true);
+    }
+    this.state.relayEndpoint = migrated;
+    this.state.transport = derived;
+    this.activeRoute = resolveDirectOverrideRoute(migrated);
+    this.lastTransportIssue = undefined;
+    this.persistState();
+    if (!this.stopped) this.connectRelay();
   }
 
   private clearRelayKeepalive() {
@@ -322,7 +505,7 @@ export class AgentMobileHostDaemon {
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.resetRelayState();
 
-    const ep = normalizeRelayEndpoints(this.state.relayEndpoint);
+    const ep = normalizeRelayEndpoints(this.activeRoute.connectRelay);
     const wsUrl = `${ep.wsBase}/ws/host/${this.state.hostId}`;
     const ws = new WebSocket(wsUrl);
     this.ws = ws;
@@ -364,6 +547,7 @@ export class AgentMobileHostDaemon {
         case 'relay.authenticated': {
           this.relayAuthed = true;
           this.reconnectAttempts = 0;
+          this.lastTransportIssue = undefined;
           this.syncAuthorizedDevicesToRelay();
           this.startRelayKeepalive(ws);
           break;
@@ -435,7 +619,15 @@ export class AgentMobileHostDaemon {
 
   async createPairingOffer(ttlSec = 300): Promise<{ uri: string; expiresAt: string; relayHost: string }> {
     if (!this.relayAuthed) {
-      throw new Error(`尚未连接到中继服务器 (${this.state.relayEndpoint})，请检查网络或先启动中继`);
+      throw new Error(`尚未连接到中继服务器 (${this.activeRoute.displayHost})，请检查连接设置`);
+    }
+    if (
+      this.activeRoute.mode === 'lan' &&
+      this.activeRoute.embeddedLanPort !== undefined &&
+      this.state.transport?.lanHost &&
+      !listLanIPv4Addresses().includes(this.state.transport.lanHost)
+    ) {
+      throw new Error('当前局域网 IP 已变化，请在连接方式中重新选择电脑的局域网 IP 并保存');
     }
     if (this.pendingOtpRegistrations.size) throw new Error('配对码生成中，请稍候');
     const qrSecret = randomSecret();
@@ -472,10 +664,10 @@ export class AgentMobileHostDaemon {
       });
     });
 
-    const ep = normalizeRelayEndpoints(this.state.relayEndpoint);
+    const ep = normalizeRelayEndpoints(this.activeRoute.pairRelay);
     const uri = buildPairingUri({
       v: 1,
-      relay: this.state.relayEndpoint,
+      relay: this.activeRoute.pairRelay,
       hostId: this.state.hostId,
       secret: qrSecret,
       pub: this.state.kemKeys.publicKey,
@@ -603,7 +795,7 @@ export class AgentMobileHostDaemon {
             ? process.platform
             : 'darwin',
         arch: process.arch,
-        relayDomain: normalizeRelayEndpoints(this.state.relayEndpoint).displayHost,
+        relayDomain: normalizeRelayEndpoints(this.activeRoute.pairRelay).displayHost,
         tmuxAvailable: this.ptyMgr.isTmuxAvailable,
         iosSimctlAvailable: this.simBridge.isIosSimctlAvailable,
         androidAdbAvailable: this.simBridge.isAndroidAdbAvailable,

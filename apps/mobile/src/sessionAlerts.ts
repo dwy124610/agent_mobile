@@ -1,6 +1,62 @@
-import type { AgentTurnActivity, HistoricalSessionEntry } from '@agent-mobile/protocol';
+import type { AgentTurnActivity, HistoricalSessionEntry, SessionStatus } from '@agent-mobile/protocol';
 
-export type SessionAlert = { id: string; kind: 'completed' | 'interrupted'; source: 'desktop' | 'mobile' };
+export type SessionAlertKind = 'completed' | 'waiting' | 'interrupted';
+
+export type SessionAlert = {
+  id: string;
+  kind: SessionAlertKind;
+  source: 'desktop' | 'mobile';
+  agentId?: string;
+  sessionId?: string;
+  observationId?: string;
+  resumeId?: string;
+  createdAt?: number;
+};
+
+export function evaluateMobileSessionAlert(input: {
+  hostId: string;
+  agentId: string;
+  sessionId: string;
+  prevStatus?: SessionStatus;
+  nextStatus: SessionStatus;
+  hasPendingApproval?: boolean;
+  exitCode?: number;
+  now?: number;
+}): SessionAlert | null {
+  const { hostId, agentId, sessionId, prevStatus, nextStatus, hasPendingApproval, exitCode, now = Date.now() } = input;
+  if (!agentId || agentId === 'shell' || prevStatus === nextStatus) return null;
+  if (nextStatus === 'waiting_input') {
+    return {
+      id: `${hostId}:mobile:waiting:${sessionId}:${now}`,
+      kind: 'waiting',
+      source: 'mobile',
+      agentId,
+      sessionId,
+      createdAt: now,
+    };
+  }
+  if (prevStatus === 'working' && nextStatus === 'idle' && !hasPendingApproval) {
+    return {
+      id: `${hostId}:mobile:completed:${sessionId}:${now}`,
+      kind: 'completed',
+      source: 'mobile',
+      agentId,
+      sessionId,
+      createdAt: now,
+    };
+  }
+  if (nextStatus === 'exited' && (exitCode ?? 0) !== 0) {
+    return {
+      id: `${hostId}:mobile:interrupted:${sessionId}:${exitCode}`,
+      kind: 'interrupted',
+      source: 'mobile',
+      agentId,
+      sessionId,
+      createdAt: now,
+    };
+  }
+  return null;
+}
 
 export class SessionAlertGate {
   private sample = new Map<string, AgentTurnActivity>();
@@ -8,7 +64,11 @@ export class SessionAlertGate {
   private sampledAt = 0;
   private seen = new Set<string>();
 
-  reset() { this.sample.clear(); this.scope = ''; this.sampledAt = 0; }
+  reset() {
+    this.sample.clear();
+    this.scope = '';
+    this.sampledAt = 0;
+  }
 
   accept(alert: SessionAlert): boolean {
     if (this.seen.has(alert.id)) return false;
@@ -23,13 +83,29 @@ export class SessionAlertGate {
     const alerts: SessionAlert[] = [];
     for (const row of rows) {
       const next = row.agentActivity;
-      if (!row.externallyActive || !row.observationId || !next) continue;
-      const session = row.resumeId + ':' + row.observationId;
+      if (!row.externallyActive || !next) continue;
+      const session = row.resumeId + ':' + (row.observationId ?? 'local');
       sample.set(session, next);
-      if (!hasBaseline || !next.eventId || (next.state !== 'completed' && next.state !== 'interrupted')) continue;
+      if (!hasBaseline || !next.eventId) continue;
+      if (next.state !== 'completed' && next.state !== 'waiting' && next.state !== 'interrupted') continue;
       const prior = this.sample.get(session);
-      if (!prior || prior.state !== 'running' || !prior.observedAt || next.observedAt <= prior.observedAt) continue;
-      const alert: SessionAlert = { id: scope.split('/')[0] + ':' + next.eventId, kind: next.state, source: 'desktop' };
+      if (!prior || !prior.observedAt || next.observedAt <= prior.observedAt) continue;
+      const validTransition =
+        next.state === 'completed'
+          ? prior.state === 'running'
+          : next.state === 'waiting'
+            ? prior.state !== 'waiting' || prior.eventId !== next.eventId
+            : prior.state === 'running' || prior.state === 'waiting';
+      if (!validTransition) continue;
+      const alert: SessionAlert = {
+        id: scope.split('/')[0] + ':' + next.eventId,
+        kind: next.state,
+        source: 'desktop',
+        agentId: row.agentId,
+        observationId: row.observationId,
+        resumeId: row.resumeId,
+        createdAt: now,
+      };
       if (this.accept(alert)) alerts.push(alert);
     }
     this.sample = sample;

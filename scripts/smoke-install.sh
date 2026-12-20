@@ -33,8 +33,12 @@ for i in $(seq 1 60); do
   if "$cli" status 2>/dev/null | grep -q '"relayConnected": true'; then
     "$cli" open --print | grep -q "^http://127.0.0.1:$AM_DASHBOARD_PORT/#"
     "$cli" pair | grep -q 'agent-mobile://pair?'
-    curl --silent --fail "http://127.0.0.1:$AM_DASHBOARD_PORT/" | grep -q '脚本工作台'
-    echo 'PASS: npm install, am start, status, open, pairing and dashboard HTML'
+    "$cli" relay --help | grep -q 'am relay'
+    html=$(curl --silent --fail "http://127.0.0.1:$AM_DASHBOARD_PORT/")
+    printf '%s' "$html" | grep -q '扫码绑定这台电脑'
+    printf '%s' "$html" | grep -q '连接方式'
+    printf '%s' "$html" | grep -q '脚本工作台'
+    echo 'PASS: npm install, am start, status, open, pair, relay help and dashboard HTML'
     exit 0
   fi
   sleep 0.25

@@ -26,7 +26,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import { SafeAreaProvider, initialWindowMetrics } from 'react-native-safe-area-context';
-import type { TerminalSessionSummary } from '@agent-mobile/protocol';
+import { classifyRelayEndpoint, type TerminalSessionSummary } from '@agent-mobile/protocol';
 import { AgentSessionsScreen } from './src/components/AgentSessionsScreen';
 import { AppIcon } from './src/components/AppIcons';
 import { SessionAlertSurface } from './src/components/SessionAlerts';
@@ -50,6 +50,8 @@ import { TerminalWorkspaceScreen } from './src/components/TerminalWorkspaceScree
 import { PressableScale, PulseDot } from './src/components/motion';
 import { useStableSafeAreaInsets } from './src/layoutHooks';
 import { enterFade, enterUp, haptic } from './src/motion';
+import type { SessionAlert } from './src/sessionAlerts';
+import { summarizeAttentionCounts } from './src/sessionStatus';
 import { useAgentMobileStore } from './src/store';
 import {
   RADIUS,
@@ -72,6 +74,7 @@ function TabButton({
   tab,
   selected,
   waiting,
+  badgeColor,
   ui,
   styles,
   onPress,
@@ -79,6 +82,7 @@ function TabButton({
   tab: (typeof tabs)[number];
   selected: boolean;
   waiting: number;
+  badgeColor?: string;
   ui: UiColors;
   styles: ReturnType<typeof createStyles>;
   onPress: () => void;
@@ -124,7 +128,10 @@ function TabButton({
         <View style={styles.tabIconWrap}>
           <AppIcon name={tab.icon} color={color} size={24} strokeWidth={selected ? 2.1 : 1.8} />
           {tab.kind === 'agent' && waiting > 0 && (
-            <Animated.View entering={ZoomIn.springify()} style={styles.waitingBadge}>
+            <Animated.View
+              entering={ZoomIn.springify()}
+              style={[styles.waitingBadge, badgeColor ? { backgroundColor: badgeColor } : null]}
+            >
               <Text style={styles.waitingBadgeText}>{waiting > 99 ? '99+' : waiting}</Text>
             </Animated.View>
           )}
@@ -184,7 +191,10 @@ function MainShell() {
   const relayConnected = useAgentMobileStore((s) => s.relayConnected);
   const hostOnline = useAgentMobileStore((s) => s.hostOnline);
   const rttMs = useAgentMobileStore((s) => s.rttMs);
+  const lastConnectionError = useAgentMobileStore((s) => s.lastConnectionError);
   const snapshot = useAgentMobileStore((s) => s.snapshot);
+  const historyByAgent = useAgentMobileStore((s) => s.historyByAgent);
+  const completedMobileSessions = useAgentMobileStore((s) => s.completedMobileSessions);
   const activeTab = useAgentMobileStore((s) => s.activeTab);
   const setActiveTab = useAgentMobileStore((s) => s.setActiveTab);
   const openedSessionId = useAgentMobileStore((s) => s.openedSessionId);
@@ -343,13 +353,59 @@ function MainShell() {
   }
 
   const currentHost = pairedHosts.find((h) => h.hostId === activeHostId) ?? pairedHosts[0]!;
+  let currentTransport: ReturnType<typeof classifyRelayEndpoint> | null = null;
+  try {
+    currentTransport = classifyRelayEndpoint(currentHost.relayEndpoint);
+  } catch {
+    currentTransport = null;
+  }
   const openedSession = snapshot?.sessions.find((s) => s.sessionId === openedSessionId) ?? null;
   const enabledAgents = (snapshot?.agents ?? []).filter(a => a.enabledInTabBar).sort((a, b) => a.sortOrder - b.sortOrder);
-  const waiting = (snapshot?.sessions ?? []).filter(s => s.status === 'waiting_input').length;
+  const globalAttention = summarizeAttentionCounts(
+    snapshot?.sessions ?? [],
+    historyByAgent,
+    completedMobileSessions,
+    undefined,
+    hostOnline,
+  );
+  const waiting = globalAttention.total;
+  const waitingBadgeColor =
+    globalAttention.highest === 'interrupted'
+      ? ui.danger
+      : globalAttention.highest === 'waiting'
+        ? ui.warning
+        : globalAttention.highest === 'completed'
+          ? ui.success
+          : ui.warning;
   const activeAgentProfile =
     activeTab.kind === 'agent'
       ? enabledAgents.find((a) => a.id === activeTab.agentId) ?? enabledAgents[0]
       : undefined;
+
+  const handleLocateAlert = (alert: SessionAlert) => {
+    Keyboard.dismiss();
+    closeEdit();
+    closeObservation();
+    const targetAgentId = alert.agentId || enabledAgents[0]?.id || '';
+    if (alert.source === 'mobile' && alert.sessionId) {
+      if (targetAgentId) setActiveTab({ kind: 'agent', agentId: targetAgentId });
+      setSessionSections((prev) => ({ ...prev, phone: true }));
+      openSessionWorkspace(alert.sessionId);
+      return;
+    }
+    if (targetAgentId) setActiveTab({ kind: 'agent', agentId: targetAgentId });
+    setSessionSections((prev) => ({ ...prev, desktop: true }));
+    if (alert.source === 'desktop' && alert.observationId && activeHostId) {
+      const rows = historyByAgent[targetAgentId] ?? [];
+      const paneIds = rows.flatMap((row) => (row.externallyActive && row.observationId ? [row.observationId] : []));
+      setObservationTarget({
+        hostId: activeHostId,
+        agentId: targetAgentId,
+        initialPane: alert.observationId,
+        paneIds: paneIds.includes(alert.observationId) ? paneIds : [alert.observationId],
+      });
+    }
+  };
 
   const statusColor =
     relayConnected && hostOnline ? ui.success : relayConnected ? ui.warning : ui.danger;
@@ -396,7 +452,7 @@ function MainShell() {
 
   const renderMainBody = () => {
     if (activeTab.kind === 'config') {
-      return <ConfigScreen pageHeader={scrollingHeader} onAddAnotherHost={() => setAddingHost(true)} onOpenPipeline={openPipeline} />;
+      return <ConfigScreen pageHeader={scrollingHeader} onAddAnotherHost={() => setAddingHost(true)} onOpenPipeline={openPipeline} onLocateAlert={handleLocateAlert} />;
     }
     if (!snapshot) {
       return (
@@ -406,10 +462,16 @@ function MainShell() {
           <Animated.View entering={enterUp(0)} style={styles.connectingCard}>
             <ActivityIndicator color={ui.primary} size="small" />
             <Text style={[TYPOGRAPHY.cardTitle, { color: ui.text, marginTop: SPACING.md }]}>
-              {relayConnected ? '等待电脑主机响应' : '正在连接中继'}
+              {relayConnected ? '等待电脑主机响应' : currentTransport?.mode === 'lan' ? '正在连接局域网中继' : '正在连接中继'}
             </Text>
-            <Text style={[TYPOGRAPHY.caption, { color: ui.textMuted, marginTop: SPACING.xs }]}>
-              {relayConnected ? '电脑上线后会自动继续连接' : '若长时间未连接，请重试或切换主机'}
+            <Text style={[TYPOGRAPHY.caption, { color: lastConnectionError ? ui.danger : ui.textMuted, marginTop: SPACING.xs, textAlign: 'center' }]}>
+              {lastConnectionError
+                ? lastConnectionError
+                : relayConnected
+                  ? '电脑上线后会自动继续连接'
+                  : currentTransport?.mode === 'lan'
+                    ? '请确保手机与电脑在同一 Wi-Fi 并已允许本地网络访问'
+                    : '若长时间未连接，请重试或切换主机'}
             </Text>
             <PressableScale style={styles.textAction} testID="agent-open-model-routing" onPress={openModelRouting}>
               <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.accentText }]}>模型路由</Text>
@@ -522,6 +584,7 @@ function MainShell() {
                   tab={tab}
                   selected={selected}
                   waiting={tab.kind === 'agent' ? waiting : 0}
+                  badgeColor={tab.kind === 'agent' ? waitingBadgeColor : undefined}
                   ui={ui}
                   styles={styles}
                   onPress={() => {
@@ -558,7 +621,7 @@ function MainShell() {
         </Animated.View>
       )}
 
-      <SessionAlertSurface />
+      <SessionAlertSurface onLocateAlert={handleLocateAlert} />
       <HandoffModal sourceSession={handoffTarget} onClose={() => setHandoffTarget(null)} />
       <SkillExtractModal session={skillTarget} onClose={() => setSkillTarget(null)} />
       <GitDiffReviewModal session={diffTarget} onClose={() => setDiffTarget(null)} />
@@ -566,17 +629,25 @@ function MainShell() {
       <ChoiceSheet title="切换主机" testID="host-choice-sheet" visible={showHostSwitcher}
         onClose={() => setShowHostSwitcher(false)}
         choices={[
-          ...pairedHosts.map(host => ({
-            id: 'host-option-' + host.hostId,
-            label: host.hostName,
-            note: host.hostId === currentHost.hostId ? '当前主机' : '已配对',
-            icon: 'terminal' as const,
-            selected: host.hostId === currentHost.hostId,
-            onPress: () => {
-              switchActiveHost(host.hostId);
-              setShowHostSwitcher(false);
-            },
-          })),
+          ...pairedHosts.map(host => {
+            let transportLabel = '';
+            try {
+              transportLabel = classifyRelayEndpoint(host.relayEndpoint).label;
+            } catch {
+              transportLabel = host.relayEndpoint;
+            }
+            return {
+              id: 'host-option-' + host.hostId,
+              label: host.hostName,
+              note: (host.hostId === currentHost.hostId ? '当前主机 · ' : '') + transportLabel,
+              icon: 'terminal' as const,
+              selected: host.hostId === currentHost.hostId,
+              onPress: () => {
+                switchActiveHost(host.hostId);
+                setShowHostSwitcher(false);
+              },
+            };
+          }),
           {
             id: 'add-host', label: '绑定新主机', icon: 'plus' as const,
             onPress: () => { setShowHostSwitcher(false); setAddingHost(true); },

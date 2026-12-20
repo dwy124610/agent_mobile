@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import {
   DEFAULT_RELAY_DOMAIN,
   buildPairingUri,
+  classifyRelayEndpoint,
   createPairProof,
   decryptEnvelope,
   deriveSessionKey,
@@ -9,6 +10,8 @@ import {
   generateEd25519KeyPair,
   generateX25519KeyPair,
   hostIdFromSigningPubKey,
+  isLanIPv4,
+  isLoopbackHost,
   migrateRelayEndpoint,
   normalizeRelayEndpoints,
   otpHashFromClaimToken,
@@ -93,5 +96,25 @@ describe('@agent-mobile/protocol crypto & wire', () => {
     expect(normalizeRelayEndpoints('121.41.12.23:8790').wsBase).toBe('ws://121.41.12.23:8790');
     expect(normalizeRelayEndpoints('wss://121.41.12.23:8443').wsBase).toBe('wss://121.41.12.23:8443');
     expect(normalizeRelayEndpoints('relay.example.com').wsBase).toBe('wss://relay.example.com');
+
+    // LAN IPv4 detection & relay transport classification
+    expect(isLanIPv4('192.168.1.24')).toBe(true);
+    expect(isLanIPv4('10.0.0.15')).toBe(true);
+    expect(isLanIPv4('172.16.0.1')).toBe(true);
+    expect(isLanIPv4('172.31.255.254')).toBe(true);
+    expect(isLanIPv4('169.254.10.2')).toBe(true);
+    expect(isLanIPv4('172.32.0.1')).toBe(false);
+    expect(isLanIPv4('121.41.12.23')).toBe(false);
+    expect(isLanIPv4('999.1.1.1')).toBe(false);
+    expect(isLoopbackHost('127.0.0.1')).toBe(true);
+    expect(isLoopbackHost('localhost')).toBe(true);
+    expect(isLoopbackHost('192.168.1.1')).toBe(false);
+
+    expect(classifyRelayEndpoint(DEFAULT_RELAY_DOMAIN).mode).toBe('official');
+    expect(classifyRelayEndpoint('am.dyyrjj.xyz').mode).toBe('official');
+    expect(classifyRelayEndpoint('ws://192.168.1.10:18790').mode).toBe('lan');
+    expect(classifyRelayEndpoint('ws://192.168.1.10:18790').label).toBe('局域网 · 192.168.1.10:18790');
+    expect(classifyRelayEndpoint('wss://relay.example.com').mode).toBe('custom');
+    expect(classifyRelayEndpoint('wss://relay.example.com').label).toBe('自定义中继 · relay.example.com');
   });
 });

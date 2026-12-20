@@ -21,7 +21,7 @@ import Animated, {
   type SharedValue,
 } from 'react-native-reanimated';
 import { useAgentModels } from './useAgentModels';
-import { planModelArguments, type AgentProfileConfig } from '@agent-mobile/protocol';
+import { classifyRelayEndpoint, planModelArguments, type AgentProfileConfig } from '@agent-mobile/protocol';
 import {
   COMMON_CUSTOM_COMMAND_PRESETS,
   detectLaunchPresetId,
@@ -41,6 +41,7 @@ import {
   type UiColors,
 } from '../theme';
 import { AppIcon } from './AppIcons';
+import type { SessionAlert } from '../sessionAlerts';
 import { SessionAlertSettings } from './SessionAlerts';
 import { PressableScale } from './motion';
 import { ClippedDisclosure } from './motion/ClippedDisclosure';
@@ -378,8 +379,9 @@ function DraggableAgentItem({
   );
 }
 
-export function ConfigScreen({ pageHeader, onAddAnotherHost, onOpenPipeline }: {
+export function ConfigScreen({ pageHeader, onAddAnotherHost, onOpenPipeline, onLocateAlert }: {
   pageHeader?: React.ReactNode; onAddAnotherHost: () => void; onOpenPipeline: (cwd: string) => void;
+  onLocateAlert?: (alert: SessionAlert) => void;
 }) {
   const { ui, mode } = useAppTheme();
   const styles = useMemo(() => createStyles(ui), [ui]);
@@ -389,6 +391,7 @@ export function ConfigScreen({ pageHeader, onAddAnotherHost, onOpenPipeline }: {
   const [expandedAgentId, setExpandedAgentId] = useState<string | null>(null);
 
   const snapshot = useAgentMobileStore((s) => s.snapshot);
+  const activeHost = useAgentMobileStore((s) => s.pairedHosts.find((h) => h.hostId === s.activeHostId));
   const callRpc = useAgentMobileStore((s) => s.callRpc);
   const unbindCurrentHost = useAgentMobileStore((s) => s.unbindCurrentHost);
   const terminalTheme = useAgentMobileStore((s) => s.terminalTheme);
@@ -502,7 +505,7 @@ export function ConfigScreen({ pageHeader, onAddAnotherHost, onOpenPipeline }: {
       <Pressable accessible={false} style={{ gap: 10 }} onPress={Keyboard.dismiss}>
       <Text style={styles.title}>设置</Text>
       <Text style={[TYPOGRAPHY.sectionTitle, { color: ui.text, marginBottom: 8 }]}>通知</Text>
-      <SessionAlertSettings />
+      <SessionAlertSettings onLocateAlert={onLocateAlert} />
       <Text style={styles.heading}>外观</Text>
       <View style={styles.segment}>
         {(['system', 'light', 'dark'] as const).map((id, index) => (
@@ -663,7 +666,15 @@ export function ConfigScreen({ pageHeader, onAddAnotherHost, onOpenPipeline }: {
             <AppIcon name={diagnostics ? 'chevronDown' : 'chevronRight'} size={17} color={ui.textMuted} />
           </PressableScale>
           {diagnostics && <View style={{ gap: 5, paddingBottom: 12 }}>
-            <Text selectable style={styles.detail}>{snapshot.hostInfo.relayDomain}</Text>
+            <Text selectable style={styles.detail}>
+              {(() => {
+                try {
+                  return classifyRelayEndpoint(activeHost?.relayEndpoint ?? snapshot.hostInfo.relayDomain).label;
+                } catch {
+                  return snapshot.hostInfo.relayDomain;
+                }
+              })()} · {snapshot.hostInfo.relayDomain}
+            </Text>
             <Text style={styles.detail}>{snapshot.hostInfo.platform} · {snapshot.hostInfo.arch} · 可用内存 {snapshot.hostInfo.freeMemMb} / {snapshot.hostInfo.totalMemMb} MB</Text>
             <Text style={styles.detail}>tmux {snapshot.hostInfo.tmuxAvailable ? '✓' : '–'}　iOS {snapshot.hostInfo.iosSimctlAvailable ? '✓' : '–'}　Android {snapshot.hostInfo.androidAdbAvailable ? '✓' : '–'}</Text>
           </View>}

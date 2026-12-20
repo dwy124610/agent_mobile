@@ -15,7 +15,13 @@ export function parseClaudeTurn(meta: ClaudeMetadata, rows: readonly unknown[]):
   const status = meta.status?.toLowerCase();
   if (status && ['working', 'running', 'busy', 'processing'].includes(status)) return { state: 'running', observedAt };
   if (status && ['waiting', 'waiting_input', 'awaiting_input', 'waiting_for_permission', 'permission', 'permission_prompt', 'blocked'].includes(status)) {
-    return { state: 'waiting', observedAt };
+    return observedAt > 0
+      ? {
+          state: 'waiting',
+          observedAt,
+          eventId: createHash('sha256').update(JSON.stringify([meta.sessionId, 'waiting', observedAt])).digest('hex'),
+        }
+      : { state: 'waiting', observedAt };
   }
   // Read only structural fields. A tool call, silence, or a stopped terminal
   // is not proof that an agent completed the current turn.

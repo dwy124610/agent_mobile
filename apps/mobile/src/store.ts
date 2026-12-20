@@ -3,8 +3,9 @@ import * as Device from 'expo-device';
 import * as SecureStore from 'expo-secure-store';
 import { create } from 'zustand';
 import { AppState, Platform } from 'react-native';
-import { SessionAlertGate, type SessionAlert } from './sessionAlerts';
+import { SessionAlertGate, evaluateMobileSessionAlert, type SessionAlert } from './sessionAlerts';
 import {
+  classifyRelayEndpoint,
   decryptEnvelope,
   deriveSessionKey,
   encryptEnvelope,
@@ -102,8 +103,10 @@ export interface MobileAppState {
   sessionAlertsEnabled: boolean;
   nativeSessionAlerts: boolean;
   sessionAlerts: SessionAlert[];
+  completedMobileSessions: Record<string, boolean>;
   resetSessionAlertBaseline: () => void;
   clearSessionAlerts: () => void;
+  markMobileSessionSeen: (sessionId: string) => void;
 
   bootstrapFromStorage: () => Promise<void>;
   pairWithUri: (rawUri: string) => Promise<void>;
@@ -169,6 +172,16 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
   let claiming = false;
   let channel: { channelId: string; seq: number } | undefined;
   const alertGate = new SessionAlertGate();
+  const agentAlertGates = new Map<string, SessionAlertGate>();
+  const getAgentAlertGate = (agentId: string) => {
+    let gate = agentAlertGates.get(agentId);
+    if (!gate) {
+      gate = new SessionAlertGate();
+      agentAlertGates.set(agentId, gate);
+    }
+    return gate;
+  };
+  let pendingFailureTimer: ReturnType<typeof setTimeout> | undefined;
   let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
   let pongTimer: ReturnType<typeof setTimeout> | undefined;
   let pingNonce = 0;
@@ -222,6 +235,10 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
 
   function resetHostView() {
     retryProfile();
+    clearTimeout(pendingFailureTimer);
+    pendingFailureTimer = undefined;
+    alertGate.reset();
+    for (const gate of agentAlertGates.values()) gate.reset();
     inflightHistory.clear();
     lastHistoryFetchAt.clear();
     lastUsageFetchAt.clear();
@@ -229,7 +246,7 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
     return {
       snapshot: null, openedSessionId: null, lastConnectionError: null,
       historyByAgent: {}, historyLoadingByAgent: {}, historyLoadedByAgent: {},
-      queuedPrompts: {}, pendingEchoText: null,
+      queuedPrompts: {}, pendingEchoText: null, completedMobileSessions: {},
       simPaneOpen: false, selectedSimDeviceId: null, latestSimFrame: null, recentSimActions: [],
       usageAnalytics: null, usageError: undefined, usageAnalyticsCache: {}, usageAnalyticsLoading: false,
       activeTab: { kind: 'agent', agentId: '' } as const,
@@ -321,7 +338,13 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
 
     ws.onerror = () => {
       if (activeSocket !== ws) return;
-      set({ lastConnectionError: '连接暂时不可用，请检查网络。' });
+      const mode = classifyRelayEndpoint(profile.relayEndpoint).mode;
+      set({
+        lastConnectionError:
+          mode === 'lan'
+            ? '无法连接局域网中继，请确认手机与电脑在同一 Wi-Fi 并允许本地网络访问。'
+            : '连接暂时不可用，请检查网络。',
+      });
     };
 
     ws.onmessage = (ev) => {
@@ -417,6 +440,7 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
         set({ lastConnectionError: '电脑不再授权此配对。确认授权后可手动重试。' });
         return;
       }
+      if (retryPaused) return;
       if (AppState.currentState !== 'active') return;
       const delayMs = Math.min(4500, 600 * Math.pow(2, reconnectAttempts)) + Math.floor(Math.random() * 260);
       reconnectAttempts = Math.min(reconnectAttempts + 1, 3);
@@ -462,6 +486,7 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
       channel = { channelId: frame.data.channelId, seq: 0 };
       readyAt = Date.now();
       alertGate.reset();
+      for (const gate of agentAlertGates.values()) gate.reset();
       rejectAllPendingRpcs('电脑连接已更新');
       set(s => ({ hostOnline: true, hostEpoch: s.hostEpoch + 1, lastConnectionError: null }));
       const pingT0 = Date.now();
@@ -487,14 +512,25 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
     if (frame.event === 'session.agentFailure') {
       const host = get().activeHostId;
       if (host && get().hostOnline && frame.data.channelId === channel?.channelId && Date.now() - readyAt > 1500) {
-        const alert: SessionAlert = { id: host + ':' + frame.data.eventId, kind: 'interrupted', source: 'mobile' };
-        if (alertGate.accept(alert)) addSessionAlerts([alert]);
+        const alert: SessionAlert = {
+          id: host + ':' + frame.data.eventId,
+          kind: 'interrupted',
+          source: 'mobile',
+          createdAt: Date.now(),
+        };
+        // Give the paired session.statusChanged (with exact sessionId + exitCode) 350ms to emit a located alert first.
+        clearTimeout(pendingFailureTimer);
+        pendingFailureTimer = setTimeout(() => {
+          pendingFailureTimer = undefined;
+          if (alertGate.accept(alert)) addSessionAlerts([alert]);
+        }, 350);
       }
       return;
     }
     if (frame.event === 'session.statusChanged') {
-      const { sessionId, status, pendingApproval, lastLinePreview, memoryRssMb } = frame.data;
+      const { sessionId, status, pendingApproval, lastLinePreview, memoryRssMb, exitCode } = frame.data;
       const snap = get().snapshot;
+      const prevSession = snap?.sessions.find((s) => s.sessionId === sessionId);
       if (snap) {
         const nextSessions = snap.sessions.map((s) =>
           s.sessionId === sessionId
@@ -504,10 +540,40 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
                 pendingApproval,
                 lastLinePreview,
                 memoryRssMb: memoryRssMb ?? s.memoryRssMb,
+                ...(exitCode !== undefined ? { exitCode } : {}),
               }
             : s,
         );
         set({ snapshot: { ...snap, sessions: nextSessions } });
+      }
+      const host = get().activeHostId;
+      if (prevSession && host && get().hostOnline && Date.now() - readyAt > 1500) {
+        const alert = evaluateMobileSessionAlert({
+          hostId: host,
+          agentId: prevSession.agentId,
+          sessionId,
+          prevStatus: prevSession.status,
+          nextStatus: status,
+          hasPendingApproval: Boolean(pendingApproval),
+          exitCode: exitCode ?? prevSession.exitCode,
+        });
+        if (alert) {
+          if (alert.kind === 'interrupted') {
+            clearTimeout(pendingFailureTimer);
+            pendingFailureTimer = undefined;
+          }
+          if (alert.kind === 'completed' && get().openedSessionId !== sessionId) {
+            set((st) => ({ completedMobileSessions: { ...st.completedMobileSessions, [sessionId]: true } }));
+          }
+          if (alertGate.accept(alert)) addSessionAlerts([alert]);
+        }
+      }
+      if (status === 'working' && get().completedMobileSessions[sessionId]) {
+        set((st) => {
+          const next = { ...st.completedMobileSessions };
+          delete next[sessionId];
+          return { completedMobileSessions: next };
+        });
       }
       if (status === 'idle') {
         const q = get().queuedPrompts[sessionId] ?? EMPTY_PROMPT_QUEUE;
@@ -553,6 +619,23 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
         const others = snap.activePipelines.filter((p: PipelineRunState) => p.runId !== frame.data.runId);
         set({ snapshot: { ...snap, activePipelines: [frame.data, ...others] } });
       }
+      return;
+    }
+    if (frame.event === 'transport.rebindRequired') {
+      retryPaused = true;
+      clearConnectionTimers();
+      const old = activeSocket;
+      activeSocket = null;
+      channel = undefined;
+      try { old?.close(1000, 'rebind_required'); } catch { /* ignore */ }
+      rejectAllPendingRpcs('电脑已更换连接方式');
+      set({
+        relayConnected: false,
+        hostOnline: false,
+        rttMs: null,
+        snapshot: null,
+        lastConnectionError: '电脑已更换连接方式，请重新扫描电脑上的新二维码。',
+      });
     }
   }
 
@@ -594,8 +677,20 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
     sessionAlertsEnabled: true,
     nativeSessionAlerts: false,
     sessionAlerts: [],
-    resetSessionAlertBaseline: () => alertGate.reset(),
+    completedMobileSessions: {},
+    resetSessionAlertBaseline: () => {
+      alertGate.reset();
+      for (const gate of agentAlertGates.values()) gate.reset();
+    },
     clearSessionAlerts: () => set({ sessionAlerts: [] }),
+    markMobileSessionSeen: (sessionId: string) => {
+      if (!get().completedMobileSessions[sessionId]) return;
+      set((st) => {
+        const next = { ...st.completedMobileSessions };
+        delete next[sessionId];
+        return { completedMobileSessions: next };
+      });
+    },
 
     bootstrapFromStorage: async () => {
       try {
@@ -728,6 +823,12 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
       }
       if (!sessionId && get().simPaneOpen) {
         get().callRpc('sim.unsubscribe', {}).catch(() => {});
+      }
+      if (sessionId && get().completedMobileSessions[sessionId]) {
+        const next = { ...get().completedMobileSessions };
+        delete next[sessionId];
+        set({ openedSessionId: sessionId, pendingEchoText: null, completedMobileSessions: next });
+        return;
       }
       set({ openedSessionId: sessionId, pendingEchoText: null });
     },
@@ -872,8 +973,10 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
             const parsed = historicalSessionEntrySchema.safeParse(row);
             return parsed.success ? [parsed.data] : [];
           }) : EMPTY_HISTORY_LIST;
-          if (agentId === 'claude' && pollingHost && pollingChannel && AppState.currentState === 'active') {
-            addSessionAlerts(alertGate.ingest(pollingHost + '/' + pollingChannel.channelId, nextList));
+          if ((agentId === 'claude' || agentId === 'agy') && pollingHost && pollingChannel && AppState.currentState === 'active') {
+            addSessionAlerts(
+              getAgentAlertGate(agentId).ingest(`${pollingHost}/${pollingChannel.channelId}/${agentId}`, nextList),
+            );
           }
           set((s) => ({
             historyByAgent: { ...s.historyByAgent, [agentId]: nextList },

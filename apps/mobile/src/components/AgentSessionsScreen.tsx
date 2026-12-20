@@ -58,6 +58,17 @@ import {
   formatProjectLabel,
   formatReadableSessionTitle,
 } from '../sessionFormat';
+import {
+  formatAttentionNote,
+  getDesktopSessionKind,
+  getMobileSessionKind,
+  getStatusVisualMeta,
+  isVisibleMobileSession,
+  sessionSortWeight,
+  summarizeAttentionCounts,
+  type AttentionKind,
+  type AttentionTarget,
+} from '../sessionStatus';
 import { AppIcon } from './AppIcons';
 import { ChoiceSheet } from './ChoiceSheet';
 import { CollapsibleSessionSection, type SessionSectionKey } from './CollapsibleSessionSection';
@@ -104,6 +115,7 @@ export function AgentSessionsScreen({
   const snapshot = useAgentMobileStore((s) => s.snapshot);
   const hostOnline = useAgentMobileStore((s) => s.hostOnline);
   const historyByAgent = useAgentMobileStore((s) => s.historyByAgent);
+  const completedMobileSessions = useAgentMobileStore((s) => s.completedMobileSessions);
   const historyLoading = useAgentMobileStore((s) => Boolean(s.historyLoadingByAgent[agent.id]));
   const historyLoaded = useAgentMobileStore((s) => Boolean(s.historyLoadedByAgent[agent.id]));
   const rawHistory = historyByAgent[agent.id];
@@ -185,8 +197,11 @@ export function AgentSessionsScreen({
 
   const enabled = (snapshot?.agents ?? []).filter(a => a.enabledInTabBar).sort((a, b) => a.sortOrder - b.sortOrder);
   const activeSessions = (snapshot?.sessions ?? [])
-    .filter(s => s.agentId === agent.id && s.status !== 'exited')
-    .sort((a, b) => Number(b.status === 'waiting_input') - Number(a.status === 'waiting_input'));
+    .filter(s => s.agentId === agent.id && isVisibleMobileSession(s))
+    .sort((a, b) =>
+      sessionSortWeight(getMobileSessionKind(a, completedMobileSessions)) -
+      sessionSortWeight(getMobileSessionKind(b, completedMobileSessions)),
+    );
   const activeResumeIds = useMemo(
     () => new Set(activeSessions.map((s) => s.resumeToken).filter((t): t is string => Boolean(t))),
     [activeSessions],
@@ -199,7 +214,56 @@ export function AgentSessionsScreen({
     () => history.filter((h) => !activeResumeIds.has(h.resumeId)),
     [history, activeResumeIds],
   );
-  const externalActiveSessions = hostOnline ? dedupedHistory.filter((h) => h.externallyActive) : [];
+  const externalActiveSessions = useMemo(
+    () =>
+      hostOnline
+        ? dedupedHistory
+            .filter((h) => h.externallyActive)
+            .sort((a, b) => sessionSortWeight(getDesktopSessionKind(a)) - sessionSortWeight(getDesktopSessionKind(b)))
+        : [],
+    [hostOnline, dedupedHistory],
+  );
+  const globalAttention = useMemo(
+    () => summarizeAttentionCounts(snapshot?.sessions ?? [], historyByAgent, completedMobileSessions, undefined, hostOnline),
+    [snapshot?.sessions, historyByAgent, completedMobileSessions, hostOnline],
+  );
+  const otherAgentsAttention = useMemo(() => {
+    let interrupted = 0, waiting = 0, completed = 0;
+    for (const item of enabled) {
+      if (item.id === agent.id) continue;
+      const sum = summarizeAttentionCounts(snapshot?.sessions ?? [], historyByAgent, completedMobileSessions, item.id, hostOnline);
+      interrupted += sum.interrupted;
+      waiting += sum.waiting;
+      completed += sum.completed;
+    }
+    return { interrupted, waiting, completed, total: interrupted + waiting + completed };
+  }, [enabled, agent.id, snapshot?.sessions, historyByAgent, completedMobileSessions, hostOnline]);
+
+  const handleLocateTarget = (target?: AttentionTarget) => {
+    if (!target) return;
+    Keyboard.dismiss();
+    haptic.selection();
+    if (target.source === 'mobile') {
+      if (target.agentId && target.agentId !== agent.id) {
+        setActiveTab({ kind: 'agent', agentId: target.agentId });
+      }
+      if (!expandedSections.phone) onToggleSection('phone');
+      openSessionWorkspace(target.sessionId);
+      return;
+    }
+    if (target.agentId && target.agentId !== agent.id) {
+      setActiveTab({ kind: 'agent', agentId: target.agentId });
+    }
+    if (!expandedSections.desktop) onToggleSection('desktop');
+    if (target.observationId) {
+      const targetRows = historyByAgent[target.agentId] ?? [];
+      const paneIds = targetRows.flatMap((e) => (e.externallyActive && e.observationId ? [e.observationId] : []));
+      onObserveExternal(
+        target.observationId,
+        paneIds.includes(target.observationId) ? paneIds : [target.observationId],
+      );
+    }
+  };
   const pastHistorySessions = useMemo(
     () => dedupedHistory.filter((h) => !h.externallyActive),
     [dedupedHistory],
@@ -429,6 +493,22 @@ export function AgentSessionsScreen({
               accessibilityLabel="选择 Agent" style={[styles.outlineBtn, styles.agentPickerButton]}
               onPress={() => { Keyboard.dismiss(); setShowAgentPicker(true); }}>
               <Text numberOfLines={1} style={[styles.outlineBtnText, { flexShrink: 1 }]}>{agent.displayName}</Text>
+              {otherAgentsAttention.total > 0 && (
+                <View
+                  testID="agent-picker-attention-dot"
+                  style={[
+                    styles.agentAlertDot,
+                    {
+                      backgroundColor:
+                        otherAgentsAttention.interrupted > 0
+                          ? ui.danger
+                          : otherAgentsAttention.waiting > 0
+                            ? ui.warning
+                            : ui.success,
+                    },
+                  ]}
+                />
+              )}
               <AppIcon name="chevronDown" size={16} color={ui.textSecondary} />
             </PressableScale>
             {quotaBadges.length > 0 && (
@@ -448,6 +528,35 @@ export function AgentSessionsScreen({
               </PressableScale>
             )}
           </View>
+
+          {globalAttention.total > 0 && (
+            <View style={styles.attentionStrip} testID="session-attention-strip">
+              {(['waiting', 'interrupted', 'completed'] as const).map((kind: AttentionKind) => {
+                const count = globalAttention[kind];
+                if (!count) return null;
+                const meta = getStatusVisualMeta(kind, ui);
+                return (
+                  <PressableScale
+                    key={kind}
+                    testID={`attention-pill-${kind}`}
+                    accessibilityRole="button"
+                    accessibilityLabel={`定位${meta.shortLabel}会话，共 ${count} 个`}
+                    style={[
+                      styles.attentionPill,
+                      { backgroundColor: meta.softBg, borderColor: meta.color },
+                    ]}
+                    scaleTo={0.96}
+                    onPress={() => handleLocateTarget(globalAttention.firstTarget[kind])}
+                  >
+                    {meta.icon && <AppIcon name={meta.icon} size={13} color={meta.color} />}
+                    <Text style={[styles.attentionPillText, { color: meta.color }]}>
+                      {meta.shortLabel} {count}
+                    </Text>
+                  </PressableScale>
+                );
+              })}
+            </View>
+          )}
         </View>
 
         {activePipelines.map((pipe) => {
@@ -503,32 +612,11 @@ export function AgentSessionsScreen({
           </View>
         ) : (
           activeSessions.map((sess, idx) => {
-            const isWaiting = sess.status === 'waiting_input';
-            const isWorking = sess.status === 'working';
-            const dotColor = isWaiting
-              ? ui.warning
-              : isWorking
-                ? ui.success
-                : sess.status === 'idle'
-                  ? ui.primary
-                  : ui.textMuted;
-            const statusLabel = isWaiting
-              ? '待确认'
-              : isWorking
-                ? '终端有输出'
-                : sess.status === 'idle'
-                  ? '终端就绪'
-                  : sess.exitCode ? '进程异常退出' : '进程已退出';
-            const statusBg = isWaiting
-              ? ui.warningSoft
-              : isWorking
-                ? ui.successSoft
-                : ui.surfaceElevated;
-            const statusTextColor = isWaiting
-              ? ui.warning
-              : isWorking
-                ? ui.success
-                : ui.textSecondary;
+            const kind = getMobileSessionKind(sess, completedMobileSessions);
+            const meta = getStatusVisualMeta(kind, ui, { exitCode: sess.exitCode, origin: 'mobile' });
+            const isWaiting = kind === 'waiting';
+            const isAbnormal = kind === 'interrupted';
+            const isDone = kind === 'completed';
             const projectLabel = formatProjectLabel(sess.cwd);
             const displayTitle = formatReadableSessionTitle(sess.title, sess.cwd, agent.shortLabel);
             const updatedLabel = formatLocalDateTime(sess.updatedAt);
@@ -541,7 +629,14 @@ export function AgentSessionsScreen({
                 layout={LinearTransition.springify().damping(24).stiffness(220)}
               >
                 <PressableScale
-                  style={[styles.sessionCard, isWaiting && styles.sessionCardWaiting]}
+                  testID={`mobile-session-card-${sess.sessionId}`}
+                  style={[
+                    styles.sessionCard,
+                    meta.accentBar && { borderLeftWidth: 4, borderLeftColor: meta.color },
+                    isWaiting && styles.sessionCardWaiting,
+                    isAbnormal && { borderColor: ui.danger, borderWidth: 1 },
+                    isDone && { borderColor: ui.success, borderWidth: 1 },
+                  ]}
                   scaleTo={0.98}
                   activeOpacity={0.82}
                   onPress={() => openSessionWorkspace(sess.sessionId)}
@@ -550,10 +645,17 @@ export function AgentSessionsScreen({
                     <Text style={styles.sessionTitle} numberOfLines={2}>
                       {displayTitle}
                     </Text>
-                    <View style={[styles.statusPill, { backgroundColor: statusBg }]}>
-                      <PulseDot color={dotColor} size={7} active={isWorking} ringScale={2} />
-                      <Text style={[styles.statusPillText, { color: statusTextColor }]}>
-                        {statusLabel}
+                    <View
+                      testID={`mobile-session-state-${sess.sessionId}`}
+                      style={[styles.statusPill, { backgroundColor: meta.softBg }]}
+                    >
+                      {meta.icon ? (
+                        <AppIcon name={meta.icon} size={13} color={meta.color} />
+                      ) : (
+                        <PulseDot color={meta.color} size={7} active={meta.pulse} ringScale={2} />
+                      )}
+                      <Text style={[styles.statusPillText, { color: meta.color }]}>
+                        {meta.label}
                       </Text>
                     </View>
                   </View>
@@ -601,6 +703,14 @@ export function AgentSessionsScreen({
                       >
                         <Text style={styles.approveChipText}>允许执行</Text>
                       </PressableScale>
+                    ) : isAbnormal ? (
+                      <PressableScale
+                        style={[styles.cardActionBtn, { backgroundColor: ui.dangerSoft }]}
+                        activeOpacity={0.82}
+                        onPress={() => openSessionWorkspace(sess.sessionId)}
+                      >
+                        <Text style={[styles.cardActionText, { color: ui.danger }]}>查看异常输出</Text>
+                      </PressableScale>
                     ) : (
                       <View />
                     )}
@@ -638,11 +748,13 @@ export function AgentSessionsScreen({
               <Text style={styles.compactEmptyText}>暂无电脑端运行中的会话</Text>
             </View>
           ) : (
-            <View style={[styles.groupedCard, { borderWidth: 1, borderColor: ui.success }]}>
+            <View style={styles.groupedCard}>
               {externalActiveSessions.map((h, idx) => {
                 const displayTitle = formatReadableSessionTitle(h.title, h.cwd, agent.shortLabel);
                 const projectLabel = formatProjectLabel(h.cwd);
                 const updatedLabel = formatLocalDateTime(h.updatedAt);
+                const kind = getDesktopSessionKind(h);
+                const meta = getStatusVisualMeta(kind, ui, { origin: 'desktop' });
                 return (
                   <Animated.View key={h.resumeId} entering={enterUp(idx)}>
                     <PressableScale
@@ -668,12 +780,29 @@ export function AgentSessionsScreen({
                       style={[
                         styles.historyRow,
                         idx < externalActiveSessions.length - 1 && styles.historyRowDivider,
+                        meta.accentBar && { borderLeftWidth: 4, borderLeftColor: meta.color },
                       ]}
                     >
                       <View style={styles.historyContent}>
-                        <Text style={styles.historyTitle} numberOfLines={2}>
-                          {displayTitle}
-                        </Text>
+                        <View style={styles.desktopTitleRow}>
+                          <Text style={[styles.historyTitle, { flex: 1 }]} numberOfLines={2}>
+                            {displayTitle}
+                          </Text>
+                          <View
+                            testID={'desktop-turn-state-' + h.resumeId}
+                            accessibilityLabel={'终端仍打开，' + desktopTurnLabel[h.agentActivity?.state ?? 'unknown']}
+                            style={[styles.desktopStatusPill, { backgroundColor: meta.softBg }]}
+                          >
+                            {meta.icon ? (
+                              <AppIcon name={meta.icon} size={12} color={meta.color} />
+                            ) : meta.pulse ? (
+                              <PulseDot color={meta.color} size={6} active ringScale={2} />
+                            ) : null}
+                            <Text style={[styles.desktopStatusText, { color: meta.color }]}>
+                              {meta.label}
+                            </Text>
+                          </View>
+                        </View>
                         <View style={styles.historyMetaRow}>
                           <View style={styles.historyProjectChip}>
                             <AppIcon name="folder" size={11} color={ui.textMuted} />
@@ -687,13 +816,6 @@ export function AgentSessionsScreen({
                             </Text>
                           )}
                         </View>
-                        <Text testID={'desktop-turn-state-' + h.resumeId}
-                          style={[styles.historyTime, { marginTop: 4, color:
-                            h.agentActivity?.state === 'completed' ? ui.success :
-                            h.agentActivity?.state === 'interrupted' ? ui.danger : ui.textSecondary }]}
-                          accessibilityLabel={'终端仍打开，' + desktopTurnLabel[h.agentActivity?.state ?? 'unknown']}>
-                          {desktopTurnLabel[h.agentActivity?.state ?? 'unknown']}
-                        </Text>
                       </View>
                       <AppIcon name="chevronRight" size={18} color={ui.textMuted} />
                     </PressableScale>
@@ -871,16 +993,35 @@ export function AgentSessionsScreen({
 
       <ChoiceSheet title="选择 Agent" testID="agent-choice-sheet" visible={showAgentPicker}
         onClose={() => setShowAgentPicker(false)}
-        choices={enabled.map(item => ({
-          id: 'choose-agent-' + item.id,
-          label: item.displayName, agentId: item.id,
-          badge: (snapshot?.sessions ?? []).filter(x => x.agentId === item.id && x.status === 'waiting_input').length,
-          selected: item.id === agent.id,
-          onPress: () => {
-            setShowAgentPicker(false);
-            setActiveTab({ kind: 'agent', agentId: item.id });
-          },
-        }))}
+        choices={enabled.map(item => {
+          const attn = summarizeAttentionCounts(
+            snapshot?.sessions ?? [],
+            historyByAgent,
+            completedMobileSessions,
+            item.id,
+            hostOnline,
+          );
+          return {
+            id: 'choose-agent-' + item.id,
+            label: item.displayName,
+            agentId: item.id,
+            note: formatAttentionNote(attn),
+            badge: attn.total || undefined,
+            badgeTone:
+              attn.highest === 'interrupted'
+                ? 'danger'
+                : attn.highest === 'waiting'
+                  ? 'warning'
+                  : attn.highest === 'completed'
+                    ? 'success'
+                    : undefined,
+            selected: item.id === agent.id,
+            onPress: () => {
+              setShowAgentPicker(false);
+              setActiveTab({ kind: 'agent', agentId: item.id });
+            },
+          };
+        })}
       />
 
       <ChoiceSheet
@@ -1172,6 +1313,40 @@ const createStyles = (ui: UiColors) =>
       flexDirection: 'row', alignItems: 'stretch', gap: SPACING.sm, paddingBottom: SPACING.xs,
     },
     agentPickerButton: { flex: 1, minWidth: 0 },
+    agentAlertDot: { width: 8, height: 8, borderRadius: 4, flexShrink: 0 },
+    attentionStrip: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      alignItems: 'center',
+      gap: SPACING.xs,
+      paddingTop: SPACING.xs,
+    },
+    attentionPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: RADIUS.pill,
+      borderWidth: 1,
+    },
+    attentionPillText: { fontSize: 12, fontWeight: '700' },
+    desktopTitleRow: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      justifyContent: 'space-between',
+      gap: SPACING.sm,
+    },
+    desktopStatusPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+      borderRadius: RADIUS.pill,
+      flexShrink: 0,
+    },
+    desktopStatusText: { fontSize: 11.5, fontWeight: '700' },
     quotaBadges: {
       flexDirection: 'row', alignItems: 'stretch', gap: SPACING.xs, maxWidth: '56%',
     },
