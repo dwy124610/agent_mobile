@@ -115,22 +115,21 @@
           <div class="card-head">
             <div>
               <span class="kicker">手机端安装 · 同一局域网</span>
-              <h2 data-icon="phone">下载 Agent Mobile</h2>
+              <h2 data-icon="phone">安装 Agent Mobile</h2>
             </div>
             <span class="pill pill-muted">Android APK · iOS TestFlight</span>
           </div>
           <div class="download-layout">
             <div>
-              <p class="subcopy">手机与这台 Mac 连接同一个 Wi‑Fi 后，在手机浏览器打开下面的地址。下载页会提供已核验的 Android 安装包和 TestFlight 申请入口。</p>
+              <p class="subcopy">手机与这台 Mac 连接同一个 Wi‑Fi 后，在手机浏览器打开下面的安装入口。Android 安装包和 iOS TestFlight 申请入口都从这里进入。</p>
               <div class="link-box download-link-box">
-                <label class="small muted" for="mobileDownloadUrl">手机访问地址</label>
+                <label class="small muted" for="mobileDownloadUrl">手机端安装入口</label>
                 <input id="mobileDownloadUrl" type="text" readonly spellcheck="false" autocomplete="off" value="正在读取局域网地址…">
               </div>
               <div class="row wrap-row download-actions">
-                <button type="button" class="primary" id="copyMobileDownload" data-icon="copy">复制下载地址</button>
-                <button type="button" class="outline" id="openMobileDownload" data-icon="link">在 Mac 打开下载页</button>
+                <button type="button" class="primary" id="copyMobileDownload" data-icon="copy">复制安装地址</button>
               </div>
-              <p id="mobileDownloadHint" class="small muted">请先启动本地移动端下载服务。手机不能访问 127.0.0.1。</p>
+              <p id="mobileDownloadHint" class="small muted">请先启动本地移动端安装服务。手机不能访问 127.0.0.1。</p>
             </div>
             <div class="download-steps">
               <strong>连接步骤</strong>
@@ -164,7 +163,7 @@
             <div class="mode-desc">
               <div class="kv-row">
                 <span class="kv-label">默认中继地址</span>
-                <code id="officialEndpoint" class="kv-val">http://121.41.12.23:8790</code>
+                <code id="officialEndpoint" class="kv-val">官方中继（自动配置）</code>
               </div>
               <p>免服务器部署、免 KEY，朋友通过 <code>npm install -g agent-mobile-host &amp;&amp; am start</code> 安装后扫码即用。数据全程端到端加密，中继仅在内存转发密文帧，不落盘终端内容。</p>
             </div>

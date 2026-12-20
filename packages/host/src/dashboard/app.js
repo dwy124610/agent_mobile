@@ -287,7 +287,7 @@ function renderTransport() {
     $('customRelayUrl').value = t.customUrl || '';
     $('lanPort').value = String(t.lanPort || 18790);
   }
-  $('officialEndpoint').textContent = t.defaultRelay;
+  $('officialEndpoint').textContent = '官方中继（自动配置）';
 
   const select = $('lanHost');
   const prevChoice = transportDirty ? select.value : (t.lanHost || '');
@@ -355,9 +355,8 @@ function renderMobileDownload() {
   const hint = $('mobileDownloadHint');
   input.value = url || '未检测到局域网 IPv4';
   $('copyMobileDownload').disabled = !url;
-  $('openMobileDownload').disabled = !url;
   hint.textContent = url
-    ? '手机和 Mac 需连接同一 Wi‑Fi。下载页必须已在该局域网接口启动。'
+    ? '手机和 Mac 需连接同一 Wi‑Fi。安装服务必须已在该局域网接口启动。'
     : '未检测到局域网 IPv4，请连接 Wi‑Fi 或以太网后刷新。';
 }
 
@@ -499,10 +498,6 @@ document.querySelectorAll('[data-copy-target]').forEach((btn) => {
 $('copyMobileDownload').onclick = () => {
   const url = mobileDownloadUrl();
   if (url) void copy(url);
-};
-$('openMobileDownload').onclick = () => {
-  const url = mobileDownloadUrl();
-  if (url) window.open(url, '_blank', 'noopener,noreferrer');
 };
 
 function library() {
@@ -683,7 +678,7 @@ async function refresh() {
     $('relayState').classList.toggle('online', data.relayConnected);
     renderMobileDownload();
     placePill(true);
-    $('endpoint').replaceChildren(icon('link'), modeLabel + ' (' + data.relayEndpoint + ')');
+    $('endpoint').replaceChildren(icon('link'), modeLabel + (data.transport?.mode === 'official' ? '' : ' (' + data.relayEndpoint + ')'));
     library();
     terminal(run);
     historyList();

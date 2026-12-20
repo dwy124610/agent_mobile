@@ -38,6 +38,9 @@ try {
   await page.locator('#mobileDownloadUrl').waitFor();
   assert.match(await page.locator('#mobileDownloadUrl').inputValue(), /^http:\/\/[^:]+:\d+\/$/);
   assert.equal(await page.locator('#copyMobileDownload').isEnabled(), true);
+  assert.equal(await page.locator('#openMobileDownload').count(), 0);
+  assert.equal(await page.locator('#officialEndpoint').textContent(), '官方中继（自动配置）');
+  assert.doesNotMatch(await page.locator('body').innerText(), /121\.41\.12\.23/);
   if (screenshot) {
     await page.mouse.move(0, 0);
     await page.waitForTimeout(250);
