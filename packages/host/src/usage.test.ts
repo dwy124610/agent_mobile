@@ -312,3 +312,55 @@ test('range validation rejects inverted, imaginary and missing dates', () => {
   expect(check('2025-01-02', '2025-01-01')).toBe(false);
   expect(check()).toBe(false);
 });
+
+test('30d usage query parses multi-chunk lines, CRLF boundaries, and older sessions accurately', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'am-30d-'));
+  try {
+    const claude = join(root, '.claude/projects/huge');
+    const codex = join(root, '.codex/sessions/2026/12/01');
+    mkdirSync(claude, { recursive: true });
+    mkdirSync(codex, { recursive: true });
+    const now = new Date();
+    const twentyDaysAgo = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 20, 12);
+    const pad = 'usage '.repeat(60_000); // > 360 KiB line crossing 256 KiB chunk boundary
+    writeFileSync(
+      join(claude, 'large.jsonl'),
+      [
+        JSON.stringify({ type: 'tool_result', content: pad }),
+        JSON.stringify({
+          timestamp: twentyDaysAgo.toISOString(),
+          cwd: root,
+          message: { id: 'm-20d', model: 'claude-sonnet-4-6', usage: { input_tokens: 300, output_tokens: 50, cache_read_input_tokens: 150 } },
+        }),
+      ].join('\r\n'),
+    );
+    writeFileSync(
+      join(codex, 'rollout-large.jsonl'),
+      [
+        JSON.stringify({ type: 'session_meta', payload: { id: 'codex-30d', cwd: root } }),
+        JSON.stringify({ type: 'turn_context', payload: { model: 'gpt-5.4' } }),
+        JSON.stringify({ type: 'response_item', payload: { text: pad } }),
+        JSON.stringify({
+          timestamp: twentyDaysAgo.toISOString(),
+          type: 'event_msg',
+          payload: {
+            type: 'token_count',
+            info: { last_token_usage: { input_tokens: 200, cached_input_tokens: 100, output_tokens: 25 }, total_token_usage: { total_tokens: 225 } },
+          },
+        }),
+      ].join('\r\n'),
+    );
+    const dirs = resolveHostDirectories(root);
+    const state = loadOrInitHostState(dirs, () => [], () => [], () => []);
+    const manager = new AccountAndQuotaManager(dirs, state, () => {}, root);
+    const month = await manager.queryUsage({ period: '30d' });
+    expect(month.dailyBars).toHaveLength(30);
+    expect(month.totals).toMatchObject({ turns: 2, inputTokens: 400, outputTokens: 75, cacheReadTokens: 250 });
+    const bar = month.dailyBars.find((b) => b.date === dayKey(twentyDaysAgo));
+    expect(bar?.totalTokens).toBe(725);
+    expect((await manager.queryUsage({ period: '7d' })).totals.turns).toBe(0);
+    expect((await manager.queryUsage({ period: 'today' })).totals.turns).toBe(0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

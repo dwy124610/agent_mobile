@@ -1,7 +1,5 @@
-import { createReadStream } from 'node:fs';
-import { readdir, stat } from 'node:fs/promises';
+import { open, readdir, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import { createInterface } from 'node:readline';
 import { cleanModelId, type QuotaWindowItem } from '@agent-mobile/protocol';
 
 interface Usage {
@@ -24,66 +22,117 @@ function count(value: unknown) {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
+const CHUNK_SIZE = 256 * 1024;
+const NL = 10;
+const CR = 13;
+const CLAUDE_NEEDLES = [Buffer.from('"usage"')];
+const CODEX_NEEDLES = [
+  Buffer.from('"token_count"'),
+  Buffer.from('"session_meta"'),
+  Buffer.from('"turn_context"'),
+];
+
+function bufferHasNeedle(buf: Buffer, needles: readonly Buffer[]) {
+  for (let i = 0; i < needles.length; i++) {
+    if (buf.indexOf(needles[i]!) !== -1) return true;
+  }
+  return false;
+}
+
 async function parseSession(file: string, agent: Usage['agent'], modified: number) {
   const report: Report = { events: [] };
   const seen = new Map<string, number>();
   let cwd = basename(dirname(file));
   let model = 'unknown';
   let previousTotal = 0;
-  const stream = createReadStream(file, { encoding: 'utf8' });
+  const needles = agent === 'claude' ? CLAUDE_NEEDLES : CODEX_NEEDLES;
+
+  const processLine = (raw: Buffer) => {
+    const end = raw.length > 0 && raw[raw.length - 1] === CR ? raw.length - 1 : raw.length;
+    if (end === 0) return;
+    const buf = end === raw.length ? raw : raw.subarray(0, end);
+    if (!bufferHasNeedle(buf, needles)) return;
+    try {
+      const obj = JSON.parse(buf.toString('utf8'));
+      const date = new Date(obj.timestamp ?? modified);
+      if (!Number.isFinite(date.getTime())) return;
+      const payload = obj.payload;
+      if (agent === 'codex' && (obj.type === 'session_meta' || obj.type === 'turn_context')) {
+        if (typeof payload?.cwd === 'string') cwd = payload.cwd;
+        if (typeof payload?.model === 'string') model = payload.model;
+        return;
+      }
+      if (agent === 'codex' && payload?.type !== 'token_count') return;
+      if (agent === 'codex' && payload.rate_limits) {
+        const windows: QuotaWindowItem[] = [];
+        for (const w of [payload.rate_limits.primary, payload.rate_limits.secondary]) {
+          if (!w || typeof w.used_percent !== 'number') continue;
+          const minutes = w.window_minutes;
+          const key = minutes === 300 ? '5h' : minutes === 10080 ? 'weekly' : String(minutes) + 'm';
+          windows.push({
+            windowKey: key,
+            label: key === '5h' ? '5 小时窗口' : key === 'weekly' ? '周窗口' : minutes + ' 分钟窗口',
+            usedPercent: Math.min(100, count(w.used_percent)),
+            resetsAt: w.resets_at ? new Date(w.resets_at * 1000).toISOString() : undefined,
+          });
+        }
+        if (windows.length) report.quota = { at: date.getTime(), windows };
+      }
+      const usage = agent === 'claude' ? obj.message?.usage : payload.info?.last_token_usage;
+      if (!usage) return;
+      const total = agent === 'codex' ? count(payload.info?.total_token_usage?.total_tokens) : 0;
+      if (total && total === previousTotal) return;
+      previousTotal = total;
+      const cached = agent === 'codex' ? count(usage.cached_input_tokens) : count(usage.cache_read_input_tokens);
+      const input = agent === 'codex' ? Math.max(0, count(usage.input_tokens) - cached)
+        : count(usage.input_tokens) + count(usage.cache_creation_input_tokens);
+      const event = {
+        date: dayKey(date), agent, input, output: count(usage.output_tokens), cached,
+        cwd: typeof obj.cwd === 'string' ? obj.cwd : cwd,
+        model: cleanModelId(obj.message?.model ?? model) ?? 'unknown',
+      };
+      const id = agent === 'claude' && obj.message?.id;
+      const index = id && seen.get(id);
+      if (typeof index === 'number') report.events[index] = event;
+      else {
+        if (id) seen.set(id, report.events.length);
+        report.events.push(event);
+      }
+    } catch { /* The final JSONL record may still be in progress. */ }
+  };
+
+  const fh = await open(file, 'r');
   try {
-    for await (const line of createInterface({ input: stream, crlfDelay: Infinity })) {
-      if (!/usage|rate_limits|session_meta|turn_context/.test(line)) continue;
-      try {
-        const obj = JSON.parse(line);
-        const date = new Date(obj.timestamp ?? modified);
-        if (!Number.isFinite(date.getTime())) continue;
-        const payload = obj.payload;
-        if (agent === 'codex' && (obj.type === 'session_meta' || obj.type === 'turn_context')) {
-          if (typeof payload?.cwd === 'string') cwd = payload.cwd;
-          if (typeof payload?.model === 'string') model = payload.model;
-          continue;
+    const readBuf = Buffer.allocUnsafe(CHUNK_SIZE);
+    let carryParts: Buffer[] = [];
+    for (;;) {
+      const { bytesRead } = await fh.read(readBuf, 0, CHUNK_SIZE, null);
+      if (bytesRead === 0) break;
+      const chunk = readBuf.subarray(0, bytesRead);
+      let start = 0;
+      for (;;) {
+        const nl = chunk.indexOf(NL, start);
+        if (nl === -1) break;
+        const slice = chunk.subarray(start, nl);
+        if (carryParts.length > 0) {
+          if (slice.length > 0) carryParts.push(slice);
+          const combined = Buffer.concat(carryParts);
+          carryParts = [];
+          processLine(combined);
+        } else if (slice.length > 0) {
+          processLine(slice);
         }
-        if (agent === 'codex' && payload?.type !== 'token_count') continue;
-        if (agent === 'codex' && payload.rate_limits) {
-          const windows: QuotaWindowItem[] = [];
-          for (const w of [payload.rate_limits.primary, payload.rate_limits.secondary]) {
-            if (!w || typeof w.used_percent !== 'number') continue;
-            const minutes = w.window_minutes;
-            const key = minutes === 300 ? '5h' : minutes === 10080 ? 'weekly' : String(minutes) + 'm';
-            windows.push({
-              windowKey: key,
-              label: key === '5h' ? '5 小时窗口' : key === 'weekly' ? '周窗口' : minutes + ' 分钟窗口',
-              usedPercent: Math.min(100, count(w.used_percent)),
-              resetsAt: w.resets_at ? new Date(w.resets_at * 1000).toISOString() : undefined,
-            });
-          }
-          if (windows.length) report.quota = { at: date.getTime(), windows };
-        }
-        const usage = agent === 'claude' ? obj.message?.usage : payload.info?.last_token_usage;
-        if (!usage) continue;
-        const total = agent === 'codex' ? count(payload.info?.total_token_usage?.total_tokens) : 0;
-        if (total && total === previousTotal) continue;
-        previousTotal = total;
-        const cached = agent === 'codex' ? count(usage.cached_input_tokens) : count(usage.cache_read_input_tokens);
-        const input = agent === 'codex' ? Math.max(0, count(usage.input_tokens) - cached)
-          : count(usage.input_tokens) + count(usage.cache_creation_input_tokens);
-        const event = {
-          date: dayKey(date), agent, input, output: count(usage.output_tokens), cached,
-          cwd: typeof obj.cwd === 'string' ? obj.cwd : cwd,
-          model: cleanModelId(obj.message?.model ?? model) ?? 'unknown',
-        };
-        const id = agent === 'claude' && obj.message?.id;
-        const index = id && seen.get(id);
-        if (typeof index === 'number') report.events[index] = event;
-        else {
-          if (id) seen.set(id, report.events.length);
-          report.events.push(event);
-        }
-      } catch { /* The final JSONL record may still be in progress. */ }
+        start = nl + 1;
+      }
+      if (start < bytesRead) {
+        carryParts.push(Buffer.from(chunk.subarray(start, bytesRead)));
+      }
+    }
+    if (carryParts.length > 0) {
+      processLine(carryParts.length === 1 ? carryParts[0]! : Buffer.concat(carryParts));
     }
   } finally {
-    stream.destroy();
+    await fh.close();
   }
   return report;
 }
@@ -124,11 +173,17 @@ export class UsageIndex {
 
     await visit(root, 0);
 
-    const BATCH_SIZE = 16;
-    for (let i = 0; i < matchedFiles.length; i += BATCH_SIZE) {
-      const batch = matchedFiles.slice(i, i + BATCH_SIZE);
-      const parsedList = await Promise.all(
-        batch.map(async ({ file, size, mtimeMs }) => {
+    const CONCURRENCY = 6;
+    const parsedList: Array<Report | null> = new Array(matchedFiles.length).fill(null);
+    let cursor = 0;
+
+    await Promise.all(
+      Array.from({ length: Math.min(CONCURRENCY, matchedFiles.length) }, async () => {
+        for (;;) {
+          const idx = cursor++;
+          const entry = matchedFiles[idx];
+          if (!entry) return;
+          const { file, size, mtimeMs } = entry;
           const stamp = `${size}:${mtimeMs}`;
           let cached = this.cache.get(file);
           if (cached?.stamp !== stamp) {
@@ -137,18 +192,19 @@ export class UsageIndex {
             this.cache.set(file, cached);
           }
           try {
-            return await cached.report;
+            parsedList[idx] = await cached.report;
           } catch {
-            this.cache.delete(file);
-            return null;
+            if (this.cache.get(file) === cached) this.cache.delete(file);
+            parsedList[idx] = null;
           }
-        }),
-      );
-      for (const parsed of parsedList) {
-        if (!parsed) continue;
-        for (const event of parsed.events) report.events.push(event);
-        if (parsed.quota && parsed.quota.at > (report.quota?.at ?? 0)) report.quota = parsed.quota;
-      }
+        }
+      }),
+    );
+
+    for (const parsed of parsedList) {
+      if (!parsed) continue;
+      for (const event of parsed.events) report.events.push(event);
+      if (parsed.quota && parsed.quota.at > (report.quota?.at ?? 0)) report.quota = parsed.quota;
     }
 
     return report;

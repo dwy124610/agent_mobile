@@ -31,6 +31,7 @@ import type {
 } from '@agent-mobile/protocol';
 import { assertMobileRelayTransport, authenticateMobileSocket, claimHost, openMobileSocket, preparePairingSocket, readPairingCode } from './pairing';
 import type { AppThemeMode, TerminalPreference } from './palettes';
+import { fetchUsageAnalytics, formatUsageQueryError, normalizeUsageQuery, rpcTimeoutMs } from './usageQuery';
 
 const SECURE_HOSTS_KEY = 'agent_mobile_paired_hosts_v1';
 const SECURE_PREFS_KEY = 'agent_mobile_ui_prefs_v1';
@@ -148,7 +149,10 @@ const ptyListeners = new Map<string, Set<PtyChunkListener>>();
 const inflightHistory = new Map<string, Promise<void>>();
 const lastHistoryFetchAt = new Map<string, number>();
 const lastUsageFetchAt = new Map<string, number>();
-const inflightUsage = new Map<string, Promise<UsageAnalyticsOverview | null>>();
+type UsageFetchOutcome =
+  | { ok: true; analytics: UsageAnalyticsOverview }
+  | { ok: false; error: string };
+const inflightUsage = new Map<string, Promise<UsageFetchOutcome>>();
 let usageRequestSeq = 0;
 let reconnectAttempts = 0;
 
@@ -847,8 +851,7 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
             pendingRpcs.delete(id);
             reject(new Error(`请求超时: ${method}`));
           },
-          method === 'usage.getAnalytics' || method === 'quota.refresh' ? 90_000 :
-            method === 'host.ping' ? 4200 : method === 'observe.frame' ? 6500 : 12_000,
+          rpcTimeoutMs(method),
         );
         pendingRpcs.set(id, {
           resolve: (v) => resolve(v as T),
@@ -1000,35 +1003,40 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
       return task;
     },
 
-    loadUsageAnalytics: async (query, force = false) => {
+    loadUsageAnalytics: async (rawQuery, force = false) => {
       const host = get().activeHostId;
+      const query = normalizeUsageQuery(rawQuery);
       const key = JSON.stringify([host, query]);
       const seq = ++usageRequestSeq;
       const cached = get().usageAnalyticsCache[key];
       const fresh = cached && Date.now() - (lastUsageFetchAt.get(key) ?? 0) < 15_000;
       set({ usageAnalytics: cached ?? null, usageError: undefined, usageAnalyticsLoading: !fresh || force });
       if (fresh && !force) return;
-      let request = inflightUsage.get(key);
+      let request = force ? undefined : inflightUsage.get(key);
       if (!request) {
-        request = get().callRpc<{ analytics: UsageAnalyticsOverview }>('usage.query', query)
-          .then(res => res.analytics)
-          .catch(() => null)
-          .finally(() => inflightUsage.delete(key));
+        request = fetchUsageAnalytics(query, get().callRpc)
+          .then<UsageFetchOutcome, UsageFetchOutcome>(
+            (analytics) => ({ ok: true, analytics }),
+            (err) => ({ ok: false, error: formatUsageQueryError(err, query) }),
+          )
+          .finally(() => {
+            if (inflightUsage.get(key) === request) inflightUsage.delete(key);
+          });
         inflightUsage.set(key, request);
       }
-      const result = await request;
+      const outcome = await request;
       if (seq !== usageRequestSeq || get().activeHostId !== host) return;
-      if (!result) {
-        set({ usageError: '查询失败，请检查连接并更新电脑端。点此重试', usageAnalyticsLoading: false });
+      if (!outcome.ok) {
+        set({ usageError: outcome.error, usageAnalyticsLoading: false });
         return;
       }
-      const cache = { ...get().usageAnalyticsCache, [key]: result };
+      const cache = { ...get().usageAnalyticsCache, [key]: outcome.analytics };
       lastUsageFetchAt.set(key, Date.now());
       for (const old of Object.keys(cache).slice(0, -12)) {
         delete cache[old];
         lastUsageFetchAt.delete(old);
       }
-      set({ usageAnalyticsCache: cache, usageAnalytics: result, usageAnalyticsLoading: false });
+      set({ usageAnalyticsCache: cache, usageAnalytics: outcome.analytics, usageError: undefined, usageAnalyticsLoading: false });
     },
 
     updateUiPrefs: async (patch) => {

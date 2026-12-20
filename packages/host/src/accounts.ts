@@ -353,9 +353,11 @@ export class AccountAndQuotaManager {
   // Historical queries never update the current quota windows or switch accounts.
   async queryUsage(query: UsageQuery): Promise<UsageAnalyticsOverview> {
     const now = new Date();
+    const offset = query.period === 'today' ? 0 : query.period === '7d' ? 6 : 29;
     // Custom dates include restored archives even if their original timestamp is old.
-    const cutoff = query.period === 'custom' ? -Infinity
-      : new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29).getTime();
+    const cutoff = query.period === 'custom'
+      ? -Infinity
+      : new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset).getTime() - 3_600_000;
     const tasks = [];
     for (const agent of ['codex', 'claude'] as const) {
       if (query.agent && query.agent !== agent) continue;

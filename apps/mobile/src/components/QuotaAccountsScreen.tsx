@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator, FlatList,
   Keyboard,
@@ -9,7 +9,7 @@ import {
   View,
 } from 'react-native';
 import { UsageFilters } from './UsageFilters';
-import type { UsageQuery } from '@agent-mobile/protocol';
+import type { UsageAnalyticsOverview, UsageQuery } from '@agent-mobile/protocol';
 import { enterUp, haptic } from '../motion';
 import { useAgentMobileStore } from '../store';
 import {
@@ -39,7 +39,18 @@ export function QuotaAccountsScreen({ pageHeader }: { pageHeader?: React.ReactNo
   const error = useAgentMobileStore(s => s.usageError);
   const online = useAgentMobileStore(s => s.hostOnline);
   const host = useAgentMobileStore(s => s.activeHostId);
-  useEffect(() => { if (online) void loadUsageAnalytics(query); }, [query, online, host, loadUsageAnalytics]);
+  const hostEpoch = useAgentMobileStore(s => s.hostEpoch);
+  const barsListRef = useRef<FlatList<UsageAnalyticsOverview['dailyBars'][number]>>(null);
+  const scrolledKeyRef = useRef('');
+  const barsKey = [query.period, query.start ?? '', query.end ?? ''].join('-');
+  const multiYear = Boolean(query.start && query.end && query.start.slice(0, 4) !== query.end.slice(0, 4));
+  const barColWidth = multiYear ? 78 : 44;
+  useEffect(() => {
+    scrolledKeyRef.current = '';
+  }, [barsKey]);
+  useEffect(() => {
+    if (online) void loadUsageAnalytics(query);
+  }, [query, online, host, hostEpoch, loadUsageAnalytics]);
 
   const maxDailyTokens = Math.max(1, ...(analytics?.dailyBars.map((b) => b.totalTokens) ?? [1]));
   const maxProjectTokens = Math.max(1, ...(analytics?.byProject.map((p) => p.tokens) ?? [1]));
@@ -60,7 +71,7 @@ export function QuotaAccountsScreen({ pageHeader }: { pageHeader?: React.ReactNo
           <View>
             <UsageFilters query={query} change={setQuery} models={analytics?.availableModels ?? []} />
             {analyticsLoading && <ActivityIndicator color={ui.primary} />}
-            {!!error && <PressableScale onPress={() => void loadUsageAnalytics(query, true)}>
+            {!!error && <PressableScale style={styles.card} onPress={() => void loadUsageAnalytics(query, true)}>
               <Text style={styles.cardTitle}>{error}</Text>
             </PressableScale>}
             {analytics && <>
@@ -100,17 +111,34 @@ export function QuotaAccountsScreen({ pageHeader }: { pageHeader?: React.ReactNo
                   <Text style={{ color: ui.accentText }}>{selectedDate} ×</Text>
                 </PressableScale>}
               </View>
-              <FlatList horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 12 }}
-                key={[query.period,query.start,query.end].join('-')}
-                data={analytics.dailyBars} contentContainerStyle={styles.barsRow}
+              <FlatList
+                ref={barsListRef}
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={styles.barsList}
+                key={barsKey}
+                data={analytics.dailyBars}
+                contentContainerStyle={styles.barsRow}
                 keyExtractor={bar => bar.date}
+                initialNumToRender={31}
+                getItemLayout={(_, index) => ({
+                  length: barColWidth,
+                  offset: barColWidth * index,
+                  index,
+                })}
+                onContentSizeChange={() => {
+                  if (analytics.dailyBars.length > 7 && scrolledKeyRef.current !== barsKey) {
+                    scrolledKeyRef.current = barsKey;
+                    barsListRef.current?.scrollToEnd({ animated: false });
+                  }
+                }}
                 renderItem={({ item: bar, index: idx }) => {
                     const pct = Math.max(6, Math.round((bar.totalTokens / maxDailyTokens) * 100));
                     const isSel = selectedDate === bar.date;
                     return (
                       <PressableScale
                         key={bar.date}
-                        style={styles.barCol}
+                        style={[styles.barCol, { width: barColWidth }]}
                         onPress={() => setQuery({ ...query, selectedDate: isSel ? undefined : bar.date })}
                       >
                         <View style={styles.barTrack}>
@@ -123,7 +151,7 @@ export function QuotaAccountsScreen({ pageHeader }: { pageHeader?: React.ReactNo
                           />
                         </View>
                         <Text numberOfLines={1} style={styles.barDate}>
-                          {query.start?.slice(0, 4) !== query.end?.slice(0, 4) ? bar.date : bar.date.slice(5)}
+                          {multiYear ? bar.date : bar.date.slice(5)}
                         </Text>
                       </PressableScale>
                     );
@@ -279,8 +307,9 @@ const createStyles = (ui: UiColors) =>
     },
     kpiLabel: { color: ui.textMuted, fontSize: 13 },
     kpiValue: { color: ui.text, fontSize: 20, fontWeight: '800', marginTop: 4 },
-    barsRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 4, minHeight: 122 },
-    barCol: { alignItems: 'center', justifyContent: 'flex-end', minWidth: 40, minHeight: 44 },
+    barsList: { marginTop: 12, height: 126 },
+    barsRow: { alignItems: 'flex-end', minHeight: 126 },
+    barCol: { alignItems: 'center', justifyContent: 'flex-end', minHeight: 122, paddingHorizontal: 2 },
     barTrack: { height: 96, justifyContent: 'flex-end', alignItems: 'center' },
     barRect: { width: 18, borderRadius: 5 },
     barDate: { color: ui.textMuted, fontSize: 13, fontVariant: ['tabular-nums'], marginTop: 6 },
