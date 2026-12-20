@@ -84,7 +84,7 @@ function buildSearchableFields(
   const updatedLabel = formatLocalDateTime(entry.updatedAt);
 
   const primaryRaw = [displayTitle, entry.title, projectLabel];
-  const secondaryRaw = [shortPath, entry.cwd, updatedLabel];
+  const secondaryRaw = [shortPath, entry.cwd, updatedLabel, entry.agentId, agentShortLabel ?? ''];
 
   return {
     primaryNorm: primaryRaw.map((s) => s.toLowerCase()),
@@ -140,6 +140,7 @@ export function filterHistoricalSessions(
     query?: string;
     timeFilter?: HistoryTimeFilter;
     agentShortLabel?: string;
+    resolveAgentLabel?: (agentId: string) => string;
     nowMs?: number;
   } = {},
 ): HistoricalSessionEntry[] {
@@ -156,7 +157,8 @@ export function filterHistoricalSessions(
   for (let index = 0; index < entries.length; index += 1) {
     const entry = entries[index]!;
     if (!matchesHistoryTimeFilter(entry.updatedAt, timeFilter, nowMs)) continue;
-    const score = hasQuery ? scoreHistoryQueryMatch(entry, query, opts.agentShortLabel) : 3;
+    const label = opts.resolveAgentLabel ? opts.resolveAgentLabel(entry.agentId) : opts.agentShortLabel;
+    const score = hasQuery ? scoreHistoryQueryMatch(entry, query, label) : 3;
     if (score > 0) matched.push({ entry, score, index });
   }
 
@@ -171,6 +173,7 @@ export function countHistoricalSessionsByTime(
   opts: {
     query?: string;
     agentShortLabel?: string;
+    resolveAgentLabel?: (agentId: string) => string;
     nowMs?: number;
   } = {},
 ): Record<HistoryTimeFilter, number> {
@@ -178,6 +181,7 @@ export function countHistoricalSessionsByTime(
     query: opts.query,
     timeFilter: 'all',
     agentShortLabel: opts.agentShortLabel,
+    resolveAgentLabel: opts.resolveAgentLabel,
     nowMs: opts.nowMs,
   });
   const nowMs = opts.nowMs ?? Date.now();

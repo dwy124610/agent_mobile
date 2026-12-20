@@ -54,6 +54,32 @@ test('AGY requires a live turn and its own external lock, even when other CLIs a
   } finally { cleanup(); }
 });
 
+test('AGY includeIdle exposes lock-holding idle and empty-status sessions as ready with deterministic eventId', async () => {
+  const { home, db, add, cleanup } = fixture();
+  try {
+    add('running');
+    add('idle', 'IDLE');
+    db.run('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      ['empty-status', 'Empty Status Session', '', '2026-01-01 12:00:00+00:00', null, '', 0, 0, '']);
+    add('killed-idle', 'IDLE', 0, 1);
+    add('closed', 'IDLE');
+    const holders = ['running', 'idle', 'empty-status', 'killed-idle'].map((id, i) => ({ pid: 200 + i, fileName: id + '.lock' }));
+    const withoutIdle = await scanAgySessionsAsync(25, home, new Set(), new Set(), holders);
+    expect(withoutIdle.filter(r => r.externallyActive).map(r => r.resumeId)).toEqual(['running']);
+
+    const withIdle = await scanAgySessionsAsync(25, home, new Set(), new Set(), holders, undefined, true);
+    const active = withIdle.filter(r => r.externallyActive);
+    expect(active.map(r => r.resumeId).sort()).toEqual(['empty-status', 'idle', 'running']);
+    for (const id of ['idle', 'empty-status']) {
+      const entry = active.find(r => r.resumeId === id);
+      expect(entry?.agentActivity?.state).toBe('ready');
+      expect(entry?.agentActivity?.eventId).toMatch(/^[a-f0-9]{64}$/);
+    }
+    expect(active.some(r => r.resumeId === 'killed-idle')).toBe(false);
+    expect(withIdle.find(r => r.resumeId === 'closed')?.externallyActive).toBeUndefined();
+  } finally { cleanup(); }
+});
+
 test.skipIf(!Bun.which('lsof'))('AGY observation rechecks the exact lock and stops before reading an idle pane', async () => {
   const { home, presence, db, add, cleanup } = fixture();
   const fd = openSync(join(presence, 'live.lock'), 'w');

@@ -2,8 +2,17 @@ import type { HistoricalSessionEntry, TerminalSessionSummary } from '@agent-mobi
 import type { AppIconName } from './components/AppIcons';
 import type { UiColors } from './palettes';
 
+export const ALL_AGENTS_ID = 'all';
+
 export type SessionVisualKind = 'waiting' | 'interrupted' | 'completed' | 'running' | 'ready' | 'unknown';
 export type AttentionKind = 'waiting' | 'interrupted' | 'completed';
+
+export interface AgentRuntimeSummary {
+  running: number;
+  ready: number;
+  desktopActive: number;
+  mobileActive: number;
+}
 
 export type AttentionTarget =
   | { source: 'mobile'; agentId: string; sessionId: string }
@@ -146,10 +155,11 @@ export function summarizeAttentionCounts(
   const counts: Record<AttentionKind, number> = { waiting: 0, interrupted: 0, completed: 0 };
   const firstTarget: Partial<Record<AttentionKind, AttentionTarget>> = {};
   const activeResumeIds = new Set<string>();
+  const scope = filterAgentId && filterAgentId !== ALL_AGENTS_ID ? filterAgentId : undefined;
 
   for (const sess of sessions) {
     if (sess.agentId === 'shell') continue;
-    if (filterAgentId && sess.agentId !== filterAgentId) continue;
+    if (scope && sess.agentId !== scope) continue;
     if (!isVisibleMobileSession(sess)) continue;
     if (sess.resumeToken) activeResumeIds.add(sess.resumeToken);
     const kind = getMobileSessionKind(sess, completedIds);
@@ -163,7 +173,7 @@ export function summarizeAttentionCounts(
 
   if (hostOnline) {
     for (const [agentId, rows] of Object.entries(historyByAgent)) {
-      if (filterAgentId && agentId !== filterAgentId) continue;
+      if (scope && agentId !== scope) continue;
       for (const row of rows) {
         if (!row.externallyActive || activeResumeIds.has(row.resumeId)) continue;
         const kind = getDesktopSessionKind(row);
@@ -188,10 +198,64 @@ export function summarizeAttentionCounts(
   return { ...counts, total, highest, firstTarget };
 }
 
+export function summarizeAgentRuntimeCounts(
+  sessions: readonly TerminalSessionSummary[],
+  historyByAgent: Readonly<Record<string, readonly HistoricalSessionEntry[]>>,
+  completedIds: Readonly<Record<string, boolean>>,
+  filterAgentId?: string,
+  hostOnline = true,
+): AgentRuntimeSummary {
+  let running = 0;
+  let ready = 0;
+  let mobileActive = 0;
+  let desktopActive = 0;
+  const activeResumeIds = new Set<string>();
+  const scope = filterAgentId && filterAgentId !== ALL_AGENTS_ID ? filterAgentId : undefined;
+
+  for (const sess of sessions) {
+    if (sess.agentId === 'shell') continue;
+    if (scope && sess.agentId !== scope) continue;
+    if (!isVisibleMobileSession(sess)) continue;
+    mobileActive += 1;
+    if (sess.resumeToken) activeResumeIds.add(sess.resumeToken);
+    const kind = getMobileSessionKind(sess, completedIds);
+    if (kind === 'running') running += 1;
+    else if (kind === 'ready') ready += 1;
+  }
+
+  if (hostOnline) {
+    for (const [agentId, rows] of Object.entries(historyByAgent)) {
+      if (scope && agentId !== scope) continue;
+      for (const row of rows) {
+        if (!row.externallyActive || activeResumeIds.has(row.resumeId)) continue;
+        desktopActive += 1;
+        const kind = getDesktopSessionKind(row);
+        if (kind === 'running') running += 1;
+        else if (kind === 'ready') ready += 1;
+      }
+    }
+  }
+
+  return { running, ready, desktopActive, mobileActive };
+}
+
 export function formatAttentionNote(summary: Pick<AttentionSummary, 'interrupted' | 'waiting' | 'completed'>): string | undefined {
   const parts: string[] = [];
   if (summary.interrupted > 0) parts.push(`${summary.interrupted} 异常`);
   if (summary.waiting > 0) parts.push(`${summary.waiting} 待审核`);
   if (summary.completed > 0) parts.push(`${summary.completed} 已完成`);
+  return parts.length ? parts.join(' · ') : undefined;
+}
+
+export function formatAgentSummaryNote(
+  attention: Pick<AttentionSummary, 'interrupted' | 'waiting' | 'completed'>,
+  runtime: Pick<AgentRuntimeSummary, 'running' | 'ready'>,
+): string | undefined {
+  const parts: string[] = [];
+  if (attention.interrupted > 0) parts.push(`${attention.interrupted} 异常`);
+  if (attention.waiting > 0) parts.push(`${attention.waiting} 待审核`);
+  if (runtime.running > 0) parts.push(`${runtime.running} 执行中`);
+  if (attention.completed > 0) parts.push(`${attention.completed} 已完成`);
+  if (runtime.ready > 0) parts.push(`${runtime.ready} 待输入`);
   return parts.length ? parts.join(' · ') : undefined;
 }

@@ -2,11 +2,14 @@ import { expect, test } from 'bun:test';
 import type { AgentTurnActivity, TerminalSessionSummary } from '@agent-mobile/protocol';
 import { SessionAlertGate, evaluateMobileSessionAlert } from './sessionAlerts';
 import {
+  ALL_AGENTS_ID,
+  formatAgentSummaryNote,
   formatAttentionNote,
   getDesktopSessionKind,
   getMobileSessionKind,
   isVisibleMobileSession,
   sessionSortWeight,
+  summarizeAgentRuntimeCounts,
   summarizeAttentionCounts,
 } from './sessionStatus';
 
@@ -112,4 +115,97 @@ test('sessionStatus summarizes attention counts, priority ordering and visible c
   expect(summary.firstTarget.waiting).toEqual({ source: 'mobile', agentId: 'claude', sessionId: 's-wait' });
   expect(summary.firstTarget.interrupted).toEqual({ source: 'mobile', agentId: 'claude', sessionId: 's-crash' });
   expect(formatAttentionNote(summary)).toBe('1 异常 · 1 待审核 · 2 已完成');
+
+  const allSummary = summarizeAttentionCounts(
+    [sWait, sDone, sCrash, sCleanExit],
+    { codex: [row('completed', 2, 'e1')] },
+    completedIds,
+    ALL_AGENTS_ID,
+  );
+  expect(allSummary.total).toBe(4);
+
+  const runtimeAll = summarizeAgentRuntimeCounts(
+    [sWait, sDone, sCrash, mkSess({ sessionId: 's-run', agentId: 'codex', status: 'working' })],
+    {
+      agy: [
+        { ...row('running', 10), agentId: 'agy', resumeId: 'agy-1' },
+        { ...row('ready', 11, 'agy-r1'), agentId: 'agy', resumeId: 'agy-2' },
+      ],
+      codex: [{ ...row('completed', 12, 'c-1'), agentId: 'codex', resumeId: 'codex-1' }],
+    },
+    completedIds,
+    ALL_AGENTS_ID,
+  );
+  expect(runtimeAll).toEqual({ running: 2, ready: 1, desktopActive: 3, mobileActive: 4 });
+  expect(formatAgentSummaryNote(allSummary, runtimeAll)).toBe('1 异常 · 1 待审核 · 2 执行中 · 2 已完成 · 1 待输入');
+
+  const agyAttention = summarizeAttentionCounts([], {
+    agy: [
+      { ...row('running', 10), agentId: 'agy', resumeId: 'agy-1' },
+      { ...row('ready', 11, 'agy-r1'), agentId: 'agy', resumeId: 'agy-2' },
+    ],
+  }, {}, 'agy');
+  const agyRuntime = summarizeAgentRuntimeCounts(
+    [],
+    {
+      agy: [
+        { ...row('running', 10), agentId: 'agy', resumeId: 'agy-1' },
+        { ...row('ready', 11, 'agy-r1'), agentId: 'agy', resumeId: 'agy-2' },
+      ],
+    },
+    {},
+    'agy',
+  );
+  expect(agyRuntime).toEqual({ running: 1, ready: 1, desktopActive: 2, mobileActive: 0 });
+  expect(formatAgentSummaryNote(agyAttention, agyRuntime)).toBe('1 执行中 · 1 待输入');
+});
+
+test('AGY running -> ready with eventId emits completed alert with title, and Codex alerts work', () => {
+  const gate = new SessionAlertGate();
+  const agyRunning = {
+    ...row('running', 100),
+    agentId: 'agy',
+    resumeId: 'agy-conv-1',
+    title: 'Fix mobile quota',
+    observationId: 'obs-agy-1',
+  };
+  const agyReady = {
+    ...agyRunning,
+    agentActivity: { state: 'ready' as const, observedAt: 200, eventId: 'agy-done-ev1' },
+  };
+  expect(gate.ingest('h1/c1', [agyRunning], 1000)).toEqual([]);
+  const agyAlerts = gate.ingest('h1/c1', [agyReady], 5000);
+  expect(agyAlerts).toHaveLength(1);
+  expect(agyAlerts[0]).toMatchObject({
+    kind: 'completed',
+    agentId: 'agy',
+    title: 'Fix mobile quota',
+    observationId: 'obs-agy-1',
+  });
+  expect(gate.ingest('h1/c1', [agyReady], 10_000)).toEqual([]);
+
+  const codexRunning = {
+    ...row('running', 100),
+    agentId: 'codex',
+    resumeId: 'codex-1',
+    title: 'Audit ERP sync',
+  };
+  const codexDone = {
+    ...codexRunning,
+    agentActivity: { state: 'completed' as const, observedAt: 200, eventId: 'codex-done-1' },
+  };
+  expect(gate.ingest('h1/c1', [agyReady, codexRunning], 15_000)).toEqual([]);
+  const codexAlerts = gate.ingest('h1/c1', [agyReady, codexDone], 20_000);
+  expect(codexAlerts.map((a) => [a.agentId, a.kind, a.title])).toEqual([['codex', 'completed', 'Audit ERP sync']]);
+
+  const mobileAlert = evaluateMobileSessionAlert({
+    hostId: 'h1',
+    agentId: 'codex',
+    sessionId: 's-codex',
+    title: 'Deploy relay',
+    prevStatus: 'working',
+    nextStatus: 'idle',
+    now: 25_000,
+  });
+  expect(mobileAlert).toMatchObject({ kind: 'completed', agentId: 'codex', title: 'Deploy relay' });
 });

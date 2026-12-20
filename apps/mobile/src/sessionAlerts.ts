@@ -10,6 +10,7 @@ export type SessionAlert = {
   sessionId?: string;
   observationId?: string;
   resumeId?: string;
+  title?: string;
   createdAt?: number;
 };
 
@@ -17,13 +18,14 @@ export function evaluateMobileSessionAlert(input: {
   hostId: string;
   agentId: string;
   sessionId: string;
+  title?: string;
   prevStatus?: SessionStatus;
   nextStatus: SessionStatus;
   hasPendingApproval?: boolean;
   exitCode?: number;
   now?: number;
 }): SessionAlert | null {
-  const { hostId, agentId, sessionId, prevStatus, nextStatus, hasPendingApproval, exitCode, now = Date.now() } = input;
+  const { hostId, agentId, sessionId, title, prevStatus, nextStatus, hasPendingApproval, exitCode, now = Date.now() } = input;
   if (!agentId || agentId === 'shell' || prevStatus === nextStatus) return null;
   if (nextStatus === 'waiting_input') {
     return {
@@ -32,6 +34,7 @@ export function evaluateMobileSessionAlert(input: {
       source: 'mobile',
       agentId,
       sessionId,
+      title,
       createdAt: now,
     };
   }
@@ -42,6 +45,7 @@ export function evaluateMobileSessionAlert(input: {
       source: 'mobile',
       agentId,
       sessionId,
+      title,
       createdAt: now,
     };
   }
@@ -52,6 +56,7 @@ export function evaluateMobileSessionAlert(input: {
       source: 'mobile',
       agentId,
       sessionId,
+      title,
       createdAt: now,
     };
   }
@@ -78,7 +83,7 @@ export class SessionAlertGate {
   }
 
   ingest(scope: string, rows: readonly HistoricalSessionEntry[], now = Date.now()): SessionAlert[] {
-    const hasBaseline = this.scope === scope && now >= this.sampledAt && now - this.sampledAt < 16_000;
+    const hasBaseline = this.scope === scope && now >= this.sampledAt && now - this.sampledAt < 120_000;
     const sample = new Map<string, AgentTurnActivity>();
     const alerts: SessionAlert[] = [];
     for (const row of rows) {
@@ -87,23 +92,30 @@ export class SessionAlertGate {
       const session = row.resumeId + ':' + (row.observationId ?? 'local');
       sample.set(session, next);
       if (!hasBaseline || !next.eventId) continue;
-      if (next.state !== 'completed' && next.state !== 'waiting' && next.state !== 'interrupted') continue;
       const prior = this.sample.get(session);
       if (!prior || !prior.observedAt || next.observedAt <= prior.observedAt) continue;
+      const alertKind: SessionAlertKind | null =
+        next.state === 'completed' || next.state === 'waiting' || next.state === 'interrupted'
+          ? next.state
+          : next.state === 'ready' && prior.state === 'running'
+            ? 'completed'
+            : null;
+      if (!alertKind) continue;
       const validTransition =
-        next.state === 'completed'
+        alertKind === 'completed'
           ? prior.state === 'running'
-          : next.state === 'waiting'
+          : alertKind === 'waiting'
             ? prior.state !== 'waiting' || prior.eventId !== next.eventId
             : prior.state === 'running' || prior.state === 'waiting';
       if (!validTransition) continue;
       const alert: SessionAlert = {
         id: scope.split('/')[0] + ':' + next.eventId,
-        kind: next.state,
+        kind: alertKind,
         source: 'desktop',
         agentId: row.agentId,
         observationId: row.observationId,
         resumeId: row.resumeId,
+        title: row.title,
         createdAt: now,
       };
       if (this.accept(alert)) alerts.push(alert);

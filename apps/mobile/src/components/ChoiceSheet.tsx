@@ -69,7 +69,7 @@ export function ChoiceSheet({
                 {!!item.badge && (() => {
                   const tone = item.badgeTone;
                   const fg = tone === 'danger' ? ui.danger : tone === 'warning' ? ui.warning : tone === 'success' ? ui.success : ui.accentText;
-                  const bg = tone === 'danger' ? ui.dangerSoft : tone === 'warning' ? ui.warningSoft : tone === 'success' ? ui.successSoft : undefined;
+                  const bg = tone === 'danger' ? ui.dangerSoft : tone === 'warning' ? ui.warningSoft : tone === 'success' ? ui.successSoft : tone === 'primary' ? ui.primarySoft : undefined;
                   return (
                     <View style={bg ? [styles.badgePill, { backgroundColor: bg }] : undefined}>
                       <Text style={[TYPOGRAPHY.caption, { color: fg, fontWeight: bg ? '700' : '500' }]}>{item.badge}</Text>

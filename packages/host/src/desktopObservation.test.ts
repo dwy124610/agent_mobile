@@ -227,3 +227,25 @@ test('editing is exclusive, bound to the original process and never replays an i
   obs.clearMobile('a');
   expect((await obs.acquire('b',id,()=>true)).status).toBe('ok');
 });
+
+test('bindHistory keeps agentActivity for authorized clients when observation is blocked, but strips it when unauthorized', async () => {
+  const row = {
+    agentId: 'codex', resumeId: 'c1', title: 't', cwd: '/tmp', updatedAt: '2026-12-20T00:00:00Z',
+    resumeArgs: [], externallyActive: true,
+    agentActivity: { state: 'completed' as const, observedAt: 1000, eventId: 'ev1' },
+  };
+  const disabledObs = new DesktopObservation(() => false);
+  const [disabledRow] = await disabledObs.bindHistory([row], new Map([['c1', new Set([55])]]), 'pair-a', 'codex', () => true);
+  expect(disabledRow?.observationBlock).toBe('disabled');
+  expect(disabledRow?.observationId).toBeUndefined();
+  expect(disabledRow?.agentActivity).toEqual(row.agentActivity);
+
+  const [revokedRow] = await disabledObs.bindHistory([row], new Map([['c1', new Set([55])]]), 'pair-a', 'codex', () => false);
+  expect(revokedRow?.observationBlock).toBe('disabled');
+  expect(revokedRow?.agentActivity).toBeUndefined();
+
+  const noPaneObs = new DesktopObservation(() => true, async () => listed(), async () => new Map(), () => false);
+  const [noProcessRow] = await noPaneObs.bindHistory([row], new Map(), 'pair-a', 'codex', () => true);
+  expect(noProcessRow?.observationBlock).toBe('no_process');
+  expect(noProcessRow?.agentActivity).toEqual(row.agentActivity);
+});

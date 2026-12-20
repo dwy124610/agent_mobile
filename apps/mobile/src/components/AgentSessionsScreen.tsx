@@ -59,16 +59,19 @@ import {
   formatReadableSessionTitle,
 } from '../sessionFormat';
 import {
-  formatAttentionNote,
+  ALL_AGENTS_ID,
+  formatAgentSummaryNote,
   getDesktopSessionKind,
   getMobileSessionKind,
   getStatusVisualMeta,
   isVisibleMobileSession,
   sessionSortWeight,
+  summarizeAgentRuntimeCounts,
   summarizeAttentionCounts,
   type AttentionKind,
   type AttentionTarget,
 } from '../sessionStatus';
+import { AgentIcon } from './AgentIcon';
 import { AppIcon } from './AppIcons';
 import { ChoiceSheet } from './ChoiceSheet';
 import { CollapsibleSessionSection, type SessionSectionKey } from './CollapsibleSessionSection';
@@ -98,11 +101,11 @@ export function AgentSessionsScreen({
   onOpenPipeline,
   onOpenModelRouting,
 }: {
-  agent: AgentProfileConfig;
+  agent: AgentProfileConfig | null;
   pageHeader?: React.ReactNode;
   expandedSections: Record<SessionSectionKey, boolean>;
   onToggleSection: (key: SessionSectionKey) => void;
-  onObserveExternal: (initialPane: string, paneIds: string[]) => void;
+  onObserveExternal: (agentId: string, initialPane: string, paneIds: string[]) => void;
   onRequestHandoff: (session: TerminalSessionSummary) => void;
   onOpenPipeline: (cwd: string) => void;
   onOpenModelRouting: () => void;
@@ -115,16 +118,55 @@ export function AgentSessionsScreen({
   const snapshot = useAgentMobileStore((s) => s.snapshot);
   const hostOnline = useAgentMobileStore((s) => s.hostOnline);
   const historyByAgent = useAgentMobileStore((s) => s.historyByAgent);
+  const historyLoadingByAgent = useAgentMobileStore((s) => s.historyLoadingByAgent);
+  const historyLoadedByAgent = useAgentMobileStore((s) => s.historyLoadedByAgent);
   const completedMobileSessions = useAgentMobileStore((s) => s.completedMobileSessions);
-  const historyLoading = useAgentMobileStore((s) => Boolean(s.historyLoadingByAgent[agent.id]));
-  const historyLoaded = useAgentMobileStore((s) => Boolean(s.historyLoadedByAgent[agent.id]));
-  const rawHistory = historyByAgent[agent.id];
-  const history = rawHistory ?? EMPTY_HISTORY_LIST;
   const loadHistory = useAgentMobileStore((s) => s.loadHistoryForAgent);
   const upsertSessionSummary = useAgentMobileStore((s) => s.upsertSessionSummary);
   const openSessionWorkspace = useAgentMobileStore((s) => s.openSessionWorkspace);
   const setActiveTab = useAgentMobileStore((s) => s.setActiveTab);
   const callRpc = useAgentMobileStore((s) => s.callRpc);
+
+  const isAllMode = agent === null;
+  const scopeKey = agent?.id ?? ALL_AGENTS_ID;
+  const enabled = useMemo(
+    () => (snapshot?.agents ?? []).filter((a) => a.enabledInTabBar).sort((a, b) => a.sortOrder - b.sortOrder),
+    [snapshot?.agents],
+  );
+  const agentById = useMemo(
+    () => new Map((snapshot?.agents ?? []).map((a) => [a.id, a])),
+    [snapshot?.agents],
+  );
+  const shortLabelFor = (agentId: string) => agentById.get(agentId)?.shortLabel ?? agentId;
+  const historyAgents = useMemo(
+    () => (isAllMode ? enabled.filter((a) => a.supportsResumeHistory) : agent.supportsResumeHistory ? [agent] : []),
+    [isAllMode, enabled, agent],
+  );
+  const supportsResumeHistory = historyAgents.length > 0;
+  const historyLoading = isAllMode
+    ? historyAgents.some((a) => Boolean(historyLoadingByAgent[a.id]))
+    : Boolean(historyLoadingByAgent[agent.id]);
+  const historyLoaded = isAllMode
+    ? historyAgents.some((a) => Boolean(historyLoadedByAgent[a.id]))
+    : Boolean(historyLoadedByAgent[agent.id]);
+  const history = useMemo(() => {
+    if (!isAllMode) return historyByAgent[agent.id] ?? EMPTY_HISTORY_LIST;
+    const seen = new Set<string>();
+    const combined: HistoricalSessionEntry[] = [];
+    for (const item of historyAgents) {
+      for (const row of historyByAgent[item.id] ?? EMPTY_HISTORY_LIST) {
+        const k = `${row.agentId}:${row.resumeId}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        combined.push(row);
+      }
+    }
+    return combined;
+  }, [isAllMode, agent, historyAgents, historyByAgent]);
+
+  const fallbackCreateAgent = enabled.find((a) => a.installedOnHost) ?? enabled[0]!;
+  const [createAgentId, setCreateAgentId] = useState<string>(() => agent?.id ?? fallbackCreateAgent.id);
+  const createAgent = agent ?? agentById.get(createAgentId) ?? fallbackCreateAgent;
 
   const [refreshing, setRefreshing] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -135,9 +177,9 @@ export function AgentSessionsScreen({
   const [useWorktree, setUseWorktree] = useState(false);
   const [worktreeBranch, setWorktreeBranch] = useState('');
   const [selectedSlotId, setSelectedSlotId] = useState<string | undefined>(undefined);
-  const [selectedLaunchArgs, setSelectedLaunchArgs] = useState<string[]>(agent.defaultArgs ?? []);
+  const [selectedLaunchArgs, setSelectedLaunchArgs] = useState<string[]>(createAgent.defaultArgs ?? []);
   const [selectedLaunchPresetId, setSelectedLaunchPresetId] = useState<string>(() =>
-    detectLaunchPresetId(agent.id, agent.defaultArgs ?? [], agent.defaultLaunchPreset),
+    detectLaunchPresetId(createAgent.id, createAgent.defaultArgs ?? [], createAgent.defaultLaunchPreset),
   );
   const [selectedModel, setSelectedModel] = useState<string>('');
   const [launchDropdownOpen, setLaunchDropdownOpen] = useState(false);
@@ -155,7 +197,7 @@ export function AgentSessionsScreen({
     setHistoryQuery('');
     setHistoryTimeFilter('all');
     setShowHistoryTimePicker(false);
-  }, [agent.id]);
+  }, [scopeKey]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => {
@@ -164,10 +206,17 @@ export function AgentSessionsScreen({
     return () => subscription.remove();
   }, []);
 
-  // Fetch active agent history on mount / tab switch / reconnect without storming all agents on every snapshot revision
+  // Fetch active agent history (or all enabled agents in All-Agents mode) on mount / tab switch / reconnect
+  const historyAgentIdsKey = historyAgents.map((a) => a.id).join(',');
   useEffect(() => {
     if (!hostOnline) return;
-    void loadHistory(agent.id, agent.id === 'agy' || !historyLoaded);
+    if (isAllMode) {
+      for (const a of historyAgents) {
+        void loadHistory(a.id, a.id === 'agy' || a.id === 'codex' || a.id === 'claude' || !historyLoadedByAgent[a.id]);
+      }
+      return;
+    }
+    void loadHistory(agent.id, agent.id === 'agy' || agent.id === 'codex' || agent.id === 'claude' || !historyLoaded);
     if (!prewarmedRef.current && snapshot?.agents) {
       prewarmedRef.current = true;
       const others = snapshot.agents.filter(
@@ -180,35 +229,26 @@ export function AgentSessionsScreen({
       );
       return () => timers.forEach(clearTimeout);
     }
-  }, [agent.id, hostOnline, loadHistory]);
+  }, [scopeKey, isAllMode, historyAgentIdsKey, hostOnline, loadHistory]);
 
-  // AGY can finish a turn while its terminal stays open. Only poll the visible list.
-  useEffect(() => {
-    if (!hostOnline || agent.id !== 'agy') return;
-    const refresh = () => {
-      if (AppState.currentState === 'active') void loadHistory('agy', true);
-    };
-    const timer = setInterval(refresh, 5_000);
-    const subscription = AppState.addEventListener('change', state => {
-      if (state === 'active') refresh();
-    });
-    return () => { clearInterval(timer); subscription.remove(); };
-  }, [agent.id, hostOnline, loadHistory]);
-
-  const enabled = (snapshot?.agents ?? []).filter(a => a.enabledInTabBar).sort((a, b) => a.sortOrder - b.sortOrder);
   const activeSessions = (snapshot?.sessions ?? [])
-    .filter(s => s.agentId === agent.id && isVisibleMobileSession(s))
+    .filter((s) => (isAllMode ? s.agentId !== 'shell' : s.agentId === agent.id) && isVisibleMobileSession(s))
     .sort((a, b) =>
       sessionSortWeight(getMobileSessionKind(a, completedMobileSessions)) -
-      sessionSortWeight(getMobileSessionKind(b, completedMobileSessions)),
+      sessionSortWeight(getMobileSessionKind(b, completedMobileSessions)) ||
+      (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0),
     );
   const activeResumeIds = useMemo(
     () => new Set(activeSessions.map((s) => s.resumeToken).filter((t): t is string => Boolean(t))),
     [activeSessions],
   );
-  const agentAccounts = (snapshot?.accounts ?? []).filter((a) => a.agentId === agent.id);
+  const agentAccounts = (snapshot?.accounts ?? []).filter((a) => a.agentId === createAgent.id);
   const defaultAccount = agentAccounts.find((a) => a.isDefaultActive) ?? agentAccounts[0];
-  const quotaBadges = getHomeQuotaBadges(defaultAccount?.quotaWindows);
+  const headerDefaultAccount = agent
+    ? (snapshot?.accounts ?? []).find((a) => a.agentId === agent.id && a.isDefaultActive) ??
+      (snapshot?.accounts ?? []).find((a) => a.agentId === agent.id)
+    : undefined;
+  const quotaBadges = agent ? getHomeQuotaBadges(headerDefaultAccount?.quotaWindows) : [];
 
   const dedupedHistory = useMemo(
     () => history.filter((h) => !activeResumeIds.has(h.resumeId)),
@@ -219,7 +259,11 @@ export function AgentSessionsScreen({
       hostOnline
         ? dedupedHistory
             .filter((h) => h.externallyActive)
-            .sort((a, b) => sessionSortWeight(getDesktopSessionKind(a)) - sessionSortWeight(getDesktopSessionKind(b)))
+            .sort(
+              (a, b) =>
+                sessionSortWeight(getDesktopSessionKind(a)) - sessionSortWeight(getDesktopSessionKind(b)) ||
+                (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0),
+            )
         : [],
     [hostOnline, dedupedHistory],
   );
@@ -227,7 +271,12 @@ export function AgentSessionsScreen({
     () => summarizeAttentionCounts(snapshot?.sessions ?? [], historyByAgent, completedMobileSessions, undefined, hostOnline),
     [snapshot?.sessions, historyByAgent, completedMobileSessions, hostOnline],
   );
+  const globalRuntime = useMemo(
+    () => summarizeAgentRuntimeCounts(snapshot?.sessions ?? [], historyByAgent, completedMobileSessions, undefined, hostOnline),
+    [snapshot?.sessions, historyByAgent, completedMobileSessions, hostOnline],
+  );
   const otherAgentsAttention = useMemo(() => {
+    if (isAllMode) return { interrupted: 0, waiting: 0, completed: 0, total: 0 };
     let interrupted = 0, waiting = 0, completed = 0;
     for (const item of enabled) {
       if (item.id === agent.id) continue;
@@ -237,21 +286,21 @@ export function AgentSessionsScreen({
       completed += sum.completed;
     }
     return { interrupted, waiting, completed, total: interrupted + waiting + completed };
-  }, [enabled, agent.id, snapshot?.sessions, historyByAgent, completedMobileSessions, hostOnline]);
+  }, [isAllMode, enabled, agent, snapshot?.sessions, historyByAgent, completedMobileSessions, hostOnline]);
 
   const handleLocateTarget = (target?: AttentionTarget) => {
     if (!target) return;
     Keyboard.dismiss();
     haptic.selection();
     if (target.source === 'mobile') {
-      if (target.agentId && target.agentId !== agent.id) {
+      if (!isAllMode && target.agentId && target.agentId !== agent.id) {
         setActiveTab({ kind: 'agent', agentId: target.agentId });
       }
       if (!expandedSections.phone) onToggleSection('phone');
       openSessionWorkspace(target.sessionId);
       return;
     }
-    if (target.agentId && target.agentId !== agent.id) {
+    if (!isAllMode && target.agentId && target.agentId !== agent.id) {
       setActiveTab({ kind: 'agent', agentId: target.agentId });
     }
     if (!expandedSections.desktop) onToggleSection('desktop');
@@ -259,13 +308,17 @@ export function AgentSessionsScreen({
       const targetRows = historyByAgent[target.agentId] ?? [];
       const paneIds = targetRows.flatMap((e) => (e.externallyActive && e.observationId ? [e.observationId] : []));
       onObserveExternal(
+        target.agentId,
         target.observationId,
         paneIds.includes(target.observationId) ? paneIds : [target.observationId],
       );
     }
   };
   const pastHistorySessions = useMemo(
-    () => dedupedHistory.filter((h) => !h.externallyActive),
+    () =>
+      dedupedHistory
+        .filter((h) => !h.externallyActive)
+        .sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0)),
     [dedupedHistory],
   );
   const isHistoryFiltered = historyQuery.trim().length > 0 || historyTimeFilter !== 'all';
@@ -274,21 +327,23 @@ export function AgentSessionsScreen({
       filterHistoricalSessions(pastHistorySessions, {
         query: historyQuery,
         timeFilter: historyTimeFilter,
-        agentShortLabel: agent.shortLabel,
+        agentShortLabel: agent?.shortLabel,
+        resolveAgentLabel: isAllMode ? shortLabelFor : undefined,
         nowMs: Math.max(historyClockTick, Date.now()),
       }),
-    [pastHistorySessions, historyQuery, historyTimeFilter, agent.shortLabel, historyClockTick],
+    [pastHistorySessions, historyQuery, historyTimeFilter, agent, isAllMode, agentById, historyClockTick],
   );
   const historyTimeCounts = useMemo(
     () =>
       showHistoryTimePicker
         ? countHistoricalSessionsByTime(pastHistorySessions, {
             query: historyQuery,
-            agentShortLabel: agent.shortLabel,
+            agentShortLabel: agent?.shortLabel,
+            resolveAgentLabel: isAllMode ? shortLabelFor : undefined,
             nowMs: Math.max(historyClockTick, Date.now()),
           })
         : null,
-    [showHistoryTimePicker, pastHistorySessions, historyQuery, agent.shortLabel, historyClockTick],
+    [showHistoryTimePicker, pastHistorySessions, historyQuery, agent, isAllMode, agentById, historyClockTick],
   );
   const selectedHistoryTimeOption = getHistoryTimeOption(historyTimeFilter);
 
@@ -302,33 +357,40 @@ export function AgentSessionsScreen({
             useAgentMobileStore.setState({ snapshot: snap as NonNullable<typeof snapshot> });
           }
         }),
-        loadHistory(agent.id, true),
+        ...(isAllMode ? historyAgents.map((a) => loadHistory(a.id, true)) : [loadHistory(agent.id, true)]),
       ]);
     } finally {
       setRefreshing(false);
     }
   };
 
-  const launchPresets = useMemo(() => getLaunchPresetsForAgent(agent.id), [agent.id]);
-  const models = useAgentModels(agent, showCreateModal, selectedSlotId);
+  const launchPresets = useMemo(() => getLaunchPresetsForAgent(createAgent.id), [createAgent.id]);
+  const models = useAgentModels(createAgent, showCreateModal, selectedSlotId);
   const { presets: modelPresets, dynamic: dynamicModels } = models;
-  const selectedPlan = planModelArguments(agent.id, selectedLaunchArgs, selectedModel, agent.defaultModel);
-  const namedModel = (id?: string) => modelPresets.find(m => m.value === id)?.label ?? formatModelLabel(agent.id, id);
+  const selectedPlan = planModelArguments(createAgent.id, selectedLaunchArgs, selectedModel, createAgent.defaultModel);
+  const namedModel = (id?: string) => modelPresets.find(m => m.value === id)?.label ?? formatModelLabel(createAgent.id, id);
   const modelButtonLabel = selectedModel.trim() ? namedModel(selectedPlan.model.configured ?? selectedModel.trim())
     : selectedPlan.model.configured ? `${selectedPlan.model.source === 'arguments' ? '启动参数' : '跟随设置'} · ${namedModel(selectedPlan.model.configured)}` : '跟随默认模型';
+
+  const applyCreateAgentDefaults = (target: AgentProfileConfig) => {
+    const accounts = (snapshot?.accounts ?? []).filter((a) => a.agentId === target.id);
+    const defAcc = accounts.find((a) => a.isDefaultActive) ?? accounts[0];
+    setCreateAgentId(target.id);
+    setSelectedSlotId(defAcc?.slotId);
+    setSelectedLaunchArgs(target.defaultArgs ?? []);
+    setSelectedLaunchPresetId(
+      detectLaunchPresetId(target.id, target.defaultArgs ?? [], target.defaultLaunchPreset),
+    );
+    setSelectedModel('');
+    setLaunchDropdownOpen(false);
+    setModelDropdownOpen(false);
+  };
 
   const openNewSessionSheet = () => {
     Keyboard.dismiss();
     const startDir = snapshot?.recentDirs[0] ?? '~';
     setCwdInput(startDir);
-    setSelectedSlotId(defaultAccount?.slotId);
-    setSelectedLaunchArgs(agent.defaultArgs ?? []);
-    setSelectedLaunchPresetId(
-      detectLaunchPresetId(agent.id, agent.defaultArgs ?? [], agent.defaultLaunchPreset),
-    );
-    setSelectedModel('');
-    setLaunchDropdownOpen(false);
-    setModelDropdownOpen(false);
+    applyCreateAgentDefaults(agent ?? createAgent);
     setShowCreateModal(true);
   };
 
@@ -346,7 +408,7 @@ export function AgentSessionsScreen({
     haptic.light();
     try {
       const res = await callRpc<{ session: TerminalSessionSummary }>('session.create', {
-        agentId: agent.id,
+        agentId: createAgent.id,
         cwd: cwdInput.trim() || '~',
         accountSlotId: selectedSlotId,
         launchArgs: selectedLaunchArgs,
@@ -377,13 +439,15 @@ export function AgentSessionsScreen({
     setLaunchingKey(item.resumeId);
     haptic.selection();
     try {
+      const itemAccounts = (snapshot?.accounts ?? []).filter((a) => a.agentId === item.agentId);
+      const itemDefaultAccount = itemAccounts.find((a) => a.isDefaultActive) ?? itemAccounts[0];
       const res = await callRpc<{ session: TerminalSessionSummary }>('session.resume', {
-        agentId: agent.id,
+        agentId: item.agentId,
         cwd: item.cwd,
         resumeId: item.resumeId,
         title: displayTitle,
         resumeArgs: item.resumeArgs,
-        accountSlotId: defaultAccount?.slotId,
+        accountSlotId: itemDefaultAccount?.slotId,
         cols: 72,
         rows: 30,
       });
@@ -492,7 +556,9 @@ export function AgentSessionsScreen({
             <PressableScale accessibilityRole="button" testID="agent-picker"
               accessibilityLabel="选择 Agent" style={[styles.outlineBtn, styles.agentPickerButton]}
               onPress={() => { Keyboard.dismiss(); setShowAgentPicker(true); }}>
-              <Text numberOfLines={1} style={[styles.outlineBtnText, { flexShrink: 1 }]}>{agent.displayName}</Text>
+              <Text numberOfLines={1} style={[styles.outlineBtnText, { flexShrink: 1 }]}>
+                {agent ? agent.displayName : '全部 Agent'}
+              </Text>
               {otherAgentsAttention.total > 0 && (
                 <View
                   testID="agent-picker-attention-dot"
@@ -607,7 +673,7 @@ export function AgentSessionsScreen({
               testID="agent-open-create"
             >
               <AppIcon name="plus" size={14} color="#FFFFFF" />
-              <Text style={styles.newBtnText}>新建 {agent.shortLabel}</Text>
+              <Text style={styles.newBtnText}>{agent ? `新建 ${agent.shortLabel}` : '新建会话'}</Text>
             </PressableScale>
           </View>
         ) : (
@@ -618,7 +684,8 @@ export function AgentSessionsScreen({
             const isAbnormal = kind === 'interrupted';
             const isDone = kind === 'completed';
             const projectLabel = formatProjectLabel(sess.cwd);
-            const displayTitle = formatReadableSessionTitle(sess.title, sess.cwd, agent.shortLabel);
+            const sessAgentLabel = shortLabelFor(sess.agentId);
+            const displayTitle = formatReadableSessionTitle(sess.title, sess.cwd, sessAgentLabel);
             const updatedLabel = formatLocalDateTime(sess.updatedAt);
 
             return (
@@ -661,6 +728,14 @@ export function AgentSessionsScreen({
                   </View>
 
                   <View style={styles.tagsRow}>
+                    {isAllMode && (
+                      <View style={[styles.tagChip, { backgroundColor: ui.primarySoft }]}>
+                        <AgentIcon id={sess.agentId} size={12} />
+                        <Text numberOfLines={1} style={[styles.tagChipText, { color: ui.accentText, fontWeight: '600' }]}>
+                          {sessAgentLabel}
+                        </Text>
+                      </View>
+                    )}
                     <View style={styles.tagChip}>
                       <AppIcon name="folder" size={12} color={ui.textMuted} />
                       <Text numberOfLines={1} style={styles.tagChipText}>{projectLabel}</Text>
@@ -750,18 +825,23 @@ export function AgentSessionsScreen({
           ) : (
             <View style={styles.groupedCard}>
               {externalActiveSessions.map((h, idx) => {
-                const displayTitle = formatReadableSessionTitle(h.title, h.cwd, agent.shortLabel);
+                const rowAgentLabel = shortLabelFor(h.agentId);
+                const displayTitle = formatReadableSessionTitle(h.title, h.cwd, rowAgentLabel);
                 const projectLabel = formatProjectLabel(h.cwd);
                 const updatedLabel = formatLocalDateTime(h.updatedAt);
                 const kind = getDesktopSessionKind(h);
                 const meta = getStatusVisualMeta(kind, ui, { origin: 'desktop' });
                 return (
-                  <Animated.View key={h.resumeId} entering={enterUp(idx)}>
+                  <Animated.View key={`${h.agentId}:${h.resumeId}`} entering={enterUp(idx)}>
                     <PressableScale
                       testID={'observe-running-' + h.resumeId}
                       accessibilityRole="button" accessibilityLabel={'只读观察 ' + displayTitle}
                       onPress={async () => {
                             if (!h.observationId) {
+                              if (h.agentId === 'agy' && h.agentActivity?.state === 'ready') {
+                                Alert.alert('Antigravity 当前待输入', '该电脑端会话目前处于空闲待输入状态，开始执行或等待审核时可直接实时观察。');
+                                return;
+                              }
                               let reason = h.observationBlock;
                               if (!reason) {
                                 try {
@@ -775,7 +855,11 @@ export function AgentSessionsScreen({
                               return;
                             }
                             Keyboard.dismiss();
-                            onObserveExternal(h.observationId, externalActiveSessions.flatMap(e => e.observationId ? [e.observationId] : []));
+                            onObserveExternal(
+                              h.agentId,
+                              h.observationId,
+                              externalActiveSessions.flatMap((e) => (e.agentId === h.agentId && e.observationId ? [e.observationId] : [])),
+                            );
                           }}
                       style={[
                         styles.historyRow,
@@ -804,6 +888,14 @@ export function AgentSessionsScreen({
                           </View>
                         </View>
                         <View style={styles.historyMetaRow}>
+                          {isAllMode && (
+                            <View style={[styles.historyProjectChip, { backgroundColor: ui.primarySoft }]}>
+                              <AgentIcon id={h.agentId} size={11} />
+                              <Text style={[styles.historyProjectText, { color: ui.accentText, fontWeight: '600' }]} numberOfLines={1}>
+                                {rowAgentLabel}
+                              </Text>
+                            </View>
+                          )}
                           <View style={styles.historyProjectChip}>
                             <AppIcon name="folder" size={11} color={ui.textMuted} />
                             <Text style={styles.historyProjectText} numberOfLines={1}>
@@ -826,19 +918,19 @@ export function AgentSessionsScreen({
           )}
         </CollapsibleSessionSection>
 
-        {agent.supportsResumeHistory && (
+        {supportsResumeHistory && (
           <CollapsibleSessionSection id="history" title="历史会话" count={filteredHistorySessions.length}
             expanded={expandedSections.history} onToggle={() => onToggleSection('history')} separated>
             {!historyLoaded && historyLoading ? (
               <View style={styles.emptyHistoryBox}>
                 <View style={styles.rowCenter}>
                   <ActivityIndicator size="small" color={ui.primary} />
-                  <Text style={styles.compactEmptyText}>正在加载 {agent.shortLabel} 会话…</Text>
+                  <Text style={styles.compactEmptyText}>正在加载 {agent ? agent.shortLabel : '全部'} 会话…</Text>
                 </View>
               </View>
             ) : pastHistorySessions.length === 0 ? (
               <View style={styles.emptyHistoryBox}>
-                <Text style={styles.compactEmptyText}>暂无 {agent.shortLabel} 历史会话</Text>
+                <Text style={styles.compactEmptyText}>暂无 {agent ? agent.shortLabel : ''} 历史会话</Text>
               </View>
             ) : (
               <>
@@ -939,11 +1031,12 @@ export function AgentSessionsScreen({
                 ) : (
                   <View style={styles.groupedCard}>
                     {filteredHistorySessions.map((h, idx) => {
-                      const displayTitle = formatReadableSessionTitle(h.title, h.cwd, agent.shortLabel);
+                      const rowAgentLabel = shortLabelFor(h.agentId);
+                      const displayTitle = formatReadableSessionTitle(h.title, h.cwd, rowAgentLabel);
                       const projectLabel = formatProjectLabel(h.cwd);
                       const updatedLabel = formatLocalDateTime(h.updatedAt);
                       return (
-                        <Animated.View key={h.resumeId} entering={isHistoryFiltered ? undefined : enterUp(idx)}>
+                        <Animated.View key={`${h.agentId}:${h.resumeId}`} entering={isHistoryFiltered ? undefined : enterUp(idx)}>
                           <PressableScale
                             testID={'history-row-' + h.resumeId}
                             scaleTo={0.98}
@@ -959,6 +1052,14 @@ export function AgentSessionsScreen({
                                 {displayTitle}
                               </Text>
                               <View style={styles.historyMetaRow}>
+                                {isAllMode && (
+                                  <View style={[styles.historyProjectChip, { backgroundColor: ui.primarySoft }]}>
+                                    <AgentIcon id={h.agentId} size={11} />
+                                    <Text style={[styles.historyProjectText, { color: ui.accentText, fontWeight: '600' }]} numberOfLines={1}>
+                                      {rowAgentLabel}
+                                    </Text>
+                                  </View>
+                                )}
                                 <View style={styles.historyProjectChip}>
                                   <AppIcon name="folder" size={11} color={ui.textMuted} />
                                   <Text style={styles.historyProjectText} numberOfLines={1}>
@@ -993,35 +1094,68 @@ export function AgentSessionsScreen({
 
       <ChoiceSheet title="选择 Agent" testID="agent-choice-sheet" visible={showAgentPicker}
         onClose={() => setShowAgentPicker(false)}
-        choices={enabled.map(item => {
-          const attn = summarizeAttentionCounts(
-            snapshot?.sessions ?? [],
-            historyByAgent,
-            completedMobileSessions,
-            item.id,
-            hostOnline,
-          );
-          return {
-            id: 'choose-agent-' + item.id,
-            label: item.displayName,
-            agentId: item.id,
-            note: formatAttentionNote(attn),
-            badge: attn.total || undefined,
+        choices={[
+          {
+            id: 'choose-agent-' + ALL_AGENTS_ID,
+            label: '全部 Agent',
+            icon: 'sessions' as const,
+            note: formatAgentSummaryNote(globalAttention, globalRuntime),
+            badge: globalAttention.total || globalRuntime.running || undefined,
             badgeTone:
-              attn.highest === 'interrupted'
-                ? 'danger'
-                : attn.highest === 'waiting'
-                  ? 'warning'
-                  : attn.highest === 'completed'
-                    ? 'success'
-                    : undefined,
-            selected: item.id === agent.id,
+              globalAttention.highest === 'interrupted'
+                ? 'danger' as const
+                : globalAttention.highest === 'waiting'
+                  ? 'warning' as const
+                  : globalAttention.highest === 'completed'
+                    ? 'success' as const
+                    : globalRuntime.running > 0
+                      ? 'primary' as const
+                      : undefined,
+            selected: isAllMode,
             onPress: () => {
               setShowAgentPicker(false);
-              setActiveTab({ kind: 'agent', agentId: item.id });
+              setActiveTab({ kind: 'agent', agentId: ALL_AGENTS_ID });
             },
-          };
-        })}
+          },
+          ...enabled.map(item => {
+            const attn = summarizeAttentionCounts(
+              snapshot?.sessions ?? [],
+              historyByAgent,
+              completedMobileSessions,
+              item.id,
+              hostOnline,
+            );
+            const runtime = summarizeAgentRuntimeCounts(
+              snapshot?.sessions ?? [],
+              historyByAgent,
+              completedMobileSessions,
+              item.id,
+              hostOnline,
+            );
+            return {
+              id: 'choose-agent-' + item.id,
+              label: item.displayName,
+              agentId: item.id,
+              note: formatAgentSummaryNote(attn, runtime),
+              badge: attn.total || runtime.running || undefined,
+              badgeTone:
+                attn.highest === 'interrupted'
+                  ? 'danger' as const
+                  : attn.highest === 'waiting'
+                    ? 'warning' as const
+                    : attn.highest === 'completed'
+                      ? 'success' as const
+                      : runtime.running > 0
+                        ? 'primary' as const
+                        : undefined,
+              selected: !isAllMode && item.id === agent.id,
+              onPress: () => {
+                setShowAgentPicker(false);
+                setActiveTab({ kind: 'agent', agentId: item.id });
+              },
+            };
+          }),
+        ]}
       />
 
       <ChoiceSheet
@@ -1053,7 +1187,7 @@ export function AgentSessionsScreen({
             accessibilityLabel="返回会话" onPress={() => setShowCreateModal(false)}>
             <AppIcon name="chevronLeft" size={26} color={ui.text} />
           </PressableScale>
-          <Text style={styles.modalTitle}>新建 {agent.displayName} 会话</Text>
+          <Text style={styles.modalTitle}>新建 {createAgent.displayName} 会话</Text>
           <View style={{width:48}} />
         </View>
         <ScrollView
@@ -1064,6 +1198,41 @@ export function AgentSessionsScreen({
           keyboardShouldPersistTaps="handled"
         >
           <Pressable accessible={false} onPress={Keyboard.dismiss}>
+            {isAllMode && (
+              <>
+                <Text style={styles.fieldLabel}>选择 Agent</Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+                  <View style={styles.rowCenter}>
+                    {enabled.map((item) => {
+                      const active = item.id === createAgent.id;
+                      return (
+                        <PressableScale
+                          key={item.id}
+                          style={[
+                            styles.dirChip,
+                            active && { borderColor: ui.primary, backgroundColor: ui.primarySoft },
+                          ]}
+                          onPress={() => {
+                            Keyboard.dismiss();
+                            applyCreateAgentDefaults(item);
+                          }}
+                        >
+                          <AgentIcon id={item.id} size={14} />
+                          <Text
+                            style={[
+                              styles.dirChipText,
+                              active && { color: ui.accentText, fontWeight: '700' },
+                            ]}
+                          >
+                            {item.shortLabel}
+                          </Text>
+                        </PressableScale>
+                      );
+                    })}
+                  </View>
+                </ScrollView>
+              </>
+            )}
             <Text style={styles.fieldLabel}>工作目录</Text>
             <DirectoryTreePicker value={cwdInput} onChange={setCwdInput} maxHeight={210} />
 

@@ -51,7 +51,7 @@ import { PressableScale, PulseDot } from './src/components/motion';
 import { useStableSafeAreaInsets } from './src/layoutHooks';
 import { enterFade, enterUp, haptic } from './src/motion';
 import type { SessionAlert } from './src/sessionAlerts';
-import { summarizeAttentionCounts } from './src/sessionStatus';
+import { ALL_AGENTS_ID, summarizeAttentionCounts } from './src/sessionStatus';
 import { useAgentMobileStore } from './src/store';
 import {
   RADIUS,
@@ -204,7 +204,7 @@ function MainShell() {
 
   const [unlocked, setUnlocked] = useState(false);
   const [authenticating, setAuthenticating] = useState(false);
-  const [lastAgent, setLastAgent] = useState('');
+  const [lastAgent, setLastAgent] = useState(ALL_AGENTS_ID);
   const [sessionSections, setSessionSections] = useState<Record<SessionSectionKey, boolean>>({
     phone: true, desktop: true, history: true,
   });
@@ -377,10 +377,10 @@ function MainShell() {
         : globalAttention.highest === 'completed'
           ? ui.success
           : ui.warning;
-  const activeAgentProfile =
-    activeTab.kind === 'agent'
-      ? enabledAgents.find((a) => a.id === activeTab.agentId) ?? enabledAgents[0]
-      : undefined;
+  const selectedAgentProfile =
+    activeTab.kind === 'agent' && activeTab.agentId && activeTab.agentId !== ALL_AGENTS_ID
+      ? enabledAgents.find((a) => a.id === activeTab.agentId) ?? null
+      : null;
 
   const handleLocateAlert = (alert: SessionAlert) => {
     Keyboard.dismiss();
@@ -500,16 +500,16 @@ function MainShell() {
       );
     }
 
-    if (activeTab.kind === 'agent' && activeAgentProfile) {
+    if (activeTab.kind === 'agent' && enabledAgents.length > 0) {
       return (
         <AgentSessionsScreen
-          key={activeAgentProfile.id}
-          agent={activeAgentProfile}
+          key={selectedAgentProfile?.id ?? ALL_AGENTS_ID}
+          agent={selectedAgentProfile}
           pageHeader={scrollingHeader}
           expandedSections={sessionSections}
           onToggleSection={toggleSessionSection}
-          onObserveExternal={(initialPane, paneIds) => {
-            if (activeHostId) setObservationTarget({ hostId: activeHostId, agentId: activeAgentProfile.id, initialPane, paneIds });
+          onObserveExternal={(agentId, initialPane, paneIds) => {
+            if (activeHostId) setObservationTarget({ hostId: activeHostId, agentId, initialPane, paneIds });
           }}
           onRequestHandoff={(s) => setHandoffTarget(s)}
           onOpenPipeline={openPipeline}
@@ -593,8 +593,11 @@ function MainShell() {
                       haptic.selection();
                     }
                     if (tab.kind !== 'agent') return setActiveTab({ kind: tab.kind });
-                    const next = enabledAgents.find(a => a.id === lastAgent) ?? enabledAgents[0];
-                    setActiveTab({ kind: 'agent', agentId: next?.id ?? '' });
+                    const nextId =
+                      lastAgent === ALL_AGENTS_ID || !lastAgent
+                        ? ALL_AGENTS_ID
+                        : enabledAgents.find(a => a.id === lastAgent)?.id ?? ALL_AGENTS_ID;
+                    setActiveTab({ kind: 'agent', agentId: nextId });
                   }}
                 />
               );

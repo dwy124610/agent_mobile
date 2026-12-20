@@ -222,14 +222,19 @@ export class DesktopObservation {
 
   async bindHistory(history: HistoricalSessionEntry[], pids: Map<string, Set<number>>, owner?: string,
     agentId?: string, stillAuthorized: () => boolean = () => true, requestedIds?: ReadonlySet<string>): Promise<HistoricalSessionEntry[]> {
-    const denied = (h: HistoricalSessionEntry, observationBlock: ObservationBlock) => {
+    const denied = (h: HistoricalSessionEntry, observationBlock: ObservationBlock, stripActivity = false) => {
       if (!h.externallyActive) return h;
-      const { agentActivity: _activity, observationId: _id, ...rest } = h;
+      const { observationId: _id, ...rest } = h;
+      if (stripActivity) {
+        const { agentActivity: _activity, ...sanitized } = rest;
+        return { ...sanitized, observationBlock };
+      }
       return { ...rest, observationBlock };
     };
-    if (!this.isAllowed() || !stillAuthorized()) {
+    const authorizedNow = stillAuthorized();
+    if (!this.isAllowed() || !authorizedNow) {
       if (owner && !this.isAllowed()) this.clearMobile(owner);
-      return history.map(h => denied(h, 'disabled'));
+      return history.map(h => denied(h, 'disabled', !authorizedNow));
     }
     if (!this.run) return history.map(h => denied(h, 'unavailable'));
     if (!pids.size) {
@@ -243,7 +248,8 @@ export class DesktopObservation {
       const within = history.filter(h => h.externallyActive);
       const requested = [...new Set(within.flatMap(h => [...(pids.get(h.resumeId) ?? [])]))].slice(0, 60);
       const [panes, handles] = await Promise.all([this.listPanes(), this.resolveProcessHandles(requested)]);
-      if (!this.isAllowed() || !stillAuthorized()) return history.map(h => denied(h, 'disabled'));
+      const authorizedAfterList = stillAuthorized();
+      if (!this.isAllowed() || !authorizedAfterList) return history.map(h => denied(h, 'disabled', !authorizedAfterList));
       const collected = new Map<string, PaneGrant>();
       const assigned = new Map<string, Set<string>>();
       const result = await Promise.all(history.map(async h => {
@@ -265,7 +271,8 @@ export class DesktopObservation {
         assigned.set(pane.id, claims);
         return { ...h, observationId: id };
       }));
-      if (!stillAuthorized() || !this.isAllowed()) return history.map(h => denied(h, 'disabled'));
+      const authorizedFinal = stillAuthorized();
+      if (!authorizedFinal || !this.isAllowed()) return history.map(h => denied(h, 'disabled', !authorizedFinal));
       for (const [id, grant] of collected) {
         if ((assigned.get(grant.paneId)?.size ?? 0) > 1) collected.delete(id);
       }

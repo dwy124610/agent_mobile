@@ -6,6 +6,7 @@ import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
 import { Database } from 'bun:sqlite';
 import { activityTimestamp, readClaudeTurn } from './claudeActivity';
+import { readCodexTurn } from './codexActivity';
 import type {
   AgentProfileConfig,
   HistoricalSessionEntry,
@@ -748,8 +749,9 @@ function scanAgyFromSummariesDb(
       const summaryMtimeMs = parseAgyTimestampMs(row.last_modified_time);
       const mtimeMs = Math.max(summaryMtimeMs, fileMtimeMs);
       // A still-open idle CLI holds its lock. Conversely, a crashed CLI can leave RUNNING behind.
-      const state = externalActiveIds.has(id) ? agyTurnState(row) ??
-        (includeIdle && row.status === 'CASCADE_RUN_STATUS_IDLE' ? 'ready' : undefined) : undefined;
+      const state = externalActiveIds.has(id)
+        ? agyTurnState(row) ?? (includeIdle ? 'ready' : undefined)
+        : undefined;
       const active = Boolean(state);
 
       // Skip empty abandoned conversations unless currently active
@@ -768,7 +770,7 @@ function scanAgyFromSummariesDb(
 
       const agyObservedAt = mtimeMs || Date.now();
       const agyEventId =
-        state === 'waiting' && mtimeMs > 0
+        (state === 'waiting' || state === 'ready') && mtimeMs > 0
           ? createHash('sha256').update(JSON.stringify(['agy', id, state, mtimeMs])).digest('hex')
           : undefined;
       candidates.push({
@@ -785,9 +787,10 @@ function scanAgyFromSummariesDb(
       });
     }
 
-    return candidates
-      .sort((a, b) => Number(b.active) - Number(a.active) || b.mtimeMs - a.mtimeMs)
-      .slice(0, limit)
+    const sorted = candidates.sort((a, b) => Number(b.active) - Number(a.active) || b.mtimeMs - a.mtimeMs);
+    const activeCount = sorted.reduce((n, item) => n + (item.active ? 1 : 0), 0);
+    return sorted
+      .slice(0, Math.max(limit, activeCount))
       .map(({ mtimeMs: _m, active: _a, ...entry }) => entry);
   } catch {
     return null;
@@ -1363,7 +1366,7 @@ function scanClaudeSessionsInternal(
         if (meta.cwd) entry.cwd = meta.cwd;
         entry.title = meta.title ?? fallbackSessionTitle(meta.cwd ?? meta.rawCwd ?? entry.cwd, home, 'Claude');
       }
-      const live = observePids && entry.externallyActive ? externalActive.get(entry.resumeId) : undefined;
+      const live = entry.externallyActive ? externalActive.get(entry.resumeId) : undefined;
       if (live) entry.agentActivity = readClaudeTurn(live, source);
       return entry;
     });
@@ -1496,10 +1499,11 @@ function scanCodexSessionsInternal(
     });
   }
 
-  return Array.from(byId.values())
-    .sort((a, b) => Number(b.active) - Number(a.active) || b.mtimeMs - a.mtimeMs)
-    .slice(0, limit)
-    .map(({ mtimeMs: _m, source, active: _a, dbTitle, ...entry }) => {
+  const sortedCodex = Array.from(byId.values()).sort((a, b) => Number(b.active) - Number(a.active) || b.mtimeMs - a.mtimeMs);
+  const activeCodexCount = sortedCodex.reduce((n, item) => n + (item.active ? 1 : 0), 0);
+  return sortedCodex
+    .slice(0, Math.max(limit, activeCodexCount))
+    .map(({ mtimeMs, source, active: _a, dbTitle, ...entry }) => {
       const meta = source ? extractCodexSessionMeta(source) : {};
       if (meta.cwd) entry.cwd = meta.cwd;
       if (meta.id && !managedIds.has(meta.id)) {
@@ -1512,6 +1516,9 @@ function scanCodexSessionsInternal(
         dbTitle ??
         meta.title ??
         fallbackSessionTitle(meta.cwd ?? meta.rawCwd ?? entry.cwd, home, 'Codex');
+      if (entry.externallyActive) {
+        entry.agentActivity = readCodexTurn(entry.resumeId, source, mtimeMs);
+      }
       return entry;
     })
     .filter((entry) => !managedIds.has(entry.resumeId));
@@ -1541,7 +1548,7 @@ export async function scanHistoricalSessionsAsync(
   const procs = opts.skipProcessProbe ? [] : await listProcessesAsync();
 
   if (agentId === 'agy') {
-    const agyPids = procs.filter(p => /^(?:\S*\/)?agy(?:\s|$)/.test(p.args)).map(p => p.pid);
+    const agyPids = procs.filter(p => /(?:^|\/)(?:agy|antigravity-cli)(?:\s|$)/.test(p.args)).map(p => p.pid);
     const holders = await listAgyLockHolders(home, agyPids);
     return scanAgySessionsAsync(limit, home, excludeResumeIds, excludePids, holders, opts.observationPids, opts.includeIdle);
   } else if (agentId === 'claude') {

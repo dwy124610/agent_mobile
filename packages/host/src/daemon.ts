@@ -1076,9 +1076,10 @@ export class AgentMobileHostDaemon {
             const { resumeIds, pids } = await this.ptyMgr.getActiveSessionRefs(agentId);
             const observationPids = this.desktopObservation.enabled ? new Map<string, Set<number>>() : undefined;
             history = await scanHistoricalSessionsAsync(agentId, {
-              limit: 25,
+              limit: 30,
               excludeResumeIds: resumeIds,
               excludePids: pids,
+              includeIdle: true,
               observationPids,
             });
             history = await this.desktopObservation.bindHistory(history, observationPids ?? new Map(), mobileId, agentId,

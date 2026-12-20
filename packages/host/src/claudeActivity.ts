@@ -68,7 +68,7 @@ export function readClaudeTurn(meta: ClaudeMetadata, file?: string): AgentTurnAc
     fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
     const stat = fstatSync(fd);
     if (!stat.isFile()) return parseClaudeTurn(meta, []);
-    const offset = Math.max(0, stat.size - 98_304);
+    const offset = Math.max(0, stat.size - 262_144);
     const buffer = Buffer.alloc(stat.size - offset);
     const last = buffer.subarray(0, readSync(fd, buffer, 0, buffer.length, offset)).toString('utf8');
     const lines = last.split('\n');

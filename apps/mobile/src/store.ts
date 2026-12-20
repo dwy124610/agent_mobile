@@ -4,6 +4,7 @@ import * as SecureStore from 'expo-secure-store';
 import { create } from 'zustand';
 import { AppState, Platform } from 'react-native';
 import { SessionAlertGate, evaluateMobileSessionAlert, type SessionAlert } from './sessionAlerts';
+import { ALL_AGENTS_ID } from './sessionStatus';
 import {
   classifyRelayEndpoint,
   decryptEnvelope,
@@ -103,6 +104,7 @@ export interface MobileAppState {
   appLockEnabled: boolean;
   sessionAlertsEnabled: boolean;
   nativeSessionAlerts: boolean;
+  nativeSessionAlertsConfigured: boolean;
   sessionAlerts: SessionAlert[];
   completedMobileSessions: Record<string, boolean>;
   resetSessionAlertBaseline: () => void;
@@ -233,7 +235,7 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
 
   let readyAt = 0;
   function addSessionAlerts(alerts: SessionAlert[]) {
-    if (!get().sessionAlertsEnabled || !alerts.length || AppState.currentState !== 'active') return;
+    if (!get().sessionAlertsEnabled || !alerts.length) return;
     set(s => ({ sessionAlerts: [...alerts].reverse().concat(s.sessionAlerts).slice(0, 20) }));
   }
 
@@ -253,7 +255,7 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
       queuedPrompts: {}, pendingEchoText: null, completedMobileSessions: {},
       simPaneOpen: false, selectedSimDeviceId: null, latestSimFrame: null, recentSimActions: [],
       usageAnalytics: null, usageError: undefined, usageAnalyticsCache: {}, usageAnalyticsLoading: false,
-      activeTab: { kind: 'agent', agentId: '' } as const,
+      activeTab: { kind: 'agent', agentId: ALL_AGENTS_ID } as const,
     };
   }
 
@@ -459,9 +461,10 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
     let nextTab = curTab;
     if (
       curTab.kind === 'agent' &&
+      curTab.agentId !== ALL_AGENTS_ID &&
       !enabledAgents.some((a: AgentProfileConfig) => a.id === curTab.agentId)
     ) {
-      nextTab = { kind: 'agent', agentId: enabledAgents[0]?.id ?? '' };
+      nextTab = { kind: 'agent', agentId: ALL_AGENTS_ID };
     }
     const firstBootedSim =
       snap.simulators.find((s) => s.state === 'booted')?.deviceId ??
@@ -501,7 +504,14 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
       if (get().simPaneOpen) get().setSimPaneOpen(true);
       const curTab = get().activeTab;
       if (!get().openedSessionId && curTab.kind === 'agent' && curTab.agentId) {
-        void get().loadHistoryForAgent(curTab.agentId, true);
+        if (curTab.agentId === ALL_AGENTS_ID) {
+          const snapAgents = get().snapshot?.agents ?? [];
+          for (const a of snapAgents) {
+            if (a.enabledInTabBar && a.supportsResumeHistory) void get().loadHistoryForAgent(a.id, true);
+          }
+        } else {
+          void get().loadHistoryForAgent(curTab.agentId, true);
+        }
       }
       return;
     }
@@ -556,6 +566,7 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
           hostId: host,
           agentId: prevSession.agentId,
           sessionId,
+          title: prevSession.title,
           prevStatus: prevSession.status,
           nextStatus: status,
           hasPendingApproval: Boolean(pendingApproval),
@@ -660,7 +671,7 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
     usageAnalyticsCache: {},
     usageAnalyticsLoading: false,
 
-    activeTab: { kind: 'agent', agentId: '' },
+    activeTab: { kind: 'agent', agentId: ALL_AGENTS_ID },
     openedSessionId: null,
     queuedPrompts: {},
     pendingEchoText: null,
@@ -680,6 +691,7 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
     appLockEnabled: false,
     sessionAlertsEnabled: true,
     nativeSessionAlerts: false,
+    nativeSessionAlertsConfigured: false,
     sessionAlerts: [],
     completedMobileSessions: {},
     resetSessionAlertBaseline: () => {
@@ -722,6 +734,7 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
           appLockEnabled: typeof prefs.appLockEnabled === 'boolean' ? prefs.appLockEnabled : false,
           sessionAlertsEnabled: prefs.sessionAlertsEnabled !== false,
           nativeSessionAlerts: prefs.nativeSessionAlerts === true,
+          nativeSessionAlertsConfigured: typeof prefs.nativeSessionAlerts === 'boolean',
         });
         if (hosts[0]) connectActiveHostSocket();
       } catch {
@@ -951,7 +964,7 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
     },
 
     loadHistoryForAgent: async (agentId, force = false) => {
-      if (!agentId) return;
+      if (!agentId || agentId === ALL_AGENTS_ID) return;
       const existing = inflightHistory.get(agentId);
       if (existing) return existing;
       const lastAt = lastHistoryFetchAt.get(agentId) ?? 0;
@@ -976,7 +989,7 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
             const parsed = historicalSessionEntrySchema.safeParse(row);
             return parsed.success ? [parsed.data] : [];
           }) : EMPTY_HISTORY_LIST;
-          if ((agentId === 'claude' || agentId === 'agy') && pollingHost && pollingChannel && AppState.currentState === 'active') {
+          if ((agentId === 'claude' || agentId === 'codex' || agentId === 'agy') && pollingHost && pollingChannel) {
             addSessionAlerts(
               getAgentAlertGate(agentId).ingest(`${pollingHost}/${pollingChannel.channelId}/${agentId}`, nextList),
             );
@@ -1040,8 +1053,12 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
     },
 
     updateUiPrefs: async (patch) => {
-      const st = { ...get(), ...patch };
-      set(patch);
+      const nextPatch =
+        'nativeSessionAlerts' in patch
+          ? { ...patch, nativeSessionAlertsConfigured: true }
+          : patch;
+      const st = { ...get(), ...nextPatch };
+      set(nextPatch);
       try {
         await SecureStore.setItemAsync(
           SECURE_PREFS_KEY,
