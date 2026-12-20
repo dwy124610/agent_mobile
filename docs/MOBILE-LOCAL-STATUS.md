@@ -1,31 +1,59 @@
 # 移动端本地验收记录
 
+## 1.0.23 · 修复移动端额度「近 30 天」查询超时、旧宿主兼容与每日用量柱图渲染
+
+核验时间为 2026-12-20 16:56 +0800。构建源码为 `3902ac86244e44fe1ffe33f4d4c75a3dced5e0e6`。
+
+| 平台 | 版本 | 核验结果 |
+| --- | --- | --- |
+| Mac 宿主与公网中继 | 1.0.25 | 公网服务器 `http://121.41.12.23:8790` 已部署 `agent-mobile-host-1.0.25.tgz`（`197.0 kB`，SHA-256 `9a0786e667ec1330754498804c76dfa83a8050aa21367e0fb26ddda0c03d6ae5`）、静态安装页与新版 `relay.js`（SHA-256 `95cd088bc140e021358867f5917fe865d7ffd8e56c9a9dea610691d286a9f7ff`）；`/health` 返回 200（`ok=true`）、`/api/status` 返回 404，公网 URL 隔离安装冒烟与 `bun run test:public`（55 个断言，QR 到加密 `host.ready` 958 ms）均通过。本机全局 `am` 已平滑升级至 `1.0.25` 并重连，原 `hostId` 与已配对 iPhone 完整保留。未发布至公共 npm registry。 |
+| Android | 1.0.23（18） | `xyz.dyyrjj.agentmobile`，arm64-v8a 与 x86_64。由 `apps/mobile/app.json` 与 `withAndroidTransport.cjs` 经 `expo prebuild --clean` 重建，沿用已批准正式签名证书（SHA-256 `9d3d75d8a331033cd366b315e9a7e456d6a5642c0fc4f5935074edf9e35badf2`）签名，通过 `scripts/stage-mobile-android.sh` 上架至 `dist/mobile-local/agent-mobile-1.0.23-18.apk`。 |
+| iOS | 1.0.23（24） | `xin.dwy520ryj.agentmobile`，arm64 Release 归档（`AgentMobile-1.0.23-b24.xcarchive`）及 `codesign --verify --deep --strict` 通过，已于 2026-12-20 15:45:47 +0800 上传至 App Store Connect（`** EXPORT SUCCEEDED **`）。应用自身 dSYM 已归档；Apple 提示 `ExpoCameraBarcodeScanning`、`React`、`ReactNativeDependencies`、`hermesvm` 四个预编译框架缺少 dSYM。 |
+| TestFlight | 1.0.23（24） | 2026-12-20 15:49:33 +0800 经 App Store Connect API（App ID `6848520626`）独立核实构建有效（`VALID`）、未过期（`expired=false`）且处于内部测试（`IN_BETA_TESTING`），构建 ID `53c6b253-7e18-4e68-ab85-c5a4738a86d6`，过期时间 `2027-03-20T00:46:40-07:00`。现有「内部测试组」（`hasAccessToAllBuilds=true`）已自动关联 24；未调整测试组或成员，未提交外部测试或公开发布。 |
+
+### 功能验证
+
+- **根因与性能实测**：
+  - 移动端 `callRpc` 此前漏将 `usage.query` 列入 90 秒超时白名单，默认仅 12 秒即超时失败；现已纳入 90 秒超时，规范化查询参数与缓存键，并在遇到旧版宿主（`UNKNOWN_METHOD`）时对标准周期（`today`/`7d`/`30d`）自动回退 `usage.getAnalytics`，同时监听 `hostEpoch` 以在重连后自动恢复查询。
+  - 宿主端 `packages/host/src/usage.ts` 改为 256 KiB 原始字节分块扫描与按需预过滤（跳过无关大行的 UTF-8 解码与 `JSON.parse`），`queryUsage` 按周期设置 `mtimeMs` 截止边界；本机实测 1.05 GB / 199 个 Claude+Codex 日志文件冷查询 `30d` 由 **5,072–7,236 ms 降至 461 ms**（提速 11–15 倍，统计结果逐项一致：28,400 轮 / 30 根柱）。
+  - 移动端 `QuotaAccountsScreen` 修复横向 `FlatList` 缺失显式高度及 `flexDirection: 'row'` 冲突导致的柱图空白，并为 `30d` 增加固定列宽与自动滚动至最近日期。
+  - TypeScript、65 项 Bun 测试（518 个断言，含 `usageQuery.test.ts` 与 30 天跨块 CRLF 单测）、浏览器回归、公网安装冒烟与 `bun run test:public` 全部通过。
+- **Android 1.0.23（18）正式签名包真入口实测（320 × 640 Android 35 模拟器，同签名覆盖升级）**：
+  - 从 `1.0.22（17）` 覆盖安装至 `1.0.23（18）` 成功，提取已安装 `base.apk`（`65,968,273` 字节）与签名产物逐字节一致。
+  - 接入隔离 30 天合成宿主（含跨 256 KiB 分块 CRLF 行与 24 天前至今日的 Claude/Codex 数据），实测手动配对上线、进入「额度」页加载「近 7 天」（`1.03M` / `76.8%` / `$1.53` / `3` 轮）、切换「近 30 天」（`3.64M` / `76.2%` / `$5.6` / `7` 轮）、横向「每日用量」柱图正常渲染并自动定位至最新日期（`12-15`–`12-20`）、项目排行与模型排行完整展示、点按 `12-19` 柱下钻当日明细（`330.0K` / `71%` / `$0.64` / `1` 轮）、Home 退后台回前台自动重连保留查询状态及硬件返回键。
+- **未在设备上核验项**：实体 iPhone / Android 真机、真实摄像头扫码、相机/通知首次授权弹窗（本轮为同签名覆盖升级与额度专项实测）、带真实 Orca 窗口的只读观察滑切及 iOS 模拟器交互触控（受当前 Xcode Device Hub 接管输入限制，同源码 iOS Release 归档及 TestFlight 内部测试已独立核验通过）。
+
+### 安装包与下载页验证
+
+- 正式签名 APK 位于 `dist/mobile-local/agent-mobile-1.0.23-18.apk`（含 `.sha256`），共 `65,968,273` 字节，SHA-256 为 `78c8acb278cbc0a0b1ba2a55cdfb4a9342930b0b6004c139e5c81b47d5266d35`，正式签名证书 SHA-256 为 `9d3d75d8a331033cd366b315e9a7e456d6a5642c0fc4f5935074edf9e35badf2`。
+- 验收截图保存在 `dist/mobile-local/preview-1.0.23/`。
+- 常驻本地安装页已刷新至 `1.0.23（18）· 本地侧载` 与 `TestFlight 1.0.23 (24) · 已启用内部测试`：`http://192.168.234.68:45981/` 与 `http://127.0.0.1:45981/` 均返回 200，经局域网拉取 `/android/agent-mobile-1.0.23-18.apk` 核验 SHA-256 与上架文件完全一致。
+
 ## 1.0.22 · 默认配对页、三模式中继（官方/自定义/局域网）、Android 局域网与三态提醒定位
 
-核验时间为 2026-12-20 10:33 +0800。Git 基线为 `1af1fbbddcafc70c0433b2031c708763c90d6fa1`（含本次未提交改动），源码清单 `dist/mobile-local/source-1.0.22.sha256`（131 项）SHA-256 为 `cb874c4eb182f97343f2fe2594cb264c1fb3864a97eeb59666baa05a4ac2f618`。
+核验时间为 2026-12-20 11:09 +0800。Git 基线为 `1af1fbbddcafc70c0433b2031c708763c90d6fa1`（含本次未提交改动），源码清单 `dist/mobile-local/source-1.0.22.sha256`（131 项）SHA-256 为 `cb874c4eb182f97343f2fe2594cb264c1fb3864a97eeb59666baa05a4ac2f618`。
 
 | 平台 | 版本 | 核验结果 |
 | --- | --- | --- |
 | Mac 宿主 | 1.0.22 | 已正式发布至公共 npm registry：`agent-mobile-host@1.0.22`（`195,571` 字节，SHA-256 `996d250d19a435912c04223eff40d5c6c49de01a5fe6e3bcc90e33cdf3b03599`，npm shasum `76234574d806129bea244a47e70dc3172db3a9d3`）。本机已通过 `npm install -g agent-mobile-host@1.0.22` 升级并平滑重连，原有 `hostId`、已配对 iPhone、Agent 配置与中继连接均完整保留。 |
-| Android | 1.0.22（17） | `xyz.dyyrjj.agentmobile`，arm64-v8a 与 x86_64。由 `apps/mobile/app.json` 与 `withAndroidTransport.cjs` 重新生成构建，使用本机已有 QA 证书签名（仅限本机 QA，未核实正式签名与官方 APK 基线，未对外分发）。 |
+| Android | 1.0.22（17） | `xyz.dyyrjj.agentmobile`，arm64-v8a 与 x86_64。由 `apps/mobile/app.json` 与 `withAndroidTransport.cjs` 通过 `expo prebuild --clean` 重建，经维护人明确批准新建的正式签名证书（`~/.config/agent-mobile-signing/release.p12`，权限 `0600`，不入库；证书 SHA-256 `9d3d75d8a331033cd366b315e9a7e456d6a5642c0fc4f5935074edf9e35badf2`）签名，已通过 `scripts/stage-mobile-android.sh` 上架至 `dist/mobile-local/agent-mobile-1.0.22-17.apk`。 |
 | iOS | 1.0.22（23） | `xin.dwy520ryj.agentmobile`，arm64 Release 归档（`AgentMobile-1.0.22-b23.xcarchive`）及签名检查通过，已于 2026-12-20 10:26:29 +0800 上传至 App Store Connect。应用自身 `AgentMobile.app.dSYM` 已归档；Apple 提示 `ExpoCameraBarcodeScanning`、`React`、`ReactNativeDependencies`、`hermesvm` 四个预编译框架缺少 dSYM。 |
 | TestFlight | 1.0.22（23） | 2026-12-20 10:29:00 +0800 经 App Store Connect API（App ID `6848520626`）独立核实构建有效（`VALID`）、未过期（`expired=false`）且处于内部测试（`IN_BETA_TESTING`），构建 ID `195f9a9d-b8d7-41ee-b938-9c83e4d4cffb`，过期时间 `2027-03-19T19:27:28-07:00`。现有「内部测试组」（`hasAccessToAllBuilds=true`）已自动关联 23；未调整测试组或成员，未提交外部测试或公开发布。 |
 
 ### 功能验证
 
 - **宿主、协议与控制台**：Chrome 回归验证 `am start` 默认进入「设备绑定」页并自动展示一次性配对二维码；验证「官方中继 / 自定义中继 / 局域网」三模式切换、自定义中继 `/health` 测活、三标签交互式教程弹窗、脚本工作台增删改跑停、`Agent 配置` 开关及 375px 响应式无横向溢出。新增 `session.statusChanged` 可选 `exitCode` 与 Claude/AGY `waiting` 状态确定性 `eventId`。TypeScript、60 项 Bun 测试（499 个断言）、浏览器回归及隔离 npm 安装冒烟全部通过；已通过公共 npm 安装并验证本机 `127.0.0.1:45880` 控制台与守护进程在线。
-- **Android 1.0.22（17）真入口实测（320 × 640 Android 35 模拟器，覆盖升级自同签名包）**：
-  - **三模式与局域网配对**：使用隔离合成宿主启动内嵌局域网中继（`ws://172.20.10.3:48790` / `:48793`），Android 实测输入局域网配对链接后正确展示「将通过局域网连接」、配对并稳定在线，主机切换器正确展示中继模式；并已实测 Home 退后台回前台重连、硬件返回键、模型路由页、Shell 终端软键盘输入回显与纵向滚动、通知开关及相机权限弹窗。
-  - **已完成 / 待用户审核 / 异常三态提醒与快速定位**：在合成宿主中依次触发 `待用户审核`（`waiting_input` hook）、`已完成`（回合结束）及 `异常`（退出码 `7` 非零崩溃），实测验证三色差异化顶部浮层提醒（琥珀「待审核·去处理」/ 翠绿「已完成·去查看」/ 警示红「异常·去定位」）、顶部状态速览胶囊条（`待审核 1 | 异常 1 | 已完成 2`）、底部「会话」Tab 紧急角标、优先级排序与每行左侧 4px 彩色状态条（`待审核`、`异常 · 退出码 7` + `查看异常输出`、`已完成`），点击顶部 `异常 1` 胶囊一键直达 `QA-异常退出任务` 终端现场，且「设置 → 通知」历史列表完整保留三条分色提醒与「定位」入口。
+- **Android 1.0.22（17）正式签名包真入口实测（320 × 640 Android 35 模拟器，净安装）**：
+  - **三模式与局域网配对**：使用隔离合成宿主启动内嵌局域网中继（`ws://172.20.10.3:48794`），Android 正式签名包实测完成相机运行时授权弹窗（`While using the app`）、局域网配对上线、Home 退后台回前台自动重连、硬件返回键、Shell 终端软键盘输入与滚动、通知运行时授权弹窗（`Allow`）及 Agent 启动方式与模型配置展开。
+  - **已完成 / 待用户审核 / 异常三态提醒与快速定位**：在合成宿主中依次触发 `待用户审核`（`waiting_input` hook）、`已完成`（回合结束）及 `异常`（退出码 `7` 非零崩溃），实测验证三色差异化顶部浮层提醒（琥珀「待审核·去处理」/ 翠绿「已完成·去查看」/ 警示红「异常·去定位」）、顶部状态速览胶囊条、底部「会话」Tab 紧急角标、优先级排序与每行左侧 4px 彩色状态条，点击顶部 `异常` 胶囊一键直达异常退出任务终端现场，「设置 → 通知」历史列表完整保留三条分色提醒与「定位」入口。
 - **iOS 1.0.22（23）模拟器与归档实测（iOS 26.5）**：包含三态提醒与视觉标志的 Release 模拟器构建重装冷启动成功，渲染及截图核对正常；同源码 Release 真机归档与 TestFlight 内部测试核验通过。受当前 Xcode Device Hub 接管模拟器触控输入影响，未在 iOS 模拟器完成交互式触控点击；状态提醒与路由核心逻辑已由单测、Android 实测与 E2E 覆盖。
-- **未在设备上核验项**：实体 iPhone / Android 真机、真实摄像头扫码、正式生产签名 APK 覆盖安装、Android 端带真实 Orca 窗口的只读观察左右滑切（本次合成测试会话未绑定真实桌面进程，只读观察逻辑由 7 项 `desktopObservation.test.ts` 与浏览器回归覆盖）及 iOS 模拟器交互触控。
+- **未在设备上核验项**：实体 iPhone / Android 真机、真实摄像头扫码、Android 端带真实 Orca 窗口的只读观察左右滑切（本次合成测试会话未绑定真实桌面进程，只读观察逻辑由 7 项 `desktopObservation.test.ts` 与浏览器回归覆盖）及 iOS 模拟器交互触控。
 
 ### 安装包与下载页验证
 
-- 本地 QA APK 为 `65,960,081` 字节，SHA-256 为 `2dfd5c1c7105b63530896113b989f59264c4904c7b0a989b5f1aeb927c155045`，证书 SHA-256 为 `ce552ce0959d2b1667933ddce0c26597bb0a37229fd9b9431c1cb30b1642db45`。升级安装后从模拟器提取 `base.apk` 并用 `cmp` 比对逐字节一致。
-- 仅保存在 `dist/mobile-local/qa-only/agent-mobile-1.0.22-17.apk`（`0600`），截图保存在 `dist/mobile-local/preview-1.0.22/`。
-- 在私网接口 `172.20.10.3:45989` 临时拉起 `serve-mobile-downloads.ts`，由独立 Chrome 解码 Android 二维码并下载同字节 APK，大小（`65,960,081` 字节）与 SHA-256 完全一致，验收后已关闭临时服务。
-- 常驻本地安装页已刷新至已核实的 `TestFlight 1.0.22 (23)`：`127.0.0.1:45981`（仅本机回环，含本机 QA 包与 TestFlight 入口）与 `172.20.10.3:45981`（局域网页，**不提供 QA APK**，仅展示 `TestFlight 1.0.22 (23) · 已启用内部测试` 与微信客服二维码「添加客服，申请加入 TestFlight」），均已实测返回 200 并核验页面内容与客服图加载。
+- 正式签名 APK 位于 `dist/mobile-local/agent-mobile-1.0.22-17.apk`（含 `.sha256`），共 `65,964,177` 字节，SHA-256 为 `a74cca248c606bec4f839d08cf1cddc776899888cf21d33835164eab1dd0bd65`，正式签名证书 SHA-256 为 `9d3d75d8a331033cd366b315e9a7e456d6a5642c0fc4f5935074edf9e35badf2`（与先前 `qa-only/` 下本机调试证书 `ce552ce0...` 不同；曾安装过 QA 包的设备需先卸载旧 QA 包后再安装本正式包，后续版本沿用此正式证书即可平滑覆盖升级）。模拟器净安装后提取 `base.apk` 校验哈希逐字节一致。
+- 验收截图保存在 `dist/mobile-local/preview-1.0.22/`（含局域网下载页截图 `lan-download-page-1.0.22.png`）。
+- 常驻本地安装页已刷新上线并完成跨设备核验：`http://192.168.234.68:45981/`（当前 Wi‑Fi 局域网接口）与 `http://127.0.0.1:45981/`（本机回环）均提供已验签的 `1.0.22（17）· 本地侧载` Android APK 与 `TestFlight 1.0.22 (23) · 已启用内部测试` + 微信客服二维码「添加客服，申请加入 TestFlight」。已由独立 Chrome 解码局域网 Android 二维码并下载比对，同时由独立 Android 模拟器设备经局域网实际拉取 APK，字节数（`65,964,177`）与 SHA-256 完全一致。
 
 ## 1.0.21 · 额度筛选、启动排序和模型选择
 
