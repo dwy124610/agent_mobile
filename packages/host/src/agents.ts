@@ -768,10 +768,11 @@ function scanAgyFromSummariesDb(
         cleanSessionTitle(row.preview) ??
         fallbackSessionTitle(cwd, home, 'AGY');
 
-      const agyObservedAt = mtimeMs || Date.now();
+      const agyEventMs = Math.floor(summaryMtimeMs || mtimeMs);
+      const agyObservedAt = Math.floor(mtimeMs || Date.now());
       const agyEventId =
-        (state === 'waiting' || state === 'ready') && mtimeMs > 0
-          ? createHash('sha256').update(JSON.stringify(['agy', id, state, mtimeMs])).digest('hex')
+        (state === 'waiting' || state === 'ready') && agyEventMs > 0
+          ? createHash('sha256').update(JSON.stringify(['agy', id, state, agyEventMs])).digest('hex')
           : undefined;
       candidates.push({
         resumeId: id,

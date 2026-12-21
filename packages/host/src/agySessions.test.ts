@@ -1,9 +1,9 @@
 import { expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync } from 'node:fs';
+import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { rpcParamsSchemas } from '@agent-mobile/protocol';
+import { historicalSessionEntrySchema, rpcParamsSchemas } from '@agent-mobile/protocol';
 import { scanAgySessionsAsync, verifyAgyTurn } from './agents';
 import { DesktopObservation } from './desktopObservation';
 
@@ -70,6 +70,9 @@ test('AGY includeIdle exposes lock-holding idle and empty-status sessions as rea
     const withIdle = await scanAgySessionsAsync(25, home, new Set(), new Set(), holders, undefined, true);
     const active = withIdle.filter(r => r.externallyActive);
     expect(active.map(r => r.resumeId).sort()).toEqual(['empty-status', 'idle', 'running']);
+    for (const row of withIdle) {
+      expect(historicalSessionEntrySchema.safeParse(row).success).toBe(true);
+    }
     for (const id of ['idle', 'empty-status']) {
       const entry = active.find(r => r.resumeId === id);
       expect(entry?.agentActivity?.state).toBe('ready');
@@ -77,6 +80,21 @@ test('AGY includeIdle exposes lock-holding idle and empty-status sessions as rea
     }
     expect(active.some(r => r.resumeId === 'killed-idle')).toBe(false);
     expect(withIdle.find(r => r.resumeId === 'closed')?.externallyActive).toBeUndefined();
+
+    // WAL heartbeat mtime ticks on disk must keep waiting eventId stable and observedAt an integer
+    add('waiting-wal', 'IDLE', 1);
+    const walPath = join(home, '.gemini', 'antigravity-cli', 'conversations', 'waiting-wal.db-wal');
+    mkdirSync(join(home, '.gemini', 'antigravity-cli', 'conversations'), { recursive: true });
+    writeFileSync(walPath, 'x');
+    const walHolder = [{ pid: 299, fileName: 'waiting-wal.lock' }];
+    utimesSync(walPath, new Date(1_800_000_001_000.4), new Date(1_800_000_001_000.4));
+    const first = (await scanAgySessionsAsync(25, home, new Set(), new Set(), walHolder, undefined, true)).find(r => r.resumeId === 'waiting-wal');
+    utimesSync(walPath, new Date(1_800_000_009_000.6), new Date(1_800_000_009_000.6));
+    const second = (await scanAgySessionsAsync(25, home, new Set(), new Set(), walHolder, undefined, true)).find(r => r.resumeId === 'waiting-wal');
+    expect(historicalSessionEntrySchema.safeParse(first).success).toBe(true);
+    expect(historicalSessionEntrySchema.safeParse(second).success).toBe(true);
+    expect(first?.agentActivity?.eventId).toBeTruthy();
+    expect(second?.agentActivity?.eventId).toBe(first?.agentActivity?.eventId);
   } finally { cleanup(); }
 });
 

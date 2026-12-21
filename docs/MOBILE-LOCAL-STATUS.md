@@ -1,5 +1,28 @@
 # 移动端本地验收记录
 
+## 1.0.24 · 全部 Agent 默认视图、桌面状态修正与宿主 1.0.27 整数时间戳修复
+
+核验时间为 2026-12-21 13:31 +0800。移动端构建源码为 `03a7d90b3024f0585efd5053a2c9e881b3c8967e`（此后 `apps/mobile/` 与 `packages/protocol/` 无代码改动）；宿主 `1.0.27` 在 `03a7d90` 基础上包含当前工作区的 `observedAt` / `eventId` 取整修复。
+
+| 平台 | 版本 | 核验结果 |
+| --- | --- | --- |
+| Mac 宿主 | 1.0.27 | 已通过 `bun run release:stage`（`tsc --noEmit`、70 项 Bun 测试 / 566 断言、Chrome 回归与隔离安装冒烟全部通过）生成 `dist/release/releases/agent-mobile-host-1.0.27.tgz`（`198,004` 字节，SHA-256 `7def5323e0e3b40889eb3b152923cc53e02566396379d5a2df3128b6e6d62e84`，shasum `40f932dd0918db3bedc0f222563cc3eae2b88675`）。**已正式发布至公共 npm registry**（`2026-12-21T05:46:01.772Z` 生效，`dist-tags.latest=1.0.27`，`dist.integrity=sha512-gU1bWVxtamZc+p2nK0sDm7TSiTNSNKfO3Yb6VEGK0z2fw4Cn5tFIUSUAXrNBsGFp97N1ym3taKNltTnfTzdpxQ==`，与本地 tarball 完全一致）。本机全局 `am` 已升级至 `1.0.27` 并由 `launchd`（`xin.dwy520ryj.agentmobile.local`，PID `47416`/`47419`）重连，实测 `dist/host.js` SHA-256 `c256f264c7bce7c28db2bbea17894f0b1ad4492b8469e0d2afd5c89c2c57a33f` 与打包产物一致，`relayConnected=true`，原 `hostId`（`BcXw5wtfJxFdel85mYKPGu-QCrFq`）与已配对 iPhone 完整保留。 |
+| 公网中继 | 1.0.25（未变更） | `http://121.41.12.23:8790/health` 返回 `{"ok":true,"service":"agent-mobile-relay"}`；本次重新构建的 `packages/relay/dist/relay.js` SHA-256 仍为 `95cd088bc140e021358867f5917fe865d7ffd8e56c9a9dea610691d286a9f7ff`（与 1.0.25 相同）。本轮未向公网服务器上传 `agent-mobile-host-1.0.27.tgz` 离线包。 |
+| Android | 1.0.24（19） | `xyz.dyyrjj.agentmobile`，arm64-v8a 与 x86_64。沿用 `03a7d90` 源码于 2026-12-20 19:18 签名上架的 `dist/mobile-local/agent-mobile-1.0.24-19.apk`（`65,976,465` 字节，SHA-256 `dba551d86f1a4c9aaa0dd76caf68f82bd4e250d89107786497d2a35e36fc0252`），已批准正式签名证书 SHA-256 `9d3d75d8a331033cd366b315e9a7e456d6a5642c0fc4f5935074edf9e35badf2`。因 `apps/mobile/` 自 `03a7d90` 后无改动，未无故递增 `versionCode` 重打。 |
+| iOS | 1.0.24（25） | `xin.dwy520ryj.agentmobile`，arm64 Release 归档（`apps/mobile/ios/build/AgentMobile-1.0.24-b25.xcarchive`，2026-12-20 17:44:12 +0800 创建），`codesign --verify --deep --strict` 通过；`dSYMs/` 含 `AgentMobile.app.dSYM` 及 7 个框架 dSYM。 |
+| TestFlight | 1.0.24（25） | 2026-12-21 13:26:53 +0800 经 App Store Connect API（App ID `6848520626`）独立核实：`buildId=f1cae3e5-bd2d-4ae2-8b10-ef309900db8b`，上传时间 `2026-12-20T02:46:20-08:00`，`processingState=VALID`，`expired=false`，`internalBuildState=IN_BETA_TESTING`，`externalBuildState=READY_FOR_BETA_SUBMISSION`，过期时间 `2027-03-20T03:46:20-07:00`，已关联现有「内部测试组」（`hasAccessToAllBuilds=true`）。因移动端无新代码改动且 `autoNotifyEnabled=true`，未重复上传构建 26；未变更测试组或提交外部测试/公开发布。 |
+
+### 功能验证与限制
+
+- **AGY 会话丢失根因与回归验证**：旧版宿主 `1.0.26` 返回的 AGY `agentActivity.observedAt` 含小数（如 `1797830570201.952`），移动端 `historicalSessionEntrySchema` 要求整数而静默丢弃全部活跃 AGY 会话（实测 10 条丢 10 条）。升级至 `1.0.27` 逻辑后，复测 `claude`（active=1）、`codex`（active=5）、`agy`（active=10）、`opencode`、`grok` 全部 `dropped=0`（注：过程中曾观测到 1 次 `agy` 瞬时返回 `active=0 / 232ms`，随后连续 4 次均返回 `active=10 / 83–167ms`）。
+- **Android `1.0.24（19）` 设备与下载页验证**：
+  - `emulator-5554` 已安装 `base.apk` 的 SHA-256 为 `dba551d86f1a4c9aaa0dd76caf68f82bd4e250d89107786497d2a35e36fc0252`，与上架 APK 逐字节一致。
+  - 原有 `dist/mobile-local/preview-1.0.24/` 留存 2026-12-20 验收截图（含 `01-all-agents-home.png`–`09-resumed-online.png`）；**本轮未在设备上重跑**全套真入口交互清单（配对重连、相机/通知权限、Home/返回、键盘滚动、只读观察滑切、模型路由），也未在实体 iPhone / Android 真机上复核升级后 AGY 会话展示（需用户在已配对手机上实际下拉刷新确认）。
+- **常驻本地下载页刷新与跨设备核验**：已将 `launchctl` 下两个常驻任务从旧版 `1.0.22 (23)` / 过期 IP `192.168.234.68` 更新为 `AM_IOS_VERIFIED_BUILD='1.0.24 (25)'` 与当前 Wi‑Fi IP `192.168.0.102`：
+  - `http://127.0.0.1:45981/`（`xin.dwy520ryj.agentmobile.local-downloads`，PID `48434`）与 `http://192.168.0.102:45981/`（`xin.dwy520ryj.agentmobile.lan-downloads`，PID `48436`）均返回 200，显示 `1.0.24（19）· 本地侧载` 与 `TestFlight 1.0.24 (25) · 已启用内部测试` 及微信客服二维码（「添加客服，申请加入 TestFlight」），不含 `.ipa` 或邀约链接。
+  - 本机 Chrome 解码 `/android/qr.svg` 得 `http://192.168.0.102:45981/android/agent-mobile-1.0.24-19.apk`，拉取 `65,976,465` 字节并核对 SHA-256 与 `.sha256` 端点均一致；截图已存至 `dist/mobile-local/preview-1.0.24/lan-download-page-1.0.24.png`。
+  - 独立设备 `emulator-5554` 经局域网 `192.168.0.102:45981` 拉取 `/android/agent-mobile-1.0.24-19.apk`，SHA-256 为 `dba551d86f1a4c9aaa0dd76caf68f82bd4e250d89107786497d2a35e36fc0252`，完全一致。
+
 ## 1.0.23 · 修复移动端额度「近 30 天」查询超时、旧宿主兼容与每日用量柱图渲染
 
 核验时间为 2026-12-20 16:56 +0800。构建源码为 `3902ac86244e44fe1ffe33f4d4c75a3dced5e0e6`。

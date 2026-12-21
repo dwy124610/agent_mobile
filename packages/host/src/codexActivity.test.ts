@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { agentTurnActivitySchema } from '@agent-mobile/protocol';
 import { parseCodexTurn, readCodexTurn } from './codexActivity';
 
 const base = 1_800_000_000_000;
@@ -17,7 +18,9 @@ const resp = (ptype: string, delta: number, role?: string) => ({
 });
 
 test('parseCodexTurn identifies ready, running, waiting, completed, and interrupted states accurately', () => {
-  expect(parseCodexTurn('t1', [], base).state).toBe('ready');
+  const ready = parseCodexTurn('t1', [], base + 0.75);
+  expect(ready).toEqual({ state: 'ready', observedAt: base });
+  expect(agentTurnActivitySchema.safeParse(ready).success).toBe(true);
   expect(parseCodexTurn('t1', [ev('thread_settings_applied', 10)], base).state).toBe('ready');
 
   expect(parseCodexTurn('t1', [ev('task_started', 20), resp('reasoning', 30)], base)).toMatchObject({

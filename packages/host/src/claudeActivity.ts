@@ -10,8 +10,8 @@ export function activityTimestamp(value: unknown): number {
 }
 
 export function parseClaudeTurn(meta: ClaudeMetadata, rows: readonly unknown[]): AgentTurnActivity {
-  const startedAt = meta.startedAtMs ?? 0;
-  const observedAt = meta.statusAtMs ?? 0;
+  const startedAt = Number.isFinite(meta.startedAtMs) && (meta.startedAtMs ?? 0) > 0 ? Math.floor(meta.startedAtMs!) : 0;
+  const observedAt = Number.isFinite(meta.statusAtMs) && (meta.statusAtMs ?? 0) > 0 ? Math.floor(meta.statusAtMs!) : 0;
   const status = meta.status?.toLowerCase();
   if (status && ['working', 'running', 'busy', 'processing'].includes(status)) return { state: 'running', observedAt };
   if (status && ['waiting', 'waiting_input', 'awaiting_input', 'waiting_for_permission', 'permission', 'permission_prompt', 'blocked'].includes(status)) {

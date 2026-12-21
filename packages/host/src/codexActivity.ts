@@ -36,6 +36,7 @@ export function parseCodexTurn(
   rows: readonly unknown[],
   fallbackObservedAt = 0,
 ): AgentTurnActivity {
+  const safeFallback = Number.isFinite(fallbackObservedAt) && fallbackObservedAt > 0 ? Math.floor(fallbackObservedAt) : 0;
   let state: AgentTurnActivity['state'] = 'ready';
   let observedAt = 0;
   let eventId: string | undefined;
@@ -47,7 +48,7 @@ export function parseCodexTurn(
       type?: string;
       payload?: { type?: string; role?: string };
     };
-    const at = activityTimestamp(row.timestamp) || observedAt || fallbackObservedAt;
+    const at = activityTimestamp(row.timestamp) || observedAt || safeFallback;
     const ptype = row.payload?.type;
 
     if (row.type === 'event_msg' && typeof ptype === 'string') {
@@ -83,7 +84,7 @@ export function parseCodexTurn(
     }
   }
 
-  const finalObservedAt = observedAt || fallbackObservedAt;
+  const finalObservedAt = observedAt || safeFallback;
   return eventId
     ? { state, observedAt: finalObservedAt, eventId }
     : { state, observedAt: finalObservedAt };
@@ -122,13 +123,14 @@ function readTailRows(file: string, windowBytes: number): unknown[] {
 }
 
 export function readCodexTurn(threadId: string, file?: string, fallbackObservedAt = 0): AgentTurnActivity {
-  if (!file) return { state: 'ready', observedAt: fallbackObservedAt };
+  const safeFallback = Number.isFinite(fallbackObservedAt) && fallbackObservedAt > 0 ? Math.floor(fallbackObservedAt) : 0;
+  if (!file) return { state: 'ready', observedAt: safeFallback };
   let rows = readTailRows(file, 131_072);
-  let activity = parseCodexTurn(threadId, rows, fallbackObservedAt);
+  let activity = parseCodexTurn(threadId, rows, safeFallback);
   if (activity.state === 'ready') {
     // A large tool output at the tail can push task_started/task_complete beyond 128 KiB.
     rows = readTailRows(file, 1_048_576);
-    activity = parseCodexTurn(threadId, rows, fallbackObservedAt);
+    activity = parseCodexTurn(threadId, rows, safeFallback);
   }
   return activity;
 }
