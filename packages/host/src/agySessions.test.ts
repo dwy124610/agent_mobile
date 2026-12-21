@@ -123,3 +123,28 @@ test.skipIf(!Bun.which('lsof'))('AGY observation rechecks the exact lock and sto
     expect(reads).toBe(1);
   } finally { closeSync(fd); cleanup(); }
 }, 15_000);
+
+test('AGY retries transient summaries db errors instead of dropping active sessions', async () => {
+  const { home, add, cleanup } = fixture();
+  const origQuery = Database.prototype.query;
+  let injected = 0;
+  try {
+    add('live-retry', 'RUNNING', 1);
+    Database.prototype.query = function patched(this: Database, sql: string, ...args: unknown[]) {
+      if (typeof sql === 'string' && sql.includes('FROM conversation_summaries') && injected === 0) {
+        injected++;
+        const err = new Error('unable to open database file') as Error & { code: string };
+        err.code = 'SQLITE_CANTOPEN';
+        throw err;
+      }
+      return (origQuery as (...a: unknown[]) => unknown).call(this, sql, ...args);
+    } as typeof origQuery;
+    const rows = await scanAgySessionsAsync(10, home, new Set(), new Set(), [{ pid: 101, fileName: 'live-retry.lock' }], undefined, true);
+    expect(injected).toBe(1);
+    expect(rows.find(r => r.resumeId === 'live-retry')?.externallyActive).toBe(true);
+    expect(rows.find(r => r.resumeId === 'live-retry')?.agentActivity?.state).toBe('running');
+  } finally {
+    Database.prototype.query = origQuery;
+    cleanup();
+  }
+});

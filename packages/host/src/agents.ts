@@ -523,27 +523,42 @@ export async function listLockHoldersAsync(
   return readLockHolders(lsofArgs);
 }
 
+const waitMs = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
 // Presence files survive shutdown and their mtimes need not change on resume.
 // Ask lsof about the directory for these PIDs, including locks outside the newest 60.
 async function listAgyLockHolders(home: string, pids: number[]) {
   const dir = join(home, '.gemini', 'antigravity-cli', 'presence');
   if (!pids.length || !existsSync(dir)) return [];
-  return readLockHolders(['-Fn', '-n', '-P', '-a', '-p', pids.join(','), '+d', dir]);
+  const args = ['-Fn', '-n', '-P', '-a', '-p', pids.join(','), '+d', dir];
+  const first = await readLockHolders(args);
+  if (first.length > 0) return first;
+  await waitMs(60);
+  return readLockHolders(args);
 }
 
 async function readLockHolders(lsofArgs: string[]) {
-  try {
-    const { stdout } = await execFileAsync('lsof', lsofArgs, {
-      encoding: 'utf8',
-      timeout: 2000,
-      maxBuffer: 2 * 1024 * 1024,
-    });
-    return parseLsofLockHolders(stdout);
-  } catch (err) {
-    // lsof exits with code 1 when no open files match; parse any partial stdout safely
-    const stdout = typeof (err as { stdout?: unknown })?.stdout === 'string' ? (err as { stdout: string }).stdout : '';
-    return stdout ? parseLsofLockHolders(stdout) : [];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const { stdout } = await execFileAsync('lsof', lsofArgs, {
+        encoding: 'utf8',
+        timeout: 2000,
+        maxBuffer: 2 * 1024 * 1024,
+      });
+      return parseLsofLockHolders(stdout);
+    } catch (err) {
+      // lsof exits with code 1 when no open files match; parse any partial stdout safely
+      const e = err as { stdout?: unknown; code?: unknown; killed?: unknown };
+      const stdout = typeof e?.stdout === 'string' ? e.stdout : '';
+      if (stdout) return parseLsofLockHolders(stdout);
+      if (attempt === 0 && (e?.killed === true || e?.code !== 1)) {
+        await waitMs(60);
+        continue;
+      }
+      return [];
+    }
   }
+  return [];
 }
 
 let cachedProcs: { time: number; list: Array<{ pid: number; args: string }> } | undefined;
@@ -553,26 +568,33 @@ async function listProcessesAsync(): Promise<Array<{ pid: number; args: string }
   if (cachedProcs && Date.now() - cachedProcs.time < 1500) return cachedProcs.list;
   if (procsInFlight) return procsInFlight;
   procsInFlight = (async () => {
-    try {
-      const { stdout } = await execFileAsync('ps', ['-eo', 'pid=,args='], {
-        encoding: 'utf8',
-        timeout: 2000,
-        maxBuffer: 4 * 1024 * 1024,
-      });
-      const result: Array<{ pid: number; args: string }> = [];
-      for (const line of stdout.split('\n')) {
-        const m = line.match(/^\s*(\d+)\s+(.*)$/);
-        if (!m) continue;
-        const pid = Number(m[1]);
-        if (Number.isInteger(pid) && pid > 0) {
-          result.push({ pid, args: m[2]! });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const { stdout } = await execFileAsync('ps', ['-eo', 'pid=,args='], {
+          encoding: 'utf8',
+          timeout: 2000,
+          maxBuffer: 4 * 1024 * 1024,
+        });
+        const result: Array<{ pid: number; args: string }> = [];
+        for (const line of stdout.split('\n')) {
+          const m = line.match(/^\s*(\d+)\s+(.*)$/);
+          if (!m) continue;
+          const pid = Number(m[1]);
+          if (Number.isInteger(pid) && pid > 0) {
+            result.push({ pid, args: m[2]! });
+          }
         }
+        cachedProcs = { time: Date.now(), list: result };
+        return result;
+      } catch {
+        if (attempt === 0) {
+          await waitMs(60);
+          continue;
+        }
+        return [];
       }
-      cachedProcs = { time: Date.now(), list: result };
-      return result;
-    } catch {
-      return [];
     }
+    return [];
   })().finally(() => {
     procsInFlight = undefined;
   });
@@ -718,6 +740,7 @@ function scanAgyFromSummariesDb(
   externalActiveIds: Set<string>,
   excludeIds: Set<string>,
   includeIdle = false,
+  onError?: (err: unknown) => void,
 ): HistoricalSessionEntry[] | null {
   const agyRoot = join(home, '.gemini', 'antigravity-cli');
   const summariesDb = join(agyRoot, 'conversation_summaries.db');
@@ -793,7 +816,8 @@ function scanAgyFromSummariesDb(
     return sorted
       .slice(0, Math.max(limit, activeCount))
       .map(({ mtimeMs: _m, active: _a, ...entry }) => entry);
-  } catch {
+  } catch (err) {
+    onError?.(err);
     return null;
   } finally {
     try {
@@ -834,7 +858,25 @@ export async function scanAgySessionsAsync(
     }
   }
 
-  const fromDb = scanAgyFromSummariesDb(limit, home, externalActiveIds, managedIds, includeIdle);
+  const summariesDb = join(agyRoot, 'conversation_summaries.db');
+  const hasSummariesDb = existsSync(summariesDb);
+  let fromDb: HistoricalSessionEntry[] | null = null;
+  let lastDbErr: unknown;
+  if (hasSummariesDb) {
+    // WAL checkpoints from active AGY processes can transiently raise SQLITE_CANTOPEN/BUSY on readonly open.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      lastDbErr = undefined;
+      fromDb = scanAgyFromSummariesDb(limit, home, externalActiveIds, managedIds, includeIdle, (err) => {
+        lastDbErr = err;
+      });
+      if (fromDb !== null) break;
+      if (attempt < 2) await waitMs(60 * (attempt + 1));
+    }
+    if (fromDb === null && lastDbErr) {
+      const code = (lastDbErr as { code?: unknown })?.code ?? 'UNKNOWN';
+      console.warn(`[agent-mobile-host] agy summaries db unavailable after retries (code=${String(code)})`);
+    }
+  }
   if (fromDb !== null) {
     if (observationPids) {
       const active = new Set(fromDb.filter(row => row.externallyActive).map(row => row.resumeId));

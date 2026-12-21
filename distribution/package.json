@@ -1,6 +1,6 @@
 {
   "name": "agent-mobile-host",
-  "version": "1.0.27",
+  "version": "1.0.28",
   "description": "Local terminal host, QR pairing console, and encrypted relay CLI for Agent Mobile on macOS and Linux",
   "keywords": [
     "agent-mobile",

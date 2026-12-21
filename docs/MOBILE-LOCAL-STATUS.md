@@ -1,5 +1,17 @@
 # 移动端本地验收记录
 
+## 1.0.28（宿主）/ 1.0.24（移动端）· 修复 AGY 摘要库与锁检测瞬时失效
+
+核验时间为 2026-12-21 16:35 +0800。移动端沿用 `03a7d90`（`1.0.24`，无代码改动）；宿主 `1.0.28` 修复 `conversation_summaries.db`（WAL 模式并发写入）只读打开偶发 `SQLITE_CANTOPEN` 与 `lsof`/`ps` 瞬时失败导致的 AGY「电脑端运行中」归零。
+
+| 平台 | 版本 | 核验结果 |
+| --- | --- | --- |
+| Mac 宿主 | 1.0.28 | 已通过 `bun run release:stage`（`tsc --noEmit`、71 项 Bun 测试 / 569 断言、Chrome 回归与隔离安装冒烟全部通过）生成 `dist/release/releases/agent-mobile-host-1.0.28.tgz`（`198,390` 字节，SHA-256 `6d9c1b94faef5a9af281345fc9bb6afcb1a5854a856630b8c1eecda54161889f`，shasum `4d9a99ff6fb719016eca655d8864f195a9baf926`，integrity `sha512-ciFhaiW0hEKWy7SvdWZymNQE0dYZp7rKma0bjQWn8pz7e/2iw5tgDZR8bc/cSS9fBBZ0NmWcLioH6R5X7l2K8w==`）。本机全局 `am` 已升级至 `1.0.28` 并由 `launchd`（`xin.dwy520ryj.agentmobile.local`，PID `1585`/`1586`）重连，`dist/host.js` SHA-256 `1c45008055fa16c595a9cb960c607624cd65191fa2f772f92f5e92e9036b11ff` 一致；用户已于手机端下拉刷新确认正常。公共 npm 发布待完成本次 2FA 浏览器确认（确认前 `latest` 仍为 `1.0.27`）。 |
+| Android | 1.0.24（19） | 沿用 `03a7d90` 正式签名 APK `dist/mobile-local/agent-mobile-1.0.24-19.apk`（`65,976,465` B，SHA-256 `dba551d86f1a4c9aaa0dd76caf68f82bd4e250d89107786497d2a35e36fc0252`，证书 `9d3d75d8a331033cd366b315e9a7e456d6a5642c0fc4f5935074edf9e35badf2`）；局域网下载页已切至当前 `en0` IP `http://172.20.10.3:45981/`。 |
+| iOS / TestFlight | 1.0.24（25） | 沿用 `03a7d90` 构建，2026-12-21 13:26 经 App Store Connect API 独立核实 `VALID`、`expired=false`、`IN_BETA_TESTING`（`buildId=f1cae3e5-bd2d-4ae2-8b10-ef309900db8b`，过期 `2027-03-20T03:46:20-07:00`，关联「内部测试组」）。本地下载页已显示 `TestFlight 1.0.24 (25) · 已启用内部测试` + 客服二维码。 |
+
+- **变更与验证**：`packages/host/src/agents.ts` 对 `scanAgyFromSummariesDb` 增加最多 3 次异步退避重试（全部失败打印错误码告警），并对 `readLockHolders` / `listAgyLockHolders` 与 `listProcessesAsync` 增加瞬时失败重试；`packages/host/src/agySessions.test.ts` 新增 `SQLITE_CANTOPEN` 重试单测。20 轮并发压测中曾观测到 1 次 `180ms` 窗口内持续 `SQLITE_CANTOPEN`（随后下一轮自动恢复为 10 条活跃）。
+
 ## 1.0.24 · 全部 Agent 默认视图、桌面状态修正与宿主 1.0.27 整数时间戳修复
 
 核验时间为 2026-12-21 13:31 +0800。移动端构建源码为 `03a7d90b3024f0585efd5053a2c9e881b3c8967e`（此后 `apps/mobile/` 与 `packages/protocol/` 无代码改动）；宿主 `1.0.27` 在 `03a7d90` 基础上包含当前工作区的 `observedAt` / `eventId` 取整修复。
