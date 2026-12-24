@@ -64,13 +64,17 @@ describe('@agent-mobile/protocol crypto & wire', () => {
       name: 'Example-Mac',
     });
     const parsed = parsePairingUri(uri);
-    expect(parsed.relay).toBe('http://121.41.12.23:8790');
+    expect(parsed.relay).toBe('https://121.41.12.23:8790');
     expect(parsed.hostId).toBe(hostId);
 
     // Migrates retired domain to the direct IP relay while preserving custom endpoints
-    expect(migrateRelayEndpoint('am.dyyrjj.xyz')).toBe('http://121.41.12.23:8790');
-    expect(migrateRelayEndpoint('https://am.dyyrjj.xyz:443/')).toBe('http://121.41.12.23:8790');
-    expect(migrateRelayEndpoint('wss://am.dyyrjj.xyz')).toBe('http://121.41.12.23:8790');
+    expect(migrateRelayEndpoint('am.dyyrjj.xyz')).toBe('https://121.41.12.23:8790');
+    expect(migrateRelayEndpoint('https://am.dyyrjj.xyz:443/')).toBe('https://121.41.12.23:8790');
+    expect(migrateRelayEndpoint('wss://am.dyyrjj.xyz')).toBe('https://121.41.12.23:8790');
+    expect(migrateRelayEndpoint('http://121.41.12.23:8790')).toBe('https://121.41.12.23:8790');
+    expect(migrateRelayEndpoint('ws://121.41.12.23:8790/')).toBe('https://121.41.12.23:8790');
+    expect(migrateRelayEndpoint('121.41.12.23:8790')).toBe('https://121.41.12.23:8790');
+    expect(migrateRelayEndpoint('ws://121.41.12.23:8791')).toBe('ws://121.41.12.23:8791');
     expect(migrateRelayEndpoint('relay.custom.example:8443')).toBe('relay.custom.example:8443');
 
     const claimToken = relayClaimTokenFromSecret(qrSecret);
@@ -88,9 +92,9 @@ describe('@agent-mobile/protocol crypto & wire', () => {
 
     const ep = normalizeRelayEndpoints(DEFAULT_RELAY_DOMAIN);
     expect(ep.displayHost).toBe('121.41.12.23:8790');
-    expect(ep.httpBase).toBe('http://121.41.12.23:8790');
-    expect(ep.wsBase).toBe('ws://121.41.12.23:8790');
-    expect(ep.isSecure).toBe(false);
+    expect(ep.httpBase).toBe('https://121.41.12.23:8790');
+    expect(ep.wsBase).toBe('wss://121.41.12.23:8790');
+    expect(ep.isSecure).toBe(true);
 
     // Bare IPv4 defaults to ws/http while domain names still default to wss/https
     expect(normalizeRelayEndpoints('121.41.12.23:8790').wsBase).toBe('ws://121.41.12.23:8790');

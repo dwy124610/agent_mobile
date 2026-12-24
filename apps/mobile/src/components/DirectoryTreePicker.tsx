@@ -12,7 +12,7 @@ import { useStableSafeAreaInsets } from '../layoutHooks';
 import { haptic } from '../motion';
 import { formatProjectLabel, formatShortPath } from '../sessionFormat';
 import { useAgentMobileStore } from '../store';
-import { RADIUS, SPACING, TYPOGRAPHY, useAppTheme, type UiColors } from '../theme';
+import { RADIUS, SPACING, TYPOGRAPHY, modalElevation, useAppTheme, type UiColors } from '../theme';
 import { AppIcon } from './AppIcons';
 import { PressableScale, Sheet } from './motion';
 
@@ -499,10 +499,10 @@ const createStyles = (ui: UiColors) =>
       flexDirection: 'row',
       alignItems: 'center',
       gap: 8,
-      backgroundColor: ui.bg,
-      borderColor: ui.border,
+      backgroundColor: ui.surface,
+      borderColor: ui.borderStrong,
       borderWidth: 1,
-      borderRadius: RADIUS.md,
+      borderRadius: RADIUS.sm,
       paddingHorizontal: SPACING.md,
       minHeight: 42,
     },
@@ -514,12 +514,14 @@ const createStyles = (ui: UiColors) =>
     },
     branchPill: {
       backgroundColor: ui.primarySoft,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: ui.primaryBorder,
       paddingHorizontal: 7,
       paddingVertical: 2,
-      borderRadius: 6,
+      borderRadius: RADIUS.sm,
       maxWidth: 110,
     },
-    branchPillText: { color: ui.accentText, fontSize: 11, fontWeight: '700' },
+    branchPillText: { color: ui.accentText, fontSize: 11, fontWeight: '600' },
     iconMiniBtn: {
       width: 32,
       height: 32,
@@ -531,8 +533,8 @@ const createStyles = (ui: UiColors) =>
       flexDirection: 'row',
       alignItems: 'center',
       gap: 4,
-      backgroundColor: ui.bg,
-      borderColor: ui.border,
+      backgroundColor: ui.surface,
+      borderColor: ui.borderStrong,
       borderWidth: 1,
       paddingHorizontal: 10,
       height: 30,
@@ -540,12 +542,12 @@ const createStyles = (ui: UiColors) =>
       maxWidth: 150,
     },
     quickChipActive: {
-      borderColor: ui.primary,
+      borderColor: ui.primaryBorder,
       backgroundColor: ui.primarySoft,
     },
     quickChipText: { color: ui.textSecondary, fontSize: 12, fontWeight: '500' },
     treeCard: {
-      backgroundColor: ui.bg,
+      backgroundColor: ui.surface,
       borderColor: ui.border,
       borderWidth: 1,
       borderRadius: RADIUS.md,
@@ -558,7 +560,7 @@ const createStyles = (ui: UiColors) =>
       paddingHorizontal: SPACING.md,
       paddingVertical: 8,
       borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: ui.border,
+      borderBottomColor: ui.borderDivider,
       backgroundColor: ui.surfaceElevated,
     },
     treeRootHint: { ...TYPOGRAPHY.caption, color: ui.textMuted, flex: 1 },
@@ -576,7 +578,7 @@ const createStyles = (ui: UiColors) =>
       minHeight: 40,
       paddingRight: SPACING.md,
       borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: ui.border,
+      borderBottomColor: ui.borderDivider,
     },
     treeRowSelected: {
       backgroundColor: ui.primarySoft,
@@ -598,11 +600,13 @@ const createStyles = (ui: UiColors) =>
     folderName: { flex: 1, color: ui.text, fontSize: 14, fontWeight: '500' },
     gitBadge: {
       backgroundColor: ui.successSoft,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: ui.successBorder,
       paddingHorizontal: 6,
       paddingVertical: 1,
       borderRadius: 5,
     },
-    gitBadgeText: { color: ui.success, fontSize: 11, fontWeight: '700' },
+    gitBadgeText: { color: ui.success, fontSize: 11, fontWeight: '600' },
     emptyChildText: {
       color: ui.textMuted,
       fontSize: 12,
@@ -623,15 +627,14 @@ const createStyles = (ui: UiColors) =>
       paddingHorizontal: SPACING.xl,
       paddingTop: 4,
       gap: SPACING.md,
-      borderTopWidth: StyleSheet.hairlineWidth,
-      borderColor: ui.border,
+      ...modalElevation(ui),
     },
     sheetHeader: {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
     },
-    sheetTitle: { ...TYPOGRAPHY.cardTitle, fontSize: 18, color: ui.text },
+    sheetTitle: { ...TYPOGRAPHY.cardTitle, fontSize: 17, color: ui.text },
     closeBtn: {
       width: 36,
       height: 40,
@@ -645,15 +648,17 @@ const createStyles = (ui: UiColors) =>
     },
     cancelBtn: {
       flex: 1,
-      height: 46,
+      height: 44,
       borderRadius: RADIUS.md,
-      backgroundColor: ui.surfaceElevated,
+      backgroundColor: ui.surface,
+      borderWidth: 1,
+      borderColor: ui.borderStrong,
       alignItems: 'center',
       justifyContent: 'center',
     },
     confirmBtn: {
       flex: 1.5,
-      height: 46,
+      height: 44,
       borderRadius: RADIUS.md,
       alignItems: 'center',
       justifyContent: 'center',

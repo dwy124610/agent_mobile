@@ -7,20 +7,20 @@ import { parseTerminalChat, type ChatBlock } from '../terminalChat';
 import { MONO_FONT, useAppTheme } from '../theme';
 import { AppIcon } from './AppIcons';
 
-export function AgentViewSwitch({ chat, onChange }: { chat: boolean; onChange: (value: boolean) => void }) {
+export const AgentViewSwitch = React.memo(function AgentViewSwitch({ chat, onChange }: { chat: boolean; onChange: (value: boolean) => void }) {
   const { ui } = useAppTheme();
-  return <View style={[styles.switch, { backgroundColor: ui.surfaceElevated }]}>
+  return <View style={[styles.switch, { backgroundColor: ui.surfaceElevated, borderColor: ui.borderDivider }]}>
     {['终端', '对话'].map((label, i) => {
       const selected = chat === !!i;
       return <Pressable key={label} testID={i ? 'view-chat' : 'view-terminal'} accessibilityRole="button"
         accessibilityLabel={label + '视图'} accessibilityState={{ selected }} hitSlop={{ top: 6, bottom: 6 }}
         style={[styles.option, selected && { backgroundColor: ui.surface, borderColor: ui.border }]}
         onPress={() => { if (!selected) { Keyboard.dismiss(); onChange(!!i); } }}>
-        <Text style={{ color: selected ? ui.text : ui.textMuted, fontWeight: selected ? '600' : '400', fontSize: 13 }}>{label}</Text>
+        <Text style={{ color: selected ? ui.accentText : ui.textMuted, fontWeight: selected ? '600' : '500', fontSize: 12.5 }}>{label}</Text>
       </Pressable>;
     })}
   </View>;
-}
+});
 
 function Message({ block, name, agentId }: { agentId: string; block: ChatBlock; name: string }) {
   const { ui } = useAppTheme();
@@ -50,7 +50,7 @@ function Message({ block, name, agentId }: { agentId: string; block: ChatBlock; 
   const tool = block.kind === 'tool';
   const title = tool ? block.text.split('\n', 1)[0]! : block.language || '代码';
   const body = tool ? block.text.slice(title.length + 1) : block.text;
-  return <View style={[styles.panel, { backgroundColor: tool ? ui.surface : ui.codeBg }]}>
+  return <View style={[styles.panel, { backgroundColor: tool ? ui.surface : ui.codeBg, borderColor: ui.border }]}>
     {tool ? <Pressable style={[styles.row, { minHeight: 44 }]} accessibilityRole="button"
       accessibilityState={{ expanded: open }} onPress={() => setOpen(!open)}>
       <AppIcon name="terminal" size={16} color={ui.textMuted} />
@@ -120,16 +120,16 @@ export function AgentChat({ frame, name, agentId, readOnly = false, move }: {
 }
 
 const styles = StyleSheet.create({
-  switch: { flexDirection: 'row', padding: 2, borderRadius: 11, marginHorizontal: 4 },
-  option: { minHeight: 31, minWidth: 46, paddingHorizontal: 6, borderRadius: 9, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: 'transparent' },
-  thread: { flexGrow: 1, alignSelf: 'center', width: '100%', maxWidth: 760, padding: 17, gap: 12 },
+  switch: { flexDirection: 'row', padding: 2, borderRadius: 9, borderWidth: 1, marginHorizontal: 4 },
+  option: { minHeight: 30, minWidth: 44, paddingHorizontal: 6, borderRadius: 7, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: 'transparent' },
+  thread: { flexGrow: 1, alignSelf: 'center', width: '100%', maxWidth: 760, padding: 16, gap: 12 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   label: { fontSize: 13, fontWeight: '600' },
-  bubble: { alignSelf: 'flex-end', maxWidth: '88%', paddingHorizontal: 15, paddingVertical: 10, borderRadius: 19 },
-  body: { fontSize: 16, lineHeight: 24 },
-  panel: { paddingHorizontal: 12, borderRadius: 9 },
+  bubble: { alignSelf: 'flex-end', maxWidth: '88%', paddingHorizontal: 14, paddingVertical: 10, borderRadius: 14 },
+  body: { fontSize: 15.5, lineHeight: 23 },
+  panel: { paddingHorizontal: 12, borderRadius: 10, borderWidth: 1 },
   mono: { fontFamily: MONO_FONT, fontSize: 13, lineHeight: 20, paddingBottom: 12 },
   empty: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 12 },
-  circle: { width: 56, height: 56, borderRadius: 28, alignItems: 'center', justifyContent: 'center' },
-  latest: { position: 'absolute', bottom: 12, alignSelf: 'center', paddingHorizontal: 16, paddingVertical: 12, borderRadius: 24 },
+  circle: { width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center' },
+  latest: { position: 'absolute', bottom: 12, alignSelf: 'center', paddingHorizontal: 16, paddingVertical: 10, borderRadius: 999 },
 });

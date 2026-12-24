@@ -4,11 +4,10 @@ import {
   PanResponder, Platform, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { getRandomBytes } from 'expo-crypto';
-import { useReducedMotion } from 'react-native-reanimated';
 import { isBuiltinShellSnippet, randomId, sameShellSnippet, type ShellSnippetItem } from '@agent-mobile/protocol';
 import { haptic } from '../motion';
 import { useAgentMobileStore } from '../store';
-import { RADIUS, SPACING, TYPOGRAPHY, useAppTheme, type UiColors } from '../theme';
+import { RADIUS, SPACING, TYPOGRAPHY, cardElevation, useAppReducedMotion, useAppTheme, type UiColors } from '../theme';
 import { AppIcon } from './AppIcons';
 import { PressableScale } from './motion';
 import { ClippedDisclosure } from './motion/ClippedDisclosure';
@@ -60,7 +59,7 @@ const gripStyles = StyleSheet.create({
 export function SnippetManagerScreen({ onClose }: { onClose: () => void }) {
   const { ui } = useAppTheme();
   const styles = useMemo(() => makeStyles(ui), [ui]);
-  const reducedMotion = useReducedMotion();
+  const reducedMotion = useAppReducedMotion();
   const current = useAgentMobileStore((state) => state.snapshot?.shellSnippets ?? EMPTY);
   const hostId = useAgentMobileStore((state) => state.activeHostId);
   const callRpc = useAgentMobileStore((state) => state.callRpc);
@@ -298,23 +297,26 @@ export function SnippetManagerScreen({ onClose }: { onClose: () => void }) {
 
 const makeStyles = (ui: UiColors) => StyleSheet.create({
   screen: { flex: 1, backgroundColor: ui.bg, paddingHorizontal: SPACING.lg },
-  header: { minHeight: 56, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  header: {
+    minHeight: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
+    borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: ui.borderDivider,
+  },
   navButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   title: { ...TYPOGRAPHY.cardTitle, color: ui.text, flexShrink: 1, textAlign: 'center' },
   viewport: { flex: 1 },
-  content: { paddingVertical: SPACING.sm },
-  card: { backgroundColor: ui.surface, borderColor: ui.border, borderWidth: 1, borderRadius: RADIUS.lg, overflow: 'hidden' },
+  content: { paddingVertical: SPACING.md },
+  card: { backgroundColor: ui.surface, borderRadius: RADIUS.lg, overflow: 'hidden', ...cardElevation(ui) },
   cardHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', columnGap: SPACING.sm,
-    minHeight: 48, paddingHorizontal: SPACING.md },
+    minHeight: 46, paddingHorizontal: SPACING.md },
   bodyText: { ...TYPOGRAPHY.caption, color: ui.textMuted, flexShrink: 1 },
   link: { ...TYPOGRAPHY.bodyMedium, color: ui.accentText, paddingVertical: 9 },
   form: { gap: SPACING.sm, paddingHorizontal: SPACING.md, paddingBottom: SPACING.sm },
-  input: { minHeight: 44, fontSize: 15, color: ui.text, backgroundColor: ui.bg,
-    borderWidth: 1, borderColor: ui.border, borderRadius: RADIUS.sm, paddingHorizontal: SPACING.md },
+  input: { minHeight: 42, fontSize: 15, color: ui.text, backgroundColor: ui.surface,
+    borderWidth: 1, borderColor: ui.borderStrong, borderRadius: RADIUS.sm, paddingHorizontal: SPACING.md },
   addButton: { alignSelf: 'flex-end', paddingHorizontal: SPACING.sm },
   rows: { overflow: 'hidden' },
   row: { height: ROW, flexDirection: 'row', alignItems: 'center', backgroundColor: ui.surface,
-    borderTopWidth: StyleSheet.hairlineWidth, borderColor: ui.border, paddingRight: SPACING.sm },
+    borderTopWidth: StyleSheet.hairlineWidth, borderColor: ui.borderDivider, paddingRight: SPACING.sm },
   picked: { zIndex: 2, backgroundColor: ui.surfaceElevated },
   rowText: { flex: 1, gap: 2 },
   rowTitle: { ...TYPOGRAPHY.bodyMedium, color: ui.text },
@@ -324,6 +326,6 @@ const makeStyles = (ui: UiColors) => StyleSheet.create({
   deleteLabel: { ...TYPOGRAPHY.caption, color: ui.danger, fontWeight: '600' },
   empty: { ...TYPOGRAPHY.caption, color: ui.textMuted, padding: SPACING.md },
   footer: { paddingVertical: SPACING.sm },
-  saveButton: { minHeight: 46, borderRadius: RADIUS.md, backgroundColor: ui.primary, alignItems: 'center', justifyContent: 'center' },
+  saveButton: { minHeight: 44, borderRadius: RADIUS.md, backgroundColor: ui.primary, alignItems: 'center', justifyContent: 'center' },
   saveLabel: { ...TYPOGRAPHY.bodyMedium, color: ui.onPrimary },
 });

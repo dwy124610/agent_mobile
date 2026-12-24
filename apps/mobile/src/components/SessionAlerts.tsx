@@ -6,7 +6,7 @@ import { haptic } from '../motion';
 import type { SessionAlert } from '../sessionAlerts';
 import { getStatusVisualMeta } from '../sessionStatus';
 import { useAgentMobileStore } from '../store';
-import { RADIUS, SPACING, TYPOGRAPHY, cardElevation, useAppTheme } from '../theme';
+import { RADIUS, SPACING, TYPOGRAPHY, cardElevation, modalElevation, useAppTheme } from '../theme';
 import { AppIcon } from './AppIcons';
 
 const AGENT_SHORT_LABELS: Record<string, string> = {
@@ -187,8 +187,8 @@ export function SessionAlertSurface({ onLocateAlert }: { onLocateAlert?: (alert:
         accessibilityLiveRegion="polite"
         style={[
           styles.banner,
-          cardElevation(ui),
-          { backgroundColor: ui.surface, borderLeftWidth: 4, borderLeftColor: meta.color },
+          modalElevation(ui),
+          { backgroundColor: ui.surface, borderLeftWidth: 3.5, borderLeftColor: meta.color },
         ]}
       >
         <View style={[styles.iconBadge, { backgroundColor: meta.softBg }]}>
@@ -300,15 +300,15 @@ export function SessionAlertSettings({ onLocateAlert }: { onLocateAlert?: (alert
           <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.text }]}>应用内会话通知</Text>
           <Text style={[TYPOGRAPHY.caption, { color: ui.textMuted }]}>覆盖 Claude、Codex、Antigravity 的已完成、待审核与异常</Text>
         </View>
-        <Switch value={enabled} onValueChange={next => void update({ sessionAlertsEnabled: next })}
+        <Switch value={enabled} trackColor={{ true: ui.primary }} onValueChange={next => void update({ sessionAlertsEnabled: next })}
           accessibilityLabel="应用内会话通知" testID="agent-inapp-notifications" />
       </View>
-      <View style={styles.row}>
+      <View style={[styles.row, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: ui.borderDivider }]}>
         <View style={{ flex: 1 }}>
           <Text style={[TYPOGRAPHY.bodyMedium, { color: ui.text }]}>系统通知</Text>
           <Text style={[TYPOGRAPHY.caption, { color: ui.textMuted }]}>横幅与提示音提醒，点击可直接定位会话</Text>
         </View>
-        <Switch value={enabled && native} disabled={!enabled || asking} onValueChange={next => void toggleNative(next)}
+        <Switch value={enabled && native} disabled={!enabled || asking} trackColor={{ true: ui.primary }} onValueChange={next => void toggleNative(next)}
           accessibilityLabel="系统会话通知" testID="agent-system-notifications" />
       </View>
       {enabled && (

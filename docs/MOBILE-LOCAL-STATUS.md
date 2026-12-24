@@ -1,5 +1,81 @@
 # 移动端本地验收记录
 
+# 当前前端视觉与渲染性能优化状态（2026-12-25 +0800）
+
+本轮对标 `yt-erp` 视觉、布局与动效契约（Cool Slate + Royal Cobalt，纯白统一画布 + 1px 细边微影卡片 + 清晰短距动效），全面升级了 PC 本机控制台、官网安装页、本地下载页与移动端全部页面，并完成了亚 10ms 交互渲染优化。工作区修改尚未提交。
+
+| 平台 | 当前状态 | 核验结果 |
+| --- | --- | --- |
+| PC 端（控制台 / 官网 / 本地下载页） | 已完成源码升级并重编 Bundle | `bun run build:host`、`bun run build:relay`、`bun run test:browser` 通过；Playwright Chrome 实测关键交互（页签切换 p95 `0.3ms`、连接模式切换 `0.2ms`、主题切换 `0.1ms`、教程弹窗开合与切页 `4.9ms`、脚本搜索过滤 `0.2ms`、终端展开/收起 `0.0ms`、Agent 乐观切换 `0.0ms`）全部 `<10ms`，桌面 `1440px` 与移动 `390px` 截图视觉核验通过。 |
+| 移动端 JS / TypeScript 源码 | `1.0.25`（未递增版本号 / 未重新打原生包） | `tsc --noEmit`（根仓 + `apps/mobile`）、全仓 77 项 Bun 测试与 `npx expo export --platform ios`（1535 模块 Hermes `.hbc` 打包）通过。 |
+| Android 原生包 | **未构建包含本次 UI 升级的新 APK** | 既有 `dist/mobile-local/agent-mobile-1.0.25-22.apk`（SHA-256 `25d701be51db21df4c38f99638da2abda584dd62baf8c9c6518ead57ed84e0a0`，正式证书 `9d3d75d8a331033cd366b315e9a7e456d6a5642c0fc4f5935074edf9e35badf2`）构建于 2026-12-22，**不含本轮前端升级**，未将其复标为新版产物，也未改动本地下载页。待确认后按 `apps/mobile/app.json` 递增 `versionCode` 重新签名构建与模拟器真入口验收。 |
+| iOS / TestFlight | **未归档、未上传包含本次 UI 升级的新构建** | 上次独立核实（2026-12-22）的 TestFlight `1.0.25 (28)`（`VALID` / `IN_BETA_TESTING`）**不含本轮前端升级**；本轮未重新调用 App Store Connect API 核验实时状态，也未上传或发布新构建。 |
+
+源码基线为 `c97380f24e2bf353e202808245dffd66cd45d571`（含既有未提交修改与本轮前端升级）。
+
+# 当前连接修复状态（2026-12-22 10:06 +0800）
+
+本轮修复了旧会员配对资料仍使用明文官方中继地址导致重连失败的问题。移动端和宿主会把旧 `http://121.41.12.23:8790`、`ws://121.41.12.23:8790` 迁移到 `https://121.41.12.23:8790`。连接等待页上的“模型路由”按钮已移除。协议迁移、移动回归和全仓测试均通过。
+
+| 项目 | 状态 |
+| --- | --- |
+| 本机宿主 | `agent-mobile-host@1.0.29` 已从本地 tarball 安装，原 hostId 和 1 台已配对设备保留，状态文件已迁移到 HTTPS，中继 `/health` 返回 200，`relayConnected=true`。 |
+| Android | `1.0.25`（versionCode 22）Gradle Release 成功，使用现有正式证书签名。APK `dist/mobile-local/agent-mobile-1.0.25-22.apk`，SHA-256 `25d701be51db21df4c38f99638da2abda584dd62baf8c9c6518ead57ed84e0a0`，证书 SHA-256 `9d3d75d8a331033cd366b315e9a7e456d6a5642c0fc4f5935074edf9e35badf2`。已正常覆盖安装到 `emulator-5554` 和 `emulator-5562`，包元数据显示 versionCode 22。 |
+| 模拟器连接验证 | 旧版先通过手动配对保存旧 HTTP 官方地址，升级到 versionCode 22 后 SecureStore 自动迁移，连接官方中继成功。冷启动后仍在线，宿主端确认 `online=1` 并收到 `session.listByAgent`。页面不再显示“模型路由”按钮。 |
+| iOS / TestFlight | build 28 已归档、导出并上传，IPA SHA-256 `bfd0bf14870a4f0a020463396c48984e5fc19744e6d2a0bee28d5866b0773dbb`。App Store Connect API 独立核实 `1.0.25 (28)` 为 `VALID`、`expired=false`、`IN_BETA_TESTING`，Delivery UUID `be8d74e5-47c4-47d6-873f-040a8ece6281`。 |
+| 本地下载页 | 已刷新到正式签名 Android `1.0.25（22）` 和已核实的 TestFlight `1.0.25（28）`。iOS 文案仍是“添加客服，申请加入 TestFlight”，没有上传 IPA 或客服二维码到仓库。 |
+
+源码基线为 `c97380f24e2bf353e202808245dffd66cd45d571`，工作区包含本轮未提交修改。宿主 tarball SHA-256 为 `826cd12e72ad8866814739a3d3762112838a58cee899d6e2ef7d9242ac7247b0`。
+
+# 当前发布状态（2026-12-21 19:28 +0800）
+
+本次会员回调修正已重新构建并独立核验。工作区修改尚未提交。
+
+| 平台 | 当前构建 | 核验结果 |
+| --- | --- | --- |
+| Android | 1.0.25（21） | 已按 `apps/mobile/app.json` 与 Expo 配置生成正式签名 APK `dist/mobile-local/agent-mobile-1.0.25-21.apk`。SHA-256 `b469ced6f5c8dea24c40d4130a3a4c47ca2a8e526765326cffd5e7b620df488a`，签名证书 SHA-256 `9d3d75d8a331033cd366b315e9a7e456d6a5642c0fc4f5935074edf9e35badf2`。已覆盖安装到 `emulator-5554`，包内版本 `1.0.25`、`versionCode=21`。Android 购买按钮按设计提示仅在 iOS App Store 版本启用。 |
+| iOS | 1.0.25（27） | Archive `apps/mobile/ios/build/AgentMobile-1.0.25-b27.xcarchive`，`codesign --verify --deep --strict` 通过。导出 IPA `apps/mobile/ios/build/export-1.0.25-b27/AgentMobile.ipa`，SHA-256 `c8a5aad209b851ed9a782dd457783e09b11b6dbb66ee3579bc7cac838a82fe64`，使用原有 Distribution 团队 `UUH2XCRF4Y`。 |
+| App Store Connect | build 27 | Delivery UUID `908bd365-2256-45b2-b5d5-1a6171237190`。经 API 独立核实 `processingState=VALID`、`expired=false`，并已关联 App Store 版本 `1.0`。应用状态仍为 `PREPARE_FOR_SUBMISSION`，未点击最终提交。 |
+| 订阅 | `agentmobile.pro.monthly` | 中国大陆价格 ¥6/月，自动续期月订阅。订阅状态 `READY_TO_SUBMIT`。审核截图资源已上传并处理完成，尺寸 `1290×2796`，资源状态 `COMPLETE`。 |
+| 公网中继 | `https://121.41.12.23:8790` | `AM_APPLE_APP_ID=6848520626` 已修正并重启生效。HTTPS `/health` 返回 200，IP 证书 SAN 含 `IP:121.41.12.23`，明文 HTTP/WS 无响应。免费计划 1 台设备，Pro 3 台设备，移动端与 PC 端按同一 `hostId` 计数。 |
+
+本地安装页已切换到当前构建。`http://127.0.0.1:45981/` 与当前私网接口 `http://192.168.159.68:45981/` 均显示 Android `1.0.25（21）`、iOS TestFlight `1.0.25（27）`，并提供客服二维码。两个地址下载的 `agent-mobile-1.0.25-21.apk` 均与 `dist/mobile-local/agent-mobile-1.0.25-21.apk` 字节一致，SHA-256 为 `b469ced6f5c8dea24c40d4130a3a4c47ca2a8e526765326cffd5e7b620df488a`。旧的 `172.20.10.3` 地址已失效，未继续作为当前下载地址展示。
+
+## 本轮购买回调修正
+
+`MembershipCard` 已注册 `expo-iap 6.8.0` 的 `onPurchaseSuccess`。收到交易后会调用 `/v1/apple/verify`，服务端验签成功后完成交易并更新会员状态。交易 ID 有进行中和已完成去重，失败时仍可重试。真实 Apple 付款、恢复、退款和续订尚未在实体设备上完成，当前验证边界是编译、服务端单测和 UI 真入口展示。
+
+## App Store Server Notifications V2
+
+生产和沙盒 URL 均配置为 `https://121.41.12.23:8790/v1/apple/notifications`。沙盒 Request a Test Notification API 返回成功，生产接口目前返回 401，未将生产通知标记为已验证。服务器使用 App Store Connect App ID `6848520626`，而不是订阅 Apple ID `6850144446`。
+
+## 上架阻塞项
+
+App Store Connect 仍要求中国大陆分发提供安全评估，以及 AIGC 服务声明和备案信息。仓库没有臆造这些材料，需由维护人补齐或确认是否在目标地区分发。当前版本和订阅保持“准备提交”状态，未提交审核、未发布外部测试或公开版本。
+
+# 1.0.25（20）/ iOS 1.0.25（26）· Apple 会员购买入口与服务端交易校验
+
+核验时间为 2026-12-21（上海时间）。工作区源码基线为 `c97380f24e2bf353e202808245dffd66cd45d571`，本次改动尚未提交。移动端版本号已从 1.0.24（19）/25 递增到 1.0.25（20）/26。
+
+| 平台 | 版本 | 核验结果 |
+| --- | --- | --- |
+| Android | 1.0.25（20） | **未生成可分发 APK**。按 `apps/mobile/app.json` 与 Expo 插件执行了 `expo prebuild --clean --no-install`，Gradle 构建因本机没有 Android SDK（`SDK location not found`）中止。没有把旧 APK 重命名为新版本，也没有更新 `dist/mobile-local/`。 |
+| iOS | 1.0.25（26） | **未生成可提交 Archive**。Expo prebuild 和 CocoaPods 已接入 `ExpoIap 6.8.0`，模拟器 Release 构建在解析 OpenIAP Swift Package 时等待 GitHub 网络，未形成可安装构建。 |
+| 公网中继 | `https://121.41.12.23:8790` | 已部署本次 `relay.js`，内置 TLS 直连，证书 SAN 已核验包含 `IP:121.41.12.23`，HTTP 明文请求不再提供响应。systemd 已改为低权限 `agent-mobile-relay` 用户，Apple 交易校验与 Server Notifications V2 接口已启用。 |
+| TestFlight | 1.0.24（25） | 继续沿用之前独立核实的 `VALID`、未过期、内部测试构建。它不包含本次会员购买入口，不能标记为本次改动的可用版本，也未上传或提交新构建。 |
+
+### 本次移动端改动
+
+- 设置页加入 Apple 自动续期月订阅入口、恢复购买和订阅管理链接。产品 ID 为 `agentmobile.pro.monthly`。
+- 购买请求用当前 `hostId` 派生 `appAccountToken`，服务端只接受与主机匹配的 Apple 交易。
+- Android 设备数继续由服务端统一限制，免费 1 台，Pro 3 台。Android 尚未接入 Google Play 商品，当前购买按钮明确提示 iOS App Store 版本。
+
+### 构建与验证边界
+
+- `bun run check` 通过，77 项测试、585 个断言，宿主与中继 Bundle 均成功生成。
+- Android 生产签名基线仍为证书 `9d3d75d8a331033cd366b315e9a7e456d6a5642c0fc4f5935074edf9e35badf2`，本次没有新 APK，因此没有新的 SHA-256。
+- 未在实体设备上验证 StoreKit 真购买、恢复购买、退款或续订回调。服务端未配置真实 Apple `.p8`、根证书和中继公网 IP，因此没有声称会员已可实际收款或已上架。
+
 ## 1.0.28（宿主）/ 1.0.24（移动端）· 修复 AGY 摘要库与锁检测瞬时失效
 
 核验时间为 2026-12-21 16:35 +0800。移动端沿用 `03a7d90`（`1.0.24`，无代码改动）；宿主 `1.0.28` 修复 `conversation_summaries.db`（WAL 模式并发写入）只读打开偶发 `SQLITE_CANTOPEN` 与 `lsof`/`ps` 瞬时失败导致的 AGY「电脑端运行中」归零。

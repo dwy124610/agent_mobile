@@ -12,7 +12,7 @@
 npm install -g agent-mobile-host && am start
 ```
 
-如需离线安装，也可下载发布页提供的 `.tgz` 安装包、核对 SHA-256 后执行 `npm install -g ./agent-mobile-host-1.0.28.tgz && am start`。
+如需离线安装，也可下载发布页提供的 `.tgz` 安装包、核对 SHA-256 后执行 `npm install -g ./agent-mobile-host-1.0.29.tgz && am start`。
 
 `am start` 在前台运行并自动打开本机控制台（默认直接进入「设备绑定」页并自动生成一次性配对二维码）。请保持该进程运行，按 Ctrl+C 停止服务及其托管任务。已经运行时使用 `am open` 重新打开控制台。
 

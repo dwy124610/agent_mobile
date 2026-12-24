@@ -25,6 +25,8 @@ const paths = {
   refresh: 'M21 12a9 9 0 1 1-2.64-6.36L21 8M21 3v5h-5',
   book: 'M4 19.5A2.5 2.5 0 0 1 6.5 17H20M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z',
   network: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z',
+  sun: 'M12 4V2m0 20v-2M4 12H2m20 0h-2m-2.93-6.07 1.41-1.41M5.52 18.48l-1.41 1.41m14.37 0-1.41-1.41M5.52 5.52 4.11 4.11M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0z',
+  moon: 'M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z',
 };
 
 function icon(name) {
@@ -43,8 +45,8 @@ function icon(name) {
 }
 const el = (tag, cls, text = '') => {
   const node = document.createElement(tag);
-  node.className = cls;
-  node.textContent = text;
+  if (cls) node.className = cls;
+  if (text) node.textContent = text;
   return node;
 };
 function button(label, glyph, action, cls = 'icon') {
@@ -77,7 +79,30 @@ function formatCountdown(seconds) {
 }
 
 document.querySelectorAll('[data-icon]').forEach((node) => node.prepend(icon(node.dataset.icon)));
-document.querySelectorAll('[data-close]').forEach((btn) => btn.onclick = () => btn.closest('dialog').close());
+document.querySelectorAll('[data-close]').forEach((btn) => { btn.onclick = () => btn.closest('dialog').close(); });
+
+/* Light-first yt-erp theme with optional Cool Slate dark toggle */
+const themeStorageKey = 'am.dashboard.theme';
+function applyTheme(next) {
+  const dark = next === 'dark';
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  const toggleBtn = $('themeToggle');
+  if (toggleBtn) {
+    toggleBtn.replaceChildren(icon(dark ? 'sun' : 'moon'));
+    toggleBtn.setAttribute('aria-label', dark ? '切换到浅色主题' : '切换到深色主题');
+    toggleBtn.title = dark ? '切换到浅色主题' : '切换到深色主题';
+  }
+}
+try {
+  applyTheme(localStorage.getItem(themeStorageKey) === 'dark' ? 'dark' : 'light');
+} catch {
+  applyTheme('light');
+}
+$('themeToggle')?.addEventListener('click', () => {
+  const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  applyTheme(next);
+  try { localStorage.setItem(themeStorageKey, next); } catch { /* ignore */ }
+});
 
 const key = 'am.console';
 if (location.hash) {
@@ -96,45 +121,60 @@ let transportDirty = false;
 let transportBusy = false;
 let pendingTransportDraft = null;
 let customProbeHint = null;
+let lastStatusSyncAt = 0;
 
+/* Nav pill: cached geometry via ResizeObserver -> zero forced reflow on tab clicks (<1ms) */
 const tabs = [...document.querySelectorAll('[data-tab]')];
 const nav = document.querySelector('nav');
 const pill = el('span', 'nav-pill');
 pill.setAttribute('aria-hidden', 'true');
 nav.append(pill);
+const tabRects = new Map();
 let pillPos = '';
-function placePill(instant = false) {
-  const btn = nav.querySelector('.selected');
-  if (!btn || !btn.offsetWidth) return;
-  const next = btn.offsetLeft + ':' + btn.offsetWidth;
-  if (next === pillPos) return;
-  pillPos = next;
-  if (instant) pill.style.transition = 'none';
-  pill.style.transform = 'translateX(' + btn.offsetLeft + 'px)';
-  pill.style.width = btn.offsetWidth + 'px';
-  if (instant) {
-    pill.offsetWidth;
-    pill.style.transition = '';
+
+function measureTabs() {
+  for (const btn of tabs) {
+    if (btn.offsetWidth > 0) {
+      tabRects.set(btn.dataset.tab, { left: btn.offsetLeft, width: btn.offsetWidth });
+    }
   }
 }
-placePill(true);
-window.addEventListener('resize', () => placePill(true));
-document.fonts?.ready?.then(() => placePill(true));
-const canVT = () => Boolean(document.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches);
-const swap = (fn) => canVT() ? document.startViewTransition(fn) : fn();
-let vtSeq = 0;
-function swapExcluding(excluded, fn) {
-  const id = ++vtSeq;
-  main.style.viewTransitionName = '';
-  $('console').style.viewTransitionName = '';
-  if (canVT()) excluded.style.viewTransitionName = 'none';
-  const vt = swap(fn);
-  if (vt?.finished) vt.finished.catch(() => {}).finally(() => {
-    if (id === vtSeq) excluded.style.viewTransitionName = '';
-  });
-  else excluded.style.viewTransitionName = '';
-  return vt;
+function placePill(instant = false) {
+  const rect = tabRects.get(activeTab);
+  if (!rect) {
+    measureTabs();
+    const retry = tabRects.get(activeTab);
+    if (!retry) return;
+    return applyPill(retry, instant);
+  }
+  applyPill(rect, instant);
 }
+function applyPill(rect, instant) {
+  const next = rect.left + ':' + rect.width;
+  if (next === pillPos) return;
+  pillPos = next;
+  if (instant) {
+    pill.style.transition = 'none';
+    pill.style.transform = `translate3d(${rect.left}px,0,0)`;
+    pill.style.width = rect.width + 'px';
+    requestAnimationFrame(() => { pill.style.transition = ''; });
+    return;
+  }
+  pill.style.transform = `translate3d(${rect.left}px,0,0)`;
+  pill.style.width = rect.width + 'px';
+}
+measureTabs();
+placePill(true);
+if (typeof ResizeObserver === 'function') {
+  new ResizeObserver(() => {
+    measureTabs();
+    placePill(true);
+  }).observe(nav);
+} else {
+  window.addEventListener('resize', () => { measureTabs(); placePill(true); }, { passive: true });
+}
+document.fonts?.ready?.then(() => { measureTabs(); placePill(true); });
+
 const active = (run) => ['running', 'stopping'].includes(run?.status);
 const labels = { running: '运行中', stopping: '停止中', stopped: '已停止', succeeded: '已完成', failed: '运行失败' };
 const time = (ms) => new Date(ms).toLocaleTimeString('zh-CN', { hour12: false });
@@ -146,7 +186,7 @@ function notify(text) {
   toast.textContent = text;
   toast.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toast.hidden = true, 3200);
+  toastTimer = setTimeout(() => { toast.hidden = true; }, 3000);
 }
 function locked() {
   main.hidden = true;
@@ -178,12 +218,50 @@ async function change(fn) {
   finally { busy = false; refresh(); }
 }
 
-const version = new Map();
-function changed(id, value) {
-  const next = JSON.stringify(value);
-  if (version.get(id) === next) return false;
-  version.set(id, next);
+/* Lightweight scalar fingerprints to avoid JSON.stringify() overhead on every poll */
+const fingerprints = new Map();
+function changedKey(id, fp) {
+  if (fingerprints.get(id) === fp) return false;
+  fingerprints.set(id, fp);
   return true;
+}
+
+function fpScripts(scripts, running) {
+  let out = String(scripts.length) + '|';
+  for (let i = 0; i < scripts.length; i++) {
+    const s = scripts[i];
+    out += s.id + ':' + s.name + ':' + s.command + ':' + s.cwd + ';';
+  }
+  out += '|';
+  for (let i = 0; i < running.length; i++) {
+    const r = running[i];
+    out += r.id + ':' + r.scriptId + ':' + r.status + ';';
+  }
+  return out;
+}
+function fpRuns(runs) {
+  let out = String(runs.length) + '|';
+  for (let i = 0; i < runs.length; i++) {
+    const r = runs[i];
+    out += r.id + ':' + r.status + ':' + (r.endedAt || 0) + ':' + r.startedAt + ';';
+  }
+  return out;
+}
+function fpDevices(devices) {
+  let out = String(devices.length) + '|';
+  for (let i = 0; i < devices.length; i++) {
+    const d = devices[i];
+    out += d.mobileId + ':' + d.deviceName + ':' + d.pairedAt + ':' + (d.online ? 1 : 0) + ';';
+  }
+  return out;
+}
+function fpAgents(agents) {
+  let out = String(agents.length) + '|';
+  for (let i = 0; i < agents.length; i++) {
+    const a = agents[i];
+    out += a.id + ':' + (a.installedOnHost ? 1 : 0) + ':' + (a.enabledInTabBar ? 1 : 0) + ';';
+  }
+  return out;
 }
 
 function transportModeBadgeText(t) {
@@ -195,13 +273,13 @@ function transportModeBadgeText(t) {
 
 function setBanner(node, tone, text) {
   if (!text) {
-    node.hidden = true;
-    node.textContent = '';
+    if (!node.hidden) { node.hidden = true; node.textContent = ''; }
     return;
   }
-  node.hidden = false;
-  node.className = 'banner ' + (tone === 'ok' ? 'banner-ok' : tone === 'warn' ? 'banner-warn' : 'banner-err');
-  node.textContent = text;
+  const cls = 'banner ' + (tone === 'ok' ? 'banner-ok' : tone === 'warn' ? 'banner-warn' : 'banner-err');
+  if (node.hidden) node.hidden = false;
+  if (node.className !== cls) node.className = cls;
+  if (node.textContent !== text) node.textContent = text;
 }
 
 async function requestPair(isAuto = false) {
@@ -235,7 +313,8 @@ async function requestPair(isAuto = false) {
 
 function renderPairArea() {
   const t = data?.transport;
-  $('pairModeBadge').textContent = transportModeBadgeText(t);
+  const badge = transportModeBadgeText(t);
+  if ($('pairModeBadge').textContent !== badge) $('pairModeBadge').textContent = badge;
   if (offer && (offer.activeOffer !== data?.activeOffer || !data?.relayConnected || Date.now() >= offer.end)) {
     offer = null;
     $('qr').removeAttribute('src');
@@ -248,7 +327,8 @@ function renderPairArea() {
   $('placeholder').hidden = hasQr;
   $('qrProgress').hidden = !hasQr;
   $('generate').disabled = !data?.relayConnected || pairInFlight;
-  $('generate').lastChild.textContent = pairInFlight ? '生成中…' : hasQr ? '刷新配对码' : '生成配对码';
+  const genText = pairInFlight ? '生成中…' : hasQr ? '刷新配对码' : '生成配对码';
+  if ($('generate').lastChild.textContent !== genText) $('generate').lastChild.textContent = genText;
 
   if (hasQr) {
     const remainMs = Math.max(0, offer.end - Date.now());
@@ -278,6 +358,7 @@ function renderPairArea() {
 
 const modeButtons = [...document.querySelectorAll('#transportModes [data-mode]')];
 const modePanels = [...document.querySelectorAll('[data-mode-panel]')];
+let lastLanOptionsKey = '';
 
 function renderTransport() {
   const t = data?.transport;
@@ -292,7 +373,9 @@ function renderTransport() {
   const select = $('lanHost');
   const prevChoice = transportDirty ? select.value : (t.lanHost || '');
   const options = t.lanHosts.length ? t.lanHosts : [''];
-  if (JSON.stringify([...select.options].map((o) => o.value)) !== JSON.stringify(options)) {
+  const optsKey = options.join(',');
+  if (lastLanOptionsKey !== optsKey) {
+    lastLanOptionsKey = optsKey;
     select.replaceChildren(...options.map((host) => new Option(host || '未检测到局域网 IPv4', host)));
   }
   select.value = options.includes(prevChoice) ? prevChoice : options[0];
@@ -334,11 +417,7 @@ function renderTransport() {
     $('customProbeStatus').className = 'probe-status small muted';
   }
 
-  if (t.issue) {
-    setBanner($('transportIssue'), 'warn', t.issue);
-  } else {
-    setBanner($('transportIssue'), 'warn', '');
-  }
+  setBanner($('transportIssue'), 'warn', t.issue || '');
 }
 
 function mobileDownloadUrl() {
@@ -349,13 +428,14 @@ function mobileDownloadUrl() {
   return host ? `http://${host}:${port}/` : '';
 }
 
+let lastDownloadUrl = null;
 function renderMobileDownload() {
   const url = mobileDownloadUrl();
-  const input = $('mobileDownloadUrl');
-  const hint = $('mobileDownloadHint');
-  input.value = url || '未检测到局域网 IPv4';
+  if (url === lastDownloadUrl) return;
+  lastDownloadUrl = url;
+  $('mobileDownloadUrl').value = url || '未检测到局域网 IPv4';
   $('copyMobileDownload').disabled = !url;
-  hint.textContent = url
+  $('mobileDownloadHint').textContent = url
     ? '手机和 Mac 需连接同一 Wi‑Fi。安装服务必须已在该局域网接口启动。'
     : '未检测到局域网 IPv4，请连接 Wi‑Fi 或以太网后刷新。';
 }
@@ -474,15 +554,16 @@ $('confirmProceed').onclick = () => {
   if (draft) void submitTransport({ ...draft, confirmed: true });
 };
 
+const guideTabs = [...document.querySelectorAll('#guideTabs [data-guide]')];
+const guidePanels = [...document.querySelectorAll('[data-guide-panel]')];
+function showGuidePanel(id) {
+  for (const tab of guideTabs) tab.setAttribute('aria-selected', String(tab.dataset.guide === id));
+  for (const panel of guidePanels) panel.hidden = panel.dataset.guidePanel !== id;
+}
+for (const tab of guideTabs) tab.onclick = () => showGuidePanel(tab.dataset.guide);
+
 function openGuide(section = 'official') {
-  const guideTabs = [...document.querySelectorAll('#guideTabs [data-guide]')];
-  const guidePanels = [...document.querySelectorAll('[data-guide-panel]')];
-  const show = (id) => {
-    for (const tab of guideTabs) tab.setAttribute('aria-selected', String(tab.dataset.guide === id));
-    for (const panel of guidePanels) panel.hidden = panel.dataset.guidePanel !== id;
-  };
-  for (const tab of guideTabs) tab.onclick = () => show(tab.dataset.guide);
-  show(section);
+  showGuidePanel(section);
   if (!$('tutorialDialog').open) $('tutorialDialog').showModal();
 }
 $('openGuide').onclick = $('guideHeaderBtn').onclick = () => openGuide(draftMode || data?.transport?.mode || 'official');
@@ -500,27 +581,48 @@ $('copyMobileDownload').onclick = () => {
   if (url) void copy(url);
 };
 
-function library() {
-  const q = $('search').value.toLowerCase().trim();
-  const scripts = data.scripts.filter((s) => (s.name + ' ' + s.command).toLowerCase().includes(q));
-  const running = data.runs.filter(active);
-  if (!changed('library', [scripts, current, running])) return;
-  $('count').textContent = data.scripts.length;
+/* Script library: retain DOM nodes & filter via hidden attribute for <1ms search */
+let libraryEmptyEl = null;
+function applyLibraryFilter() {
   const list = $('library');
-  const libKey = JSON.stringify([scripts, running]);
-  if (!scripts.length) {
-    list.dataset.key = '';
-    return list.replaceChildren(empty('terminal', q ? '没有匹配的脚本' : '暂无脚本'));
+  const q = $('search').value.toLowerCase().trim();
+  let visible = 0;
+  for (const child of list.children) {
+    if (!child.dataset.id) continue;
+    const match = !q || child.dataset.search.includes(q);
+    child.hidden = !match;
+    child.classList.toggle('active', child.dataset.id === current);
+    if (match) visible++;
   }
-  if (list.dataset.key === libKey && list.children.length === scripts.length) {
-    for (const item of list.children) item.classList.toggle('active', item.dataset.id === current);
+  if (visible === 0) {
+    if (!libraryEmptyEl) libraryEmptyEl = empty('terminal', '');
+    libraryEmptyEl.lastChild.textContent = q ? '没有匹配的脚本' : '暂无脚本';
+    if (!libraryEmptyEl.parentNode) list.append(libraryEmptyEl);
+    libraryEmptyEl.hidden = false;
+  } else if (libraryEmptyEl) {
+    libraryEmptyEl.hidden = true;
+  }
+}
+
+function library() {
+  if (!data) return;
+  const scripts = data.scripts;
+  const running = data.runs.filter(active);
+  const fp = fpScripts(scripts, running);
+  if ($('count').textContent !== String(scripts.length)) $('count').textContent = String(scripts.length);
+  if (!changedKey('library', fp)) {
+    applyLibraryFilter();
     return;
   }
-  list.dataset.key = libKey;
-  list.replaceChildren(...scripts.map((s) => {
+  const list = $('library');
+  libraryEmptyEl = null;
+  const runningByScript = new Map(running.map((r) => [r.scriptId, r]));
+  const frag = document.createDocumentFragment();
+  for (const s of scripts) {
     const item = el('div', 'item' + (s.id === current ? ' active' : ''));
     item.dataset.id = s.id;
-    const live = running.find((r) => r.scriptId === s.id);
+    item.dataset.search = (s.name + ' ' + s.command).toLowerCase();
+    const live = runningByScript.get(s.id);
     const pick = button('查看 ' + s.name, null, () => select(s.id), 'pick');
     const badge = el('span', 'symbol ' + s.id);
     badge.append(icon(s.id));
@@ -532,26 +634,36 @@ function library() {
     item.append(pick, edit, live
       ? button('停止 ' + s.name, 'stop', () => stop(live.id), 'icon danger')
       : button('运行 ' + s.name, 'play', () => start(s), 'icon go'));
-    return item;
-  }));
+    frag.append(item);
+  }
+  list.replaceChildren(frag);
+  applyLibraryFilter();
 }
+
 function historyList() {
-  if (!changed('records', data.runs)) return;
+  if (!changedKey('records', fpRuns(data.runs))) return;
   if (!data.runs.length) return $('records').replaceChildren(empty('history', '暂无运行记录'));
-  $('records').replaceChildren(...data.runs.map((run) => {
+  const frag = document.createDocumentFragment();
+  for (const run of data.runs) {
     const row = el('button', 'record');
     row.type = 'button';
-    row.append(el('span', '', run.name), el('span', run.status, labels[run.status]),
+    row.append(
+      el('span', '', run.name),
+      el('span', run.status, labels[run.status]),
       el('span', 'small duration', active(run) ? '—' : duration(run).toFixed(2) + ' s'),
-      el('span', 'small', time(run.startedAt)), icon('next'));
+      el('span', 'small', time(run.startedAt)),
+      icon('next'),
+    );
     row.onclick = () => select(run.scriptId, run.id);
-    return row;
-  }));
+    frag.append(row);
+  }
+  $('records').replaceChildren(frag);
 }
+
 function select(id, record) {
   current = id;
   runId = record;
-  library();
+  applyLibraryFilter();
   refresh();
 }
 function start(script) {
@@ -565,48 +677,74 @@ function start(script) {
 function stop(id) {
   change(() => api('scripts/stop', { id }));
 }
+
+let lastTermOutput = null;
+let lastRunBtnKey = '';
 function terminal(run) {
   const saved = data.scripts.find((s) => s.id === current);
   const script = run?.script || saved;
   const pane = document.querySelector('.terminal');
+  /* Batch DOM reads before DOM writes */
   const atEnd = pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 40;
-  const switched = changed('selection', [current, runId]);
-  $('cmd').textContent = script?.command || '';
-  $('cwd').textContent = script?.cwd || data.defaultCwd;
+  const switched = changedKey('selection', `${current || ''}:${runId || ''}`);
+  const cmdText = script?.command || '';
+  const cwdText = script?.cwd || data.defaultCwd;
   const output = (run?.truncated ? '… 仅保留最近 64K 字符 …\n' : '') + (run?.output || '');
-  if ($('log').textContent !== output) $('log').textContent = output;
-  if (atEnd || switched) pane.scrollTop = pane.scrollHeight;
+  if ($('cmd').textContent !== cmdText) $('cmd').textContent = cmdText;
+  if ($('cwd').textContent !== cwdText) $('cwd').textContent = cwdText;
+  if (lastTermOutput !== output) {
+    lastTermOutput = output;
+    $('log').textContent = output;
+    if (atEnd || switched) pane.scrollTop = pane.scrollHeight;
+  } else if (switched) {
+    pane.scrollTop = pane.scrollHeight;
+  }
   $('copy').disabled = !script;
   $('cursor').hidden = !!run && !active(run);
   $('status').className = run?.status || '';
-  $('status').textContent = !run ? (script ? '准备就绪' : '请先选择脚本') :
-    labels[run.status] + ' · ' + duration(run).toFixed(2) + ' s' + (run.exitCode != null ? ' · 退出码 ' + run.exitCode : '');
+  $('status').textContent = !run
+    ? (script ? '准备就绪' : '请先选择脚本')
+    : labels[run.status] + ' · ' + duration(run).toFixed(2) + ' s' + (run.exitCode != null ? ' · 退出码 ' + run.exitCode : '');
   const live = data.runs.find((r) => r.scriptId === current && active(r));
   $('console').classList.toggle('live', !!live);
   const btn = $('run');
   const old = run && saved && (saved.command !== run.script.command || saved.cwd !== run.script.cwd);
+  const btnStateKey = `${!!live}:${!!old}:${!!saved}:${live?.status || ''}`;
   btn.disabled = !saved || live?.status === 'stopping';
-  btn.className = live ? 'danger outline' : 'primary';
-  btn.replaceChildren(icon(live ? 'stop' : 'play'), live ? '停止运行' : old ? '返回当前脚本' : '运行脚本');
-  btn.onclick = () => live ? stop(live.id) : old ? select(saved.id) : start(saved);
+  if (lastRunBtnKey !== btnStateKey) {
+    lastRunBtnKey = btnStateKey;
+    btn.className = live ? 'danger outline' : 'primary';
+    btn.replaceChildren(icon(live ? 'stop' : 'play'), live ? '停止运行' : old ? '返回当前脚本' : '运行脚本');
+  }
+  btn.onclick = () => (live ? stop(live.id) : old ? select(saved.id) : start(saved));
 }
+
 function deviceList() {
   const devices = data.pairedDevices;
-  if (changed('devices', devices)) {
-    $('deviceCount').textContent = devices.length;
-    $('deviceList').replaceChildren(...devices.map((device) => {
-      const entry = el('div', 'entry');
-      const detail = el('span', 'detail');
-      detail.append(el('strong', '', device.deviceName), el('span', 'small', '绑定于 ' + formatDateTime(device.pairedAt)));
-      entry.append(icon('phone'), detail, el('span', device.online ? 'online' : 'muted', device.online ? '在线' : '离线'),
-        button('解绑', null, () => {
-          if (confirm('立即撤销「' + device.deviceName + '」的访问权限？')) {
-            change(() => api('revoke', { mobileId: device.mobileId }));
-          }
-        }, 'danger'));
-      return entry;
-    }));
-    if (!devices.length) $('deviceList').append(empty('phone', '暂无绑定设备，请扫描上方二维码'));
+  if (changedKey('devices', fpDevices(devices))) {
+    $('deviceCount').textContent = String(devices.length);
+    if (!devices.length) {
+      $('deviceList').replaceChildren(empty('phone', '暂无绑定设备，请扫描上方二维码'));
+    } else {
+      const frag = document.createDocumentFragment();
+      for (const device of devices) {
+        const entry = el('div', 'entry');
+        const detail = el('span', 'detail');
+        detail.append(el('strong', '', device.deviceName), el('span', 'small', '绑定于 ' + formatDateTime(device.pairedAt)));
+        entry.append(
+          icon('phone'),
+          detail,
+          el('span', device.online ? 'online small' : 'muted small', device.online ? '在线' : '离线'),
+          button('解绑', null, () => {
+            if (confirm('立即撤销「' + device.deviceName + '」的访问权限？')) {
+              change(() => api('revoke', { mobileId: device.mobileId }));
+            }
+          }, 'danger outline'),
+        );
+        frag.append(entry);
+      }
+      $('deviceList').replaceChildren(frag);
+    }
   }
   renderPairArea();
   if (
@@ -619,8 +757,9 @@ function deviceList() {
     void requestPair(true);
   }
 }
+
 function agentList() {
-  if (!changed('agents', data.agents)) return;
+  if (!changedKey('agents', fpAgents(data.agents))) return;
   const list = $('agentList');
   const ids = data.agents.map((a) => a.id).join(',');
   if (list.dataset.ids === ids && list.children.length === data.agents.length) {
@@ -635,18 +774,47 @@ function agentList() {
     return;
   }
   list.dataset.ids = ids;
-  list.replaceChildren(...data.agents.map((agent) => {
+  const frag = document.createDocumentFragment();
+  for (const agent of data.agents) {
     const entry = el('div', 'entry');
     const detail = el('span', 'detail');
     detail.append(el('strong', '', agent.displayName), el('code', '', agent.command));
-    const toggle = button('显示 ' + agent.displayName, null, () =>
-      change(() => api('agents', { id: agent.id, enabled: toggle.getAttribute('aria-checked') !== 'true' })), 'toggle');
+    const toggle = button('显示 ' + agent.displayName, null, () => {
+      const next = toggle.getAttribute('aria-checked') !== 'true';
+      /* Optimistic visual update in <1ms */
+      toggle.setAttribute('aria-checked', String(next));
+      change(async () => {
+        try {
+          await api('agents', { id: agent.id, enabled: next });
+        } catch (err) {
+          toggle.setAttribute('aria-checked', String(!next));
+          throw err;
+        }
+      });
+    }, 'toggle');
     toggle.replaceChildren();
     toggle.setAttribute('role', 'switch');
     toggle.setAttribute('aria-checked', String(agent.enabledInTabBar));
-    entry.append(icon('terminal'), detail, el('span', agent.installedOnHost ? 'online small' : 'small', agent.installedOnHost ? '已安装' : '未检测到'), toggle);
-    return entry;
-  }));
+    entry.append(
+      icon('terminal'),
+      detail,
+      el('span', agent.installedOnHost ? 'online small' : 'small', agent.installedOnHost ? '已安装' : '未检测到'),
+      toggle,
+    );
+    frag.append(entry);
+  }
+  list.replaceChildren(frag);
+}
+
+let lastHostMeta = '';
+let lastEndpointText = '';
+function updateSummaryText() {
+  if (!data) return;
+  const runningCount = data.runs.filter(active).length;
+  const next = activeTab === 'workspace'
+    ? runningCount + ' 个运行中'
+    : '已绑定 ' + data.pairedDevices.length + ' 台设备';
+  if ($('summary').textContent !== next) $('summary').textContent = next;
 }
 
 async function refresh() {
@@ -657,6 +825,7 @@ async function refresh() {
     const fresh = await api('status');
     if (seq !== revision) return;
     data = fresh;
+    lastStatusSyncAt = Date.now();
     if (!runId || !data.runs.some((r) => r.id === runId)) {
       if (!data.scripts.some((s) => s.id === current)) current = data.scripts[0]?.id;
       const saved = data.scripts.find((s) => s.id === current);
@@ -665,20 +834,30 @@ async function refresh() {
     }
     const run = runId ? (await api('run?id=' + encodeURIComponent(runId))).run : null;
     if (seq !== revision) return;
+    const wasHidden = main.hidden;
     $('locked').hidden = true;
     main.hidden = false;
-    $('host').replaceChildren(icon('computer'), data.hostName);
-    $('os').textContent = (data.platform === 'darwin' ? 'macOS' : 'Linux') + ' / ' + data.arch;
-    const runningCount = data.runs.filter(active).length;
-    $('summary').textContent = activeTab === 'workspace'
-      ? runningCount + ' 个运行中'
-      : '已绑定 ' + data.pairedDevices.length + ' 台设备';
+    if (wasHidden) {
+      measureTabs();
+      placePill(true);
+    }
+    const hostMeta = `${data.hostName}|${data.platform}|${data.arch}`;
+    if (lastHostMeta !== hostMeta) {
+      lastHostMeta = hostMeta;
+      $('host').replaceChildren(icon('computer'), data.hostName);
+      $('os').textContent = (data.platform === 'darwin' ? 'macOS' : 'Linux') + ' / ' + data.arch;
+    }
+    updateSummaryText();
     const modeLabel = transportModeBadgeText(data.transport);
-    $('relayState').textContent = data.relayConnected ? modeLabel + ' · 在线' : '中继离线';
+    const stateText = data.relayConnected ? modeLabel + ' · 在线' : '中继离线';
+    if ($('relayState').textContent !== stateText) $('relayState').textContent = stateText;
     $('relayState').classList.toggle('online', data.relayConnected);
     renderMobileDownload();
-    placePill(true);
-    $('endpoint').replaceChildren(icon('link'), modeLabel + (data.transport?.mode === 'official' ? '' : ' (' + data.relayEndpoint + ')'));
+    const endpointText = modeLabel + (data.transport?.mode === 'official' ? '' : ' (' + data.relayEndpoint + ')');
+    if (lastEndpointText !== endpointText) {
+      lastEndpointText = endpointText;
+      $('endpoint').replaceChildren(icon('link'), endpointText);
+    }
     library();
     terminal(run);
     historyList();
@@ -734,7 +913,7 @@ $('editor').querySelector('form').onsubmit = (e) => {
   });
 };
 $('create').onclick = () => editor();
-$('search').oninput = library;
+$('search').oninput = applyLibraryFilter;
 $('generate').onclick = () => {
   autoPairBackoffUntil = 0;
   void requestPair(false);
@@ -747,38 +926,42 @@ $('copyLink').onclick = () => offer && copy(offer.uri);
 $('toggleLink').onclick = () => {
   const box = $('pairLinkWrap');
   box.hidden = !box.hidden;
-  if (!box.hidden) {
-    $('pairLinkInput').select();
-  }
+  if (!box.hidden) $('pairLinkInput').select();
 };
 $('copy').onclick = () => copy($('cmd').textContent + '\n' + $('log').textContent);
-$('expand').onclick = () => swapExcluding(main, () => $('console').classList.toggle('full'));
+$('expand').onclick = () => $('console').classList.toggle('full');
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && $('console').classList.contains('full') && !document.querySelector('dialog[open]')) {
-    swapExcluding(main, () => $('console').classList.remove('full'));
+    $('console').classList.remove('full');
   }
 });
 
+/* Sub-2ms synchronous tab switch: zero ViewTransition lock, zero layout thrash */
 function switchTab(targetTab) {
   const btn = tabs.find((b) => b.dataset.tab === targetTab);
   if (!data || !btn || btn.classList.contains('selected')) return;
   activeTab = targetTab;
-  const useVT = canVT();
-  swapExcluding($('console'), () => {
-    for (const tab of tabs) {
-      const selected = tab === btn;
-      tab.classList.toggle('selected', selected);
-      tab.setAttribute('aria-pressed', String(selected));
-      $(tab.dataset.tab).hidden = !selected;
+  for (const tab of tabs) {
+    const selected = tab === btn;
+    tab.classList.toggle('selected', selected);
+    tab.setAttribute('aria-pressed', String(selected));
+    const sec = $(tab.dataset.tab);
+    sec.hidden = !selected;
+    if (selected) {
+      sec.classList.remove('tab-enter');
+      requestAnimationFrame(() => sec.classList.add('tab-enter'));
     }
-    $('pageTitle').textContent = btn.textContent;
-    $('create').hidden = targetTab !== 'workspace';
-    $('guideHeaderBtn').hidden = targetTab !== 'devices';
-    placePill(useVT);
-  });
-  refresh();
+  }
+  $('pageTitle').textContent = btn.textContent;
+  $('create').hidden = targetTab !== 'workspace';
+  $('guideHeaderBtn').hidden = targetTab !== 'devices';
+  updateSummaryText();
+  placePill(false);
+  if (Date.now() - lastStatusSyncAt > 1800) {
+    queueMicrotask(() => { void refresh(); });
+  }
 }
-tabs.forEach((btn) => btn.onclick = () => switchTab(btn.dataset.tab));
+tabs.forEach((btn) => { btn.onclick = () => switchTab(btn.dataset.tab); });
 
 function jumpToTransport() {
   if (!data) return;

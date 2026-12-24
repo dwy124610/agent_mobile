@@ -46,10 +46,29 @@ setInterval(() => {
 
 const clamp01 = (v) => Math.min(1, Math.max(0, v));
 
+/* Cache layout geometry on resize -> zero getBoundingClientRect() reflow during scroll */
+let metrics = { heroHeight: 1, storyTop: 0, storySpan: 0, wide: false };
+function measureLayout() {
+  const sy = window.scrollY;
+  metrics.wide = window.innerWidth > 750;
+  metrics.heroHeight = Math.max(1, hero ? hero.offsetHeight : 1);
+  if (story) {
+    const rect = story.getBoundingClientRect();
+    metrics.storyTop = rect.top + sy;
+    metrics.storySpan = rect.height - window.innerHeight;
+  }
+}
+
 let scrollScheduled = false;
+let lastNavScrolled = false;
 function updateScroll() {
   scrollScheduled = false;
-  if (nav) nav.classList.toggle('scrolled', window.scrollY > 8);
+  const sy = window.scrollY;
+  const scrolled = sy > 8;
+  if (nav && scrolled !== lastNavScrolled) {
+    lastNavScrolled = scrolled;
+    nav.classList.toggle('scrolled', scrolled);
+  }
   if (!hero || !story) return;
 
   if (motionQuery.matches) {
@@ -59,15 +78,14 @@ function updateScroll() {
     return;
   }
 
-  const heroP = clamp01(window.scrollY / Math.max(1, hero.offsetHeight));
+  const heroP = clamp01(sy / metrics.heroHeight);
   hero.style.setProperty('--p', heroP.toFixed(4));
 
-  const rect = story.getBoundingClientRect();
-  const span = rect.height - window.innerHeight;
-  if (span > 0 && window.innerWidth > 750) {
-    const storyP = clamp01(-rect.top / span);
+  if (metrics.storySpan > 0 && metrics.wide) {
+    const storyP = clamp01((sy - metrics.storyTop) / metrics.storySpan);
     story.style.setProperty('--p', storyP.toFixed(4));
-    story.dataset.step = String(Math.min(2, Math.floor(storyP * 3)));
+    const step = String(Math.min(2, Math.floor(storyP * 3)));
+    if (story.dataset.step !== step) story.dataset.step = step;
   } else {
     story.style.setProperty('--p', '0');
     story.dataset.step = '0';
@@ -80,8 +98,12 @@ function scheduleScroll() {
   requestAnimationFrame(updateScroll);
 }
 
+measureLayout();
 window.addEventListener('scroll', scheduleScroll, { passive: true });
-window.addEventListener('resize', scheduleScroll, { passive: true });
+window.addEventListener('resize', () => {
+  measureLayout();
+  scheduleScroll();
+}, { passive: true });
 updateScroll();
 
 const reveals = document.querySelectorAll('.reveal');
@@ -94,16 +116,16 @@ if (motionQuery.matches || !('IntersectionObserver' in window)) {
       entry.target.classList.add('in');
       observer.unobserve(entry.target);
     }
-  }, { threshold: 0.15, rootMargin: '0px 0px -8% 0px' });
+  }, { threshold: 0.12, rootMargin: '0px 0px -6% 0px' });
 
   reveals.forEach((el) => revealObserver.observe(el));
 }
 
 const termLines = [
-  { prefix: '$', prefixCls: 'term-p term-mint', text: 'am start', textCls: 'term-t', speed: 58, pause: 320 },
-  { prefix: '✓', prefixCls: 'term-p term-mint', text: '中继已连接', textCls: 'term-t term-ok', speed: 36, pause: 460 },
-  { prefix: '$', prefixCls: 'term-p term-mint', text: 'claude', textCls: 'term-t', speed: 62, pause: 320 },
-  { prefix: '>', prefixCls: 'term-p term-dim', text: '正在运行测试…', textCls: 'term-t term-muted', speed: 46, pause: 2200 }
+  { prefix: '$', prefixCls: 'term-p term-mint', text: 'am start', textCls: 'term-t', speed: 52, pause: 300 },
+  { prefix: '✓', prefixCls: 'term-p term-mint', text: '中继已连接', textCls: 'term-t term-ok', speed: 34, pause: 420 },
+  { prefix: '$', prefixCls: 'term-p term-mint', text: 'claude', textCls: 'term-t', speed: 56, pause: 300 },
+  { prefix: '>', prefixCls: 'term-p term-dim', text: '正在运行测试…', textCls: 'term-t term-muted', speed: 44, pause: 2000 },
 ];
 
 let termTimer = 0;
@@ -179,9 +201,7 @@ function stepTerm() {
   const delay = spec.pause;
   lineIndex += 1;
   charIndex = 0;
-  if (lineIndex >= termLines.length) {
-    lineIndex = 0;
-  }
+  if (lineIndex >= termLines.length) lineIndex = 0;
   termTimer = setTimeout(stepTerm, delay);
 }
 
@@ -193,7 +213,7 @@ function syncTermPlayback() {
     return;
   }
   if (termVisible && !document.hidden) {
-    termTimer = setTimeout(stepTerm, 260);
+    termTimer = setTimeout(stepTerm, 220);
   }
 }
 
@@ -214,6 +234,7 @@ document.addEventListener('visibilitychange', syncTermPlayback);
 if (typeof motionQuery.addEventListener === 'function') {
   motionQuery.addEventListener('change', () => {
     reveals.forEach((el) => el.classList.add('in'));
+    measureLayout();
     scheduleScroll();
     syncTermPlayback();
   });

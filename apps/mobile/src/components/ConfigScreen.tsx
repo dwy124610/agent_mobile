@@ -16,7 +16,6 @@ import Animated, {
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
-  useReducedMotion,
   withTiming,
   type SharedValue,
 } from 'react-native-reanimated';
@@ -36,6 +35,7 @@ import {
   TERMINAL_THEMES,
   TYPOGRAPHY,
   cardElevation,
+  useAppReducedMotion,
   useAppTheme,
   type TerminalThemeId,
   type UiColors,
@@ -43,12 +43,13 @@ import {
 import { AppIcon } from './AppIcons';
 import type { SessionAlert } from '../sessionAlerts';
 import { SessionAlertSettings } from './SessionAlerts';
+import { MembershipCard } from './MembershipCard';
 import { PressableScale } from './motion';
 import { ClippedDisclosure } from './motion/ClippedDisclosure';
 
 const ROW_STEP_ESTIMATE = 64;
 
-function DraggableAgentItem({
+const DraggableAgentItem = React.memo(function DraggableAgentItem({
   agent,
   index,
   total,
@@ -75,7 +76,7 @@ function DraggableAgentItem({
   ui: UiColors;
   styles: ReturnType<typeof createStyles>;
 }) {
-  const reducedMotion = useReducedMotion();
+  const reducedMotion = useAppReducedMotion();
   const translateY = useSharedValue(0);
   const dragging = useSharedValue(0);
   const height = useSharedValue(ROW_STEP_ESTIMATE);
@@ -377,9 +378,9 @@ function DraggableAgentItem({
       </ClippedDisclosure>
     </Animated.View>
   );
-}
+});
 
-export function ConfigScreen({ pageHeader, onAddAnotherHost, onOpenPipeline, onLocateAlert }: {
+export const ConfigScreen = React.memo(function ConfigScreen({ pageHeader, onAddAnotherHost, onOpenPipeline, onLocateAlert }: {
   pageHeader?: React.ReactNode; onAddAnotherHost: () => void; onOpenPipeline: (cwd: string) => void;
   onLocateAlert?: (alert: SessionAlert) => void;
 }) {
@@ -504,9 +505,16 @@ export function ConfigScreen({ pageHeader, onAddAnotherHost, onOpenPipeline, onL
       {pageHeader}
       <Pressable accessible={false} style={{ gap: 10 }} onPress={Keyboard.dismiss}>
       <Text style={styles.title}>设置</Text>
-      <Text style={[TYPOGRAPHY.sectionTitle, { color: ui.text, marginBottom: 8 }]}>通知</Text>
+      <MembershipCard />
+      <View style={styles.sectionHeaderRow}>
+        <View style={[styles.sectionMarker, { backgroundColor: ui.primary }]} />
+        <Text style={styles.headingText}>通知</Text>
+      </View>
       <SessionAlertSettings onLocateAlert={onLocateAlert} />
-      <Text style={styles.heading}>外观</Text>
+      <View style={styles.sectionHeaderRow}>
+        <View style={[styles.sectionMarker, { backgroundColor: ui.primary }]} />
+        <Text style={styles.headingText}>外观</Text>
+      </View>
       <View style={styles.segment}>
         {(['system', 'light', 'dark'] as const).map((id, index) => (
           <PressableScale
@@ -634,11 +642,14 @@ export function ConfigScreen({ pageHeader, onAddAnotherHost, onOpenPipeline, onL
         </View>
       )}
 
-      <Text style={styles.heading}>多 Agent 编排模板</Text>
+      <View style={styles.sectionHeaderRow}>
+        <View style={[styles.sectionMarker, { backgroundColor: ui.primary }]} />
+        <Text style={styles.headingText}>多 Agent 编排模板</Text>
+      </View>
       <View style={styles.card}>
         <PressableScale
           style={styles.row}
-          scaleTo={0.98}
+          scaleTo={0.99}
           onPress={() => onOpenPipeline(snapshot?.recentDirs[0] ?? '~')}
           testID="settings-open-pipeline"
         >
@@ -652,7 +663,10 @@ export function ConfigScreen({ pageHeader, onAddAnotherHost, onOpenPipeline, onL
         </PressableScale>
       </View>
 
-      <Text style={styles.heading}>主机</Text>
+      <View style={styles.sectionHeaderRow}>
+        <View style={[styles.sectionMarker, { backgroundColor: ui.primary }]} />
+        <Text style={styles.headingText}>主机</Text>
+      </View>
       <View style={styles.card}>
         {snapshot && <>
           <PressableScale
@@ -694,7 +708,10 @@ export function ConfigScreen({ pageHeader, onAddAnotherHost, onOpenPipeline, onL
         </PressableScale>
       </View>
 
-      <Text style={styles.heading}>安全</Text>
+      <View style={styles.sectionHeaderRow}>
+        <View style={[styles.sectionMarker, { backgroundColor: ui.primary }]} />
+        <Text style={styles.headingText}>安全</Text>
+      </View>
       <View style={styles.card}>
         <View style={styles.row}>
           <Text style={styles.text}>应用锁</Text>
@@ -710,38 +727,48 @@ export function ConfigScreen({ pageHeader, onAddAnotherHost, onOpenPipeline, onL
 
     </ScrollView>
   );
-}
+});
 
 const createStyles = (ui: UiColors) => StyleSheet.create({
   root: { flex: 1, backgroundColor: ui.bg },
-  content: { padding: 16, paddingTop: 12, paddingBottom: 40, gap: 10 },
+  content: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 40, gap: 10 },
   title: { ...TYPOGRAPHY.pageTitle, color: ui.text },
-  heading: { ...TYPOGRAPHY.sectionTitle, color: ui.text, marginTop: 12 },
+  sectionHeaderRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 },
+  sectionMarker: { width: 3.5, height: 15, borderRadius: RADIUS.pill },
+  headingText: { ...TYPOGRAPHY.sectionTitle, color: ui.text },
+  heading: { ...TYPOGRAPHY.sectionTitle, color: ui.text, marginTop: 10 },
   section: { ...TYPOGRAPHY.sectionTitle, color: ui.text },
-  headingRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 6 },
-  segment: { flexDirection: 'row', backgroundColor: ui.surfaceElevated, borderRadius: 14, padding: 4 },
-  choice: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 44, borderRadius: 11 },
-  selected: { backgroundColor: ui.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: ui.borderStrong },
+  headingRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 10 },
+  segment: {
+    flexDirection: 'row',
+    backgroundColor: ui.surfaceElevated,
+    borderWidth: 1,
+    borderColor: ui.borderDivider,
+    borderRadius: RADIUS.md,
+    padding: 3,
+  },
+  choice: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 40, borderRadius: RADIUS.sm },
+  selected: { backgroundColor: ui.surface, borderWidth: 1, borderColor: ui.border },
   choiceName: { ...TYPOGRAPHY.bodyMedium, color: ui.textSecondary },
   card: { backgroundColor: ui.surface, paddingHorizontal: 14, borderRadius: RADIUS.lg, ...cardElevation(ui) },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 58, paddingVertical: 6 },
-  rule: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: ui.border },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 54, paddingVertical: 6 },
+  rule: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: ui.borderDivider },
   button: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
-  sample: { width: 22, height: 22, borderRadius: 7, borderWidth: 2, marginRight: 6 },
-  dragArea: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 48 },
+  sample: { width: 20, height: 20, borderRadius: 6, borderWidth: 1.5, marginRight: 6 },
+  dragArea: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 46 },
   dragHandle: {
-    width: 30,
+    width: 28,
     height: 44,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 3.5,
   },
   gripBar: {
-    width: 16,
+    width: 15,
     height: 2,
     borderRadius: 1,
     backgroundColor: ui.textMuted,
-    opacity: 0.75,
+    opacity: 0.7,
   },
   agentMainTap: {
     flex: 1,
@@ -758,16 +785,16 @@ const createStyles = (ui: UiColors) => StyleSheet.create({
   },
   configLabel: {
     fontSize: 12.5,
-    fontWeight: '700',
+    fontWeight: '600',
     color: ui.textMuted,
     marginBottom: 6,
   },
   dropdownTrigger: {
-    minHeight: 42,
-    borderRadius: RADIUS.md,
+    minHeight: 40,
+    borderRadius: RADIUS.sm,
     borderWidth: 1,
-    borderColor: ui.border,
-    backgroundColor: ui.bg,
+    borderColor: ui.borderStrong,
+    backgroundColor: ui.surface,
     paddingHorizontal: 12,
     flexDirection: 'row',
     alignItems: 'center',
@@ -777,7 +804,7 @@ const createStyles = (ui: UiColors) => StyleSheet.create({
   dropdownTriggerText: { fontSize: 14, color: ui.text, fontWeight: '500', flex: 1 },
   dropdownMenu: {
     marginTop: 6,
-    backgroundColor: ui.bg,
+    backgroundColor: ui.surface,
     borderRadius: RADIUS.md,
     borderWidth: 1,
     borderColor: ui.border,
@@ -785,7 +812,7 @@ const createStyles = (ui: UiColors) => StyleSheet.create({
     gap: 4,
   },
   dropdownItem: {
-    minHeight: 40,
+    minHeight: 38,
     borderRadius: RADIUS.sm,
     paddingHorizontal: 10,
     paddingVertical: 6,
@@ -794,7 +821,7 @@ const createStyles = (ui: UiColors) => StyleSheet.create({
     justifyContent: 'space-between',
     gap: 8,
   },
-  dropdownItemText: { fontSize: 14, color: ui.text, fontWeight: '500' },
+  dropdownItemText: { fontSize: 13.5, color: ui.text, fontWeight: '500' },
   dropdownItemDesc: { fontSize: 12, color: ui.textMuted, marginTop: 1 },
   customInlineRow: {
     flexDirection: 'row',
@@ -807,7 +834,7 @@ const createStyles = (ui: UiColors) => StyleSheet.create({
     borderRadius: RADIUS.sm,
     backgroundColor: ui.surface,
     borderWidth: 1,
-    borderColor: ui.border,
+    borderColor: ui.borderStrong,
     paddingHorizontal: 10,
     color: ui.text,
     fontSize: 13.5,
@@ -820,10 +847,19 @@ const createStyles = (ui: UiColors) => StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  inlineSaveText: { color: ui.onPrimary, fontSize: 13, fontWeight: '700' },
+  inlineSaveText: { color: ui.onPrimary, fontSize: 13, fontWeight: '600' },
   name: { ...TYPOGRAPHY.body, color: ui.text, fontWeight: '600' },
   text: { ...TYPOGRAPHY.body, color: ui.text, flex: 1 },
   link: { ...TYPOGRAPHY.bodyMedium, color: ui.accentText },
   detail: { ...TYPOGRAPHY.caption, color: ui.textMuted },
-  input: { minHeight: 46, borderRadius: 10, backgroundColor: ui.surfaceElevated, paddingHorizontal: 12, color: ui.text, fontSize: 15 },
+  input: {
+    minHeight: 42,
+    borderRadius: RADIUS.sm,
+    backgroundColor: ui.surface,
+    borderWidth: 1,
+    borderColor: ui.borderStrong,
+    paddingHorizontal: 12,
+    color: ui.text,
+    fontSize: 15,
+  },
 });

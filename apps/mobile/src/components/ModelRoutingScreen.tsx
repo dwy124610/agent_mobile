@@ -3,7 +3,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, AppState, BackHandler, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { modelComparison, modelRoutesSchema, type ModelLaunch, type ModelRoutes } from '@agent-mobile/protocol';
 import { useAgentMobileStore } from '../store';
-import { RADIUS, SPACING, TYPOGRAPHY, useAppTheme, type UiColors } from '../theme';
+import { RADIUS, SPACING, TYPOGRAPHY, cardElevation, useAppTheme, type UiColors } from '../theme';
 import { AppIcon } from './AppIcons';
 import { PressableScale } from './motion';
 
@@ -156,9 +156,11 @@ export function ModelRoutingScreen({ onClose }: { onClose: () => void }) {
 
 const createStyles = (ui: UiColors) => StyleSheet.create({
   root: { flex: 1, backgroundColor: ui.bg },
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-    minHeight: 55, paddingHorizontal: 2 },
-  nav: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
+  header: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
+    minHeight: 52, paddingHorizontal: 4, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: ui.borderDivider,
+  },
+  nav: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   heading: { ...TYPOGRAPHY.cardTitle, color: ui.text },
   scroll: { flex: 1 },
   body: { padding: SPACING.lg, gap: SPACING.md },
@@ -166,16 +168,27 @@ const createStyles = (ui: UiColors) => StyleSheet.create({
   eyebrow: { ...TYPOGRAPHY.caption, color: ui.accentText, fontWeight: '700', letterSpacing: 0.9 },
   description: { ...TYPOGRAPHY.body, color: ui.textSecondary },
   caption: { ...TYPOGRAPHY.caption, color: ui.textMuted },
-  empty: { ...TYPOGRAPHY.body, color: ui.textSecondary, padding: SPACING.lg,
-    borderRadius: RADIUS.lg, backgroundColor: ui.surface },
-  card: { borderRadius: RADIUS.lg, borderWidth: 1, borderColor: ui.border,
-    backgroundColor: ui.surface, overflow: 'hidden', padding: SPACING.md, gap: 8 },
-  agentRow: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm },
+  empty: {
+    ...TYPOGRAPHY.body, color: ui.textSecondary, padding: SPACING.lg,
+    borderRadius: RADIUS.lg, backgroundColor: ui.surface, ...cardElevation(ui),
+  },
+  card: {
+    borderRadius: RADIUS.lg, backgroundColor: ui.surface, overflow: 'hidden',
+    padding: 14, gap: 10, ...cardElevation(ui),
+  },
+  agentRow: {
+    flexDirection: 'row', alignItems: 'center', gap: SPACING.sm,
+    paddingBottom: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: ui.borderDivider,
+  },
   agentIndex: { ...TYPOGRAPHY.mono, color: ui.accentText, fontSize: 11 },
   agent: { ...TYPOGRAPHY.cardTitle, color: ui.text },
-  modelBlock: { marginLeft: 12, paddingLeft: SPACING.sm, borderLeftWidth: 2, borderColor: ui.border, gap: 3 },
+  modelBlock: { marginLeft: 8, paddingLeft: SPACING.sm, borderLeftWidth: 2, borderColor: ui.primaryBorder, gap: 4 },
   model: { ...TYPOGRAPHY.bodyMedium },
-  project: { marginVertical: 3, borderRadius: RADIUS.md, backgroundColor: ui.surfaceElevated, paddingHorizontal: 10, paddingTop: 7, paddingBottom: 7 },
+  project: {
+    marginVertical: 3, borderRadius: RADIUS.sm, backgroundColor: ui.surfaceElevated,
+    borderWidth: StyleSheet.hairlineWidth, borderColor: ui.borderDivider,
+    paddingHorizontal: 10, paddingVertical: 8,
+  },
   projectRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   projectName: { ...TYPOGRAPHY.bodyMedium, flex: 1, color: ui.text },
   statusBadge: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: RADIUS.pill },

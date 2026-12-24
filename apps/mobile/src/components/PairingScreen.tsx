@@ -12,7 +12,7 @@ import { useAgentMobileStore } from '../store';
 import { useAndroidImeInset, useIosKeyboardPadding, useStableSafeAreaInsets } from '../layoutHooks';
 import { enterUp } from '../motion';
 import { readPairingCode } from '../pairing';
-import { TYPOGRAPHY, useAppTheme, type UiColors } from '../theme';
+import { RADIUS, TYPOGRAPHY, cardElevation, useAppTheme, type UiColors } from '../theme';
 import { AppIcon } from './AppIcons';
 import { PressableScale } from './motion';
 
@@ -222,26 +222,41 @@ export function PairingScreen({ onCancel }: { onCancel?: () => void }) {
 
 function createStyles(ui: UiColors) {
   const action = {
-    minHeight: 54, borderRadius: 16, flexDirection: 'row' as const, gap: 10,
+    minHeight: 48, borderRadius: RADIUS.md, flexDirection: 'row' as const, gap: 9,
     justifyContent: 'center' as const, alignItems: 'center' as const, paddingHorizontal: 14,
   };
   return StyleSheet.create({
     root: { flex: 1, backgroundColor: ui.bg },
     top: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 12, paddingTop: 6 },
-    icon: { width: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center' },
-    content: { flexGrow: 1, paddingHorizontal: 26, paddingTop: 16, paddingBottom: 68, justifyContent: 'center', alignItems: 'center' },
-    column: { width: '100%', maxWidth: 390, gap: 12 },
-    logo: { alignSelf: 'center', width: 92, height: 92, borderRadius: 23, borderColor: ui.border, borderWidth: StyleSheet.hairlineWidth, marginBottom: 10 },
-    heading: { textAlign: 'center', fontSize: 31, fontWeight: '700', letterSpacing: -0.9, color: ui.text },
-    hint: { textAlign: 'center', color: ui.textMuted, ...TYPOGRAPHY.body, marginBottom: 30 },
-    command: { ...TYPOGRAPHY.mono, fontSize: 15, color: ui.text },
+    icon: {
+      width: 42, minHeight: 42, alignItems: 'center', justifyContent: 'center',
+      borderRadius: RADIUS.pill, backgroundColor: ui.surfaceElevated, borderWidth: 1, borderColor: ui.borderDivider,
+    },
+    content: { flexGrow: 1, paddingHorizontal: 24, paddingTop: 16, paddingBottom: 64, justifyContent: 'center', alignItems: 'center' },
+    column: { width: '100%', maxWidth: 380, gap: 12 },
+    logo: {
+      alignSelf: 'center', width: 84, height: 84, borderRadius: 20,
+      borderColor: ui.border, borderWidth: 1, marginBottom: 8,
+    },
+    heading: { textAlign: 'center', fontSize: 28, fontWeight: '700', letterSpacing: -0.6, color: ui.text },
+    hint: { textAlign: 'center', color: ui.textMuted, ...TYPOGRAPHY.body, marginBottom: 24 },
+    command: { ...TYPOGRAPHY.mono, fontSize: 14, color: ui.accentText, fontWeight: '600' },
     primary: { ...action, backgroundColor: ui.primary },
-    secondary: { ...action, backgroundColor: ui.surfaceElevated },
-    textButton: { ...action, minHeight: 48 },
-    label: { fontSize: 16, fontWeight: '600', color: ui.text },
-    form: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, borderWidth: 1, borderColor: ui.borderStrong, borderRadius: 14 },
-    input: { flex: 1, minHeight: 50, fontSize: 16, paddingHorizontal: 8, color: ui.text },
-    preview: { aspectRatio: 1, width: '100%', borderRadius: 22, overflow: 'hidden', backgroundColor: ui.surfaceElevated, marginVertical: 12 },
+    secondary: {
+      ...action, backgroundColor: ui.surface, borderWidth: 1, borderColor: ui.borderStrong,
+      ...cardElevation(ui),
+    },
+    textButton: { ...action, minHeight: 44 },
+    label: { fontSize: 15.5, fontWeight: '600', color: ui.text },
+    form: {
+      flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8,
+      backgroundColor: ui.surface, borderWidth: 1, borderColor: ui.borderStrong, borderRadius: RADIUS.md,
+    },
+    input: { flex: 1, minHeight: 48, fontSize: 16, paddingHorizontal: 8, color: ui.text },
+    preview: {
+      aspectRatio: 1, width: '100%', borderRadius: RADIUS.xl, overflow: 'hidden',
+      backgroundColor: ui.surfaceElevated, borderWidth: 1, borderColor: ui.border, marginVertical: 12,
+    },
     error: { textAlign: 'center', ...TYPOGRAPHY.bodyMedium, color: ui.danger },
   });
 }

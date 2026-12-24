@@ -159,6 +159,32 @@ let usageRequestSeq = 0;
 let reconnectAttempts = 0;
 
 
+function sameHistoryEntry(a: HistoricalSessionEntry, b: HistoricalSessionEntry): boolean {
+  return (
+    a.agentId === b.agentId &&
+    a.resumeId === b.resumeId &&
+    a.title === b.title &&
+    a.cwd === b.cwd &&
+    a.updatedAt === b.updatedAt &&
+    a.externallyActive === b.externallyActive &&
+    a.observationId === b.observationId &&
+    a.observationBlock === b.observationBlock &&
+    a.agentActivity?.state === b.agentActivity?.state &&
+    a.agentActivity?.observedAt === b.agentActivity?.observedAt
+  );
+}
+
+function sameHistoryList(
+  prev: readonly HistoricalSessionEntry[] | undefined,
+  next: readonly HistoricalSessionEntry[],
+): boolean {
+  if (!prev || prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i++) {
+    if (!sameHistoryEntry(prev[i]!, next[i]!)) return false;
+  }
+  return true;
+}
+
 function isValidThemeMode(value: unknown): value is AppThemeMode {
   return value === 'system' || value === 'light' || value === 'dark';
 }
@@ -221,7 +247,8 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
     get().callRpc('host.ping', { clientSentAt: t0 }).then(() => {
       if (activeSocket !== ws || channel !== scope) return;
       missedHostProbes = 0;
-      set(s => ({ rttMs: Date.now() - t0, hostEpoch: s.hostEpoch + (foreground ? 1 : 0) }));
+      const nextRtt = Date.now() - t0;
+      set(s => (s.rttMs === nextRtt && !foreground ? s : { rttMs: nextRtt, hostEpoch: s.hostEpoch + (foreground ? 1 : 0) }));
     }).catch(() => {
       if (activeSocket !== ws || channel !== scope || AppState.currentState !== 'active') return;
       if (++missedHostProbes >= 2 || foreground) connectActiveHostSocket();
@@ -439,6 +466,9 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
       clearConnectionTimers();
       set({ relayConnected: false, hostOnline: false, rttMs: null, pendingEchoText: null });
       rejectAllPendingRpcs('连接已断开');
+      if (event.code === 1013 && event.reason === 'host_not_ready') {
+        set({ lastConnectionError: '电脑尚未连接到中继，请检查电脑上的宿主是否在线，手机会自动重试。' });
+      }
       const denied = event.code === 1008 && event.reason === 'mobile_unauthorized';
       authDenials = denied ? authDenials + 1 : 0;
       if (authDenials >= 2) {
@@ -545,20 +575,31 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
       const { sessionId, status, pendingApproval, lastLinePreview, memoryRssMb, exitCode } = frame.data;
       const snap = get().snapshot;
       const prevSession = snap?.sessions.find((s) => s.sessionId === sessionId);
-      if (snap) {
-        const nextSessions = snap.sessions.map((s) =>
-          s.sessionId === sessionId
-            ? {
-                ...s,
-                status,
-                pendingApproval,
-                lastLinePreview,
-                memoryRssMb: memoryRssMb ?? s.memoryRssMb,
-                ...(exitCode !== undefined ? { exitCode } : {}),
-              }
-            : s,
-        );
-        set({ snapshot: { ...snap, sessions: nextSessions } });
+      if (snap && prevSession) {
+        const nextExit = exitCode !== undefined ? exitCode : prevSession.exitCode;
+        const nextRss = memoryRssMb ?? prevSession.memoryRssMb;
+        const unchanged =
+          prevSession.status === status &&
+          prevSession.lastLinePreview === lastLinePreview &&
+          prevSession.memoryRssMb === nextRss &&
+          prevSession.exitCode === nextExit &&
+          prevSession.pendingApproval?.summary === pendingApproval?.summary &&
+          (prevSession.pendingApproval?.quickActions.length ?? 0) === (pendingApproval?.quickActions.length ?? 0);
+        if (!unchanged) {
+          const nextSessions = snap.sessions.map((s) =>
+            s.sessionId === sessionId
+              ? {
+                  ...s,
+                  status,
+                  pendingApproval,
+                  lastLinePreview,
+                  memoryRssMb: nextRss,
+                  ...(exitCode !== undefined ? { exitCode } : {}),
+                }
+              : s,
+          );
+          set({ snapshot: { ...snap, sessions: nextSessions } });
+        }
       }
       const host = get().activeHostId;
       if (prevSession && host && get().hostOnline && Date.now() - readyAt > 1500) {
@@ -974,10 +1015,13 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
 
       const pollingHost = get().activeHostId;
       const pollingChannel = channel;
+      const showLoading = !get().historyLoadedByAgent[agentId];
       const task = (async () => {
-        set((s) => ({
-          historyLoadingByAgent: { ...s.historyLoadingByAgent, [agentId]: true },
-        }));
+        if (showLoading) {
+          set((s) => (s.historyLoadingByAgent[agentId] ? s : {
+            historyLoadingByAgent: { ...s.historyLoadingByAgent, [agentId]: true },
+          }));
+        }
         try {
           const res = await get().callRpc<{ history: HistoricalSessionEntry[] }>('session.listByAgent', {
             agentId,
@@ -994,22 +1038,32 @@ export const useAgentMobileStore = create<MobileAppState>((set, get) => {
               getAgentAlertGate(agentId).ingest(`${pollingHost}/${pollingChannel.channelId}/${agentId}`, nextList),
             );
           }
-          set((s) => ({
-            historyByAgent: { ...s.historyByAgent, [agentId]: nextList },
-            historyLoadedByAgent: { ...s.historyLoadedByAgent, [agentId]: true },
-          }));
+          const state = get();
+          const alreadyLoaded = Boolean(state.historyLoadedByAgent[agentId]);
+          const listUnchanged = sameHistoryList(state.historyByAgent[agentId], nextList);
+          if (!listUnchanged || !alreadyLoaded) {
+            set((s) => ({
+              historyByAgent: listUnchanged ? s.historyByAgent : { ...s.historyByAgent, [agentId]: nextList },
+              historyLoadedByAgent: alreadyLoaded ? s.historyLoadedByAgent : { ...s.historyLoadedByAgent, [agentId]: true },
+            }));
+          }
         } catch {
           // Preserve resumable history, but never keep stale AGY observation grants.
           if (agentId === 'agy' && pollingHost === get().activeHostId && pollingChannel === channel) {
-            set(s => ({
-              historyByAgent: { ...s.historyByAgent, agy: (s.historyByAgent.agy ?? []).filter(h => !h.externallyActive) },
-            }));
+            const currentAgy = get().historyByAgent.agy ?? EMPTY_HISTORY_LIST;
+            if (currentAgy.some(h => h.externallyActive)) {
+              set(s => ({
+                historyByAgent: { ...s.historyByAgent, agy: (s.historyByAgent.agy ?? []).filter(h => !h.externallyActive) },
+              }));
+            }
           }
         } finally {
           inflightHistory.delete(agentId);
-          set((s) => ({
-            historyLoadingByAgent: { ...s.historyLoadingByAgent, [agentId]: false },
-          }));
+          if (get().historyLoadingByAgent[agentId]) {
+            set((s) => ({
+              historyLoadingByAgent: { ...s.historyLoadingByAgent, [agentId]: false },
+            }));
+          }
         }
       })();
       inflightHistory.set(agentId, task);

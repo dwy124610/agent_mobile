@@ -19,14 +19,13 @@ import {
 } from 'react-native-gesture-handler';
 import Animated, {
   useAnimatedStyle,
-  useReducedMotion,
   useSharedValue,
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { DURATION, EASE, SPRING } from '../../motion';
-import { SPACING, useAppTheme } from '../../theme';
+import { SPACING, useAppReducedMotion, useAppTheme } from '../../theme';
 
 export function Sheet({
   visible,
@@ -49,7 +48,7 @@ export function Sheet({
 }) {
   const { ui, isDark } = useAppTheme();
   const { height } = useWindowDimensions();
-  const reduced = useReducedMotion();
+  const reduced = useAppReducedMotion();
   const [mounted, setMounted] = useState(visible);
 
   const visibleRef = useRef(visible);
@@ -68,9 +67,9 @@ export function Sheet({
   }, []);
 
   const backdrop = useSharedValue(visible ? 1 : 0);
-  const translateY = useSharedValue(variant === 'bottom' ? (visible ? 0 : height) : 0);
+  const translateY = useSharedValue(variant === 'bottom' ? (visible ? 0 : Math.min(height, 420)) : 0);
   const drag = useSharedValue(0);
-  const centerScale = useSharedValue(variant === 'center' ? (visible ? 1 : 0.92) : 1);
+  const centerScale = useSharedValue(variant === 'center' ? (visible ? 1 : 0.97) : 1);
   const centerOpacity = useSharedValue(variant === 'center' ? (visible ? 1 : 0) : 1);
 
   useEffect(() => {
@@ -84,15 +83,15 @@ export function Sheet({
         centerOpacity.value = 1;
         return;
       }
-      backdrop.value = withTiming(1, { duration: DURATION.base, easing: EASE.out });
+      backdrop.value = withTiming(1, { duration: DURATION.modalEnter, easing: EASE.out });
       if (variant === 'bottom') {
-        translateY.value = height;
-        translateY.value = withSpring(0, SPRING.snappy);
+        translateY.value = Math.min(height, 420);
+        translateY.value = withTiming(0, { duration: DURATION.modalEnter, easing: EASE.fluid });
       } else {
-        centerScale.value = 0.92;
+        centerScale.value = 0.97;
         centerOpacity.value = 0;
-        centerScale.value = withSpring(1, SPRING.snappy);
-        centerOpacity.value = withTiming(1, { duration: DURATION.base, easing: EASE.out });
+        centerScale.value = withTiming(1, { duration: DURATION.modalEnter, easing: EASE.fluid });
+        centerOpacity.value = withTiming(1, { duration: DURATION.modalEnter, easing: EASE.out });
       }
       return;
     }
@@ -104,11 +103,12 @@ export function Sheet({
       return;
     }
 
-    backdrop.value = withTiming(0, { duration: 220, easing: EASE.standard });
+    /* yt-erp exit-faster-than-enter: 130ms crisp exit */
+    backdrop.value = withTiming(0, { duration: DURATION.exitFast, easing: EASE.leave });
     if (variant === 'bottom') {
       translateY.value = withTiming(
-        height,
-        { duration: 220, easing: EASE.standard },
+        Math.min(height, 420),
+        { duration: DURATION.exitFast, easing: EASE.leave },
         (finished) => {
           if (finished) {
             scheduleOnRN(finishClose);
@@ -116,10 +116,10 @@ export function Sheet({
         },
       );
     } else {
-      centerScale.value = withTiming(0.94, { duration: 180, easing: EASE.standard });
+      centerScale.value = withTiming(0.985, { duration: DURATION.exitFast, easing: EASE.leave });
       centerOpacity.value = withTiming(
         0,
-        { duration: 180, easing: EASE.standard },
+        { duration: DURATION.exitFast, easing: EASE.leave },
         (finished) => {
           if (finished) {
             scheduleOnRN(finishClose);
@@ -148,7 +148,7 @@ export function Sheet({
     },
     onDeactivate: (e) => {
       'worklet';
-      if (e.translationY > 120 || e.velocityY > 800) {
+      if (e.translationY > 110 || e.velocityY > 760) {
         scheduleOnRN(triggerClose);
       } else {
         drag.value = withSpring(0, SPRING.snappy);
@@ -177,6 +177,7 @@ export function Sheet({
   if (!mounted) return null;
 
   const isBottom = variant === 'bottom';
+  const useBlur = backdropKind === 'blur' && Platform.OS === 'ios';
 
   return (
     <Modal
@@ -189,12 +190,20 @@ export function Sheet({
     >
       <GestureHandlerRootView style={styles.root}>
         <Animated.View style={[StyleSheet.absoluteFill, backdropStyle]}>
-          {backdropKind === 'blur' && <BlurView
-            tint={isDark ? 'dark' : 'light'}
-            intensity={25}
-            style={StyleSheet.absoluteFill}
-          />}
-          <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: ui.scrim, opacity: backdropKind === 'quiet' ? 0.68 : 1 }]} />
+          {useBlur && (
+            <BlurView
+              tint={isDark ? 'dark' : 'light'}
+              intensity={18}
+              style={StyleSheet.absoluteFill}
+            />
+          )}
+          <View
+            pointerEvents="none"
+            style={[
+              StyleSheet.absoluteFill,
+              { backgroundColor: ui.scrim, opacity: backdropKind === 'quiet' ? 0.72 : 1 },
+            ]}
+          />
           <Pressable
             style={StyleSheet.absoluteFill}
             accessibilityLabel="关闭弹窗"
@@ -236,14 +245,14 @@ const styles = StyleSheet.create({
   centerAlign: { justifyContent: 'center', padding: SPACING.xl },
   curve: { borderCurve: 'continuous' },
   grabberArea: {
-    height: 28,
+    height: 24,
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: -4,
+    marginTop: 2,
   },
   grabber: {
-    width: 36,
-    height: 5,
-    borderRadius: 2.5,
+    width: 34,
+    height: 4,
+    borderRadius: 2,
   },
 });

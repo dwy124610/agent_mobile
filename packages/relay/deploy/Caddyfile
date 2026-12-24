@@ -1,5 +1,14 @@
 # Caddy 反向代理配置（自动签发 am.dyyrjj.xyz TLS 证书并支持长连接 WebSocket）
 am.dyyrjj.xyz {
     encode zstd gzip
+    request_body {
+        max_size 16KB
+    }
+    header {
+        X-Content-Type-Options nosniff
+        Referrer-Policy no-referrer
+        Cross-Origin-Resource-Policy same-origin
+        -Server
+    }
     reverse_proxy 127.0.0.1:8790
 }

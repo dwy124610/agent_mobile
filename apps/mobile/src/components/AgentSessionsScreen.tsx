@@ -1,7 +1,7 @@
 import { useAgentModels } from './useAgentModels';
 import { planModelArguments, withoutModelOptions } from '@agent-mobile/protocol';
 import { ModelRouteHint } from './ModelRoutingScreen';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator, Modal, KeyboardAvoidingView, Platform,
   Alert,
@@ -19,7 +19,6 @@ import {
 } from 'react-native';
 import Animated, {
   FadeOut,
-  LinearTransition,
 } from 'react-native-reanimated';
 import { cleanTerminalPreview } from '@agent-mobile/protocol';
 import type {
@@ -43,7 +42,7 @@ import {
   type HistoryTimeFilter,
 } from '../historyFilter';
 import { useStableSafeAreaInsets } from '../layoutHooks';
-import { enterUp, haptic } from '../motion';
+import { DURATION, enterUp, haptic } from '../motion';
 import { EMPTY_HISTORY_LIST, useAgentMobileStore } from '../store';
 import {
   RADIUS,
@@ -91,7 +90,9 @@ const observeReasons = {
   no_local_pane: ['找不到对应的本地 Orca 窗口', '此会话可能不是在本地 Orca 中运行，或窗口已关闭。不会打开其他终端。'],
 } as const;
 
-export function AgentSessionsScreen({
+const INITIAL_HISTORY_RENDER_COUNT = 40;
+
+export const AgentSessionsScreen = React.memo(function AgentSessionsScreen({
   agent,
   pageHeader,
   expandedSections,
@@ -187,7 +188,9 @@ export function AgentSessionsScreen({
 
   const [initialPrompt, setInitialPrompt] = useState('');
   const [historyQuery, setHistoryQuery] = useState('');
+  const deferredHistoryQuery = useDeferredValue(historyQuery);
   const [historyTimeFilter, setHistoryTimeFilter] = useState<HistoryTimeFilter>('all');
+  const [historyRenderLimit, setHistoryRenderLimit] = useState(INITIAL_HISTORY_RENDER_COUNT);
   const [showHistoryTimePicker, setShowHistoryTimePicker] = useState(false);
   const [historySearchFocused, setHistorySearchFocused] = useState(false);
   const [historyClockTick, setHistoryClockTick] = useState(() => Date.now());
@@ -196,8 +199,13 @@ export function AgentSessionsScreen({
   useEffect(() => {
     setHistoryQuery('');
     setHistoryTimeFilter('all');
+    setHistoryRenderLimit(INITIAL_HISTORY_RENDER_COUNT);
     setShowHistoryTimePicker(false);
   }, [scopeKey]);
+
+  useEffect(() => {
+    setHistoryRenderLimit(INITIAL_HISTORY_RENDER_COUNT);
+  }, [deferredHistoryQuery, historyTimeFilter]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => {
@@ -231,24 +239,38 @@ export function AgentSessionsScreen({
     }
   }, [scopeKey, isAllMode, historyAgentIdsKey, hostOnline, loadHistory]);
 
-  const activeSessions = (snapshot?.sessions ?? [])
-    .filter((s) => (isAllMode ? s.agentId !== 'shell' : s.agentId === agent.id) && isVisibleMobileSession(s))
-    .sort((a, b) =>
-      sessionSortWeight(getMobileSessionKind(a, completedMobileSessions)) -
-      sessionSortWeight(getMobileSessionKind(b, completedMobileSessions)) ||
-      (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0),
-    );
+  const activeSessions = useMemo(
+    () =>
+      (snapshot?.sessions ?? [])
+        .filter((s) => (isAllMode ? s.agentId !== 'shell' : s.agentId === agent.id) && isVisibleMobileSession(s))
+        .sort(
+          (a, b) =>
+            sessionSortWeight(getMobileSessionKind(a, completedMobileSessions)) -
+              sessionSortWeight(getMobileSessionKind(b, completedMobileSessions)) ||
+            (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0),
+        ),
+    [snapshot?.sessions, isAllMode, agent, completedMobileSessions],
+  );
   const activeResumeIds = useMemo(
     () => new Set(activeSessions.map((s) => s.resumeToken).filter((t): t is string => Boolean(t))),
     [activeSessions],
   );
-  const agentAccounts = (snapshot?.accounts ?? []).filter((a) => a.agentId === createAgent.id);
-  const defaultAccount = agentAccounts.find((a) => a.isDefaultActive) ?? agentAccounts[0];
-  const headerDefaultAccount = agent
-    ? (snapshot?.accounts ?? []).find((a) => a.agentId === agent.id && a.isDefaultActive) ??
-      (snapshot?.accounts ?? []).find((a) => a.agentId === agent.id)
-    : undefined;
-  const quotaBadges = agent ? getHomeQuotaBadges(headerDefaultAccount?.quotaWindows) : [];
+  const agentAccounts = useMemo(
+    () => (snapshot?.accounts ?? []).filter((a) => a.agentId === createAgent.id),
+    [snapshot?.accounts, createAgent.id],
+  );
+  const headerDefaultAccount = useMemo(
+    () =>
+      agent
+        ? (snapshot?.accounts ?? []).find((a) => a.agentId === agent.id && a.isDefaultActive) ??
+          (snapshot?.accounts ?? []).find((a) => a.agentId === agent.id)
+        : undefined,
+    [agent, snapshot?.accounts],
+  );
+  const quotaBadges = useMemo(
+    () => (agent ? getHomeQuotaBadges(headerDefaultAccount?.quotaWindows) : []),
+    [agent, headerDefaultAccount?.quotaWindows],
+  );
 
   const dedupedHistory = useMemo(
     () => history.filter((h) => !activeResumeIds.has(h.resumeId)),
@@ -321,29 +343,34 @@ export function AgentSessionsScreen({
         .sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0)),
     [dedupedHistory],
   );
-  const isHistoryFiltered = historyQuery.trim().length > 0 || historyTimeFilter !== 'all';
+  const isHistoryFiltered = deferredHistoryQuery.trim().length > 0 || historyTimeFilter !== 'all';
   const filteredHistorySessions = useMemo(
     () =>
       filterHistoricalSessions(pastHistorySessions, {
-        query: historyQuery,
+        query: deferredHistoryQuery,
         timeFilter: historyTimeFilter,
         agentShortLabel: agent?.shortLabel,
         resolveAgentLabel: isAllMode ? shortLabelFor : undefined,
         nowMs: Math.max(historyClockTick, Date.now()),
       }),
-    [pastHistorySessions, historyQuery, historyTimeFilter, agent, isAllMode, agentById, historyClockTick],
+    [pastHistorySessions, deferredHistoryQuery, historyTimeFilter, agent, isAllMode, agentById, historyClockTick],
   );
+  const visibleHistorySessions = useMemo(
+    () => filteredHistorySessions.slice(0, historyRenderLimit),
+    [filteredHistorySessions, historyRenderLimit],
+  );
+  const remainingHistoryCount = Math.max(0, filteredHistorySessions.length - visibleHistorySessions.length);
   const historyTimeCounts = useMemo(
     () =>
       showHistoryTimePicker
         ? countHistoricalSessionsByTime(pastHistorySessions, {
-            query: historyQuery,
+            query: deferredHistoryQuery,
             agentShortLabel: agent?.shortLabel,
             resolveAgentLabel: isAllMode ? shortLabelFor : undefined,
             nowMs: Math.max(historyClockTick, Date.now()),
           })
         : null,
-    [showHistoryTimePicker, pastHistorySessions, historyQuery, agent, isAllMode, agentById, historyClockTick],
+    [showHistoryTimePicker, pastHistorySessions, deferredHistoryQuery, agent, isAllMode, agentById, historyClockTick],
   );
   const selectedHistoryTimeOption = getHistoryTimeOption(historyTimeFilter);
 
@@ -691,21 +718,20 @@ export function AgentSessionsScreen({
             return (
               <Animated.View
                 key={sess.sessionId}
-                entering={enterUp(idx)}
-                exiting={FadeOut.duration(180)}
-                layout={LinearTransition.springify().damping(24).stiffness(220)}
+                entering={idx < 6 ? enterUp(idx) : undefined}
+                exiting={FadeOut.duration(DURATION.exitFast)}
               >
                 <PressableScale
                   testID={`mobile-session-card-${sess.sessionId}`}
                   style={[
                     styles.sessionCard,
-                    meta.accentBar && { borderLeftWidth: 4, borderLeftColor: meta.color },
+                    meta.accentBar && { borderLeftWidth: 3.5, borderLeftColor: meta.color },
                     isWaiting && styles.sessionCardWaiting,
-                    isAbnormal && { borderColor: ui.danger, borderWidth: 1 },
-                    isDone && { borderColor: ui.success, borderWidth: 1 },
+                    isAbnormal && { borderColor: ui.dangerBorder, borderWidth: 1 },
+                    isDone && { borderColor: ui.successBorder, borderWidth: 1 },
                   ]}
-                  scaleTo={0.98}
-                  activeOpacity={0.82}
+                  scaleTo={0.99}
+                  activeOpacity={0.86}
                   onPress={() => openSessionWorkspace(sess.sessionId)}
                 >
                   <View style={styles.cardHeaderRow}>
@@ -832,7 +858,7 @@ export function AgentSessionsScreen({
                 const kind = getDesktopSessionKind(h);
                 const meta = getStatusVisualMeta(kind, ui, { origin: 'desktop' });
                 return (
-                  <Animated.View key={`${h.agentId}:${h.resumeId}`} entering={enterUp(idx)}>
+                  <Animated.View key={`${h.agentId}:${h.resumeId}`} entering={idx < 6 ? enterUp(idx) : undefined}>
                     <PressableScale
                       testID={'observe-running-' + h.resumeId}
                       accessibilityRole="button" accessibilityLabel={'只读观察 ' + displayTitle}
@@ -864,7 +890,7 @@ export function AgentSessionsScreen({
                       style={[
                         styles.historyRow,
                         idx < externalActiveSessions.length - 1 && styles.historyRowDivider,
-                        meta.accentBar && { borderLeftWidth: 4, borderLeftColor: meta.color },
+                        meta.accentBar && { borderLeftWidth: 3.5, borderLeftColor: meta.color },
                       ]}
                     >
                       <View style={styles.historyContent}>
@@ -1030,21 +1056,21 @@ export function AgentSessionsScreen({
                   </View>
                 ) : (
                   <View style={styles.groupedCard}>
-                    {filteredHistorySessions.map((h, idx) => {
+                    {visibleHistorySessions.map((h, idx) => {
                       const rowAgentLabel = shortLabelFor(h.agentId);
                       const displayTitle = formatReadableSessionTitle(h.title, h.cwd, rowAgentLabel);
                       const projectLabel = formatProjectLabel(h.cwd);
                       const updatedLabel = formatLocalDateTime(h.updatedAt);
                       return (
-                        <Animated.View key={`${h.agentId}:${h.resumeId}`} entering={isHistoryFiltered ? undefined : enterUp(idx)}>
+                        <View key={`${h.agentId}:${h.resumeId}`}>
                           <PressableScale
                             testID={'history-row-' + h.resumeId}
-                            scaleTo={0.98}
+                            scaleTo={0.99}
                             style={[
                               styles.historyRow,
-                              idx < filteredHistorySessions.length - 1 && styles.historyRowDivider,
+                              (idx < visibleHistorySessions.length - 1 || remainingHistoryCount > 0) && styles.historyRowDivider,
                             ]}
-                            activeOpacity={0.75}
+                            activeOpacity={0.78}
                             onPress={() => handleResumeHistory(h, displayTitle)}
                           >
                             <View style={styles.historyContent}>
@@ -1053,7 +1079,7 @@ export function AgentSessionsScreen({
                               </Text>
                               <View style={styles.historyMetaRow}>
                                 {isAllMode && (
-                                  <View style={[styles.historyProjectChip, { backgroundColor: ui.primarySoft }]}>
+                                  <View style={[styles.historyProjectChip, { backgroundColor: ui.primarySoft, borderColor: ui.primaryBorder }]}>
                                     <AgentIcon id={h.agentId} size={11} />
                                     <Text style={[styles.historyProjectText, { color: ui.accentText, fontWeight: '600' }]} numberOfLines={1}>
                                       {rowAgentLabel}
@@ -1081,9 +1107,17 @@ export function AgentSessionsScreen({
                               )}
                             </View>
                           </PressableScale>
-                        </Animated.View>
+                        </View>
                       );
                     })}
+                    {remainingHistoryCount > 0 && (
+                      <PressableScale
+                        style={styles.loadMoreRow}
+                        onPress={() => setHistoryRenderLimit((n) => n + 50)}
+                      >
+                        <Text style={styles.loadMoreText}>展开更多历史（剩余 {remainingHistoryCount} 条）</Text>
+                      </PressableScale>
+                    )}
                   </View>
                 )}
               </>
@@ -1450,16 +1484,17 @@ export function AgentSessionsScreen({
 
     </View>
   );
-}
+});
 
 const createStyles = (ui: UiColors) =>
   StyleSheet.create({
     root: { flex: 1, backgroundColor: ui.bg },
     pageHeader: {
-      gap: 6,
+      gap: 8,
       marginBottom: SPACING.md,
+      paddingBottom: SPACING.sm,
       borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: ui.border,
+      borderBottomColor: ui.borderDivider,
     },
     headerTopRow: {
       flexDirection: 'row',
@@ -1479,16 +1514,16 @@ const createStyles = (ui: UiColors) =>
     pending: { ...TYPOGRAPHY.caption, fontWeight: '700', color: ui.onWarning, backgroundColor: ui.warning, paddingHorizontal: 5, borderRadius: 9, overflow: 'hidden' },
     readyDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: ui.success },
     agentPickerRow: {
-      flexDirection: 'row', alignItems: 'stretch', gap: SPACING.sm, paddingBottom: SPACING.xs,
+      flexDirection: 'row', alignItems: 'stretch', gap: SPACING.sm, paddingBottom: 2,
     },
-    agentPickerButton: { flex: 1, minWidth: 0 },
+    agentPickerButton: { flex: 1, minWidth: 0, justifyContent: 'space-between' },
     agentAlertDot: { width: 8, height: 8, borderRadius: 4, flexShrink: 0 },
     attentionStrip: {
       flexDirection: 'row',
       flexWrap: 'wrap',
       alignItems: 'center',
       gap: SPACING.xs,
-      paddingTop: SPACING.xs,
+      paddingTop: 2,
     },
     attentionPill: {
       flexDirection: 'row',
@@ -1499,7 +1534,7 @@ const createStyles = (ui: UiColors) =>
       borderRadius: RADIUS.pill,
       borderWidth: 1,
     },
-    attentionPillText: { fontSize: 12, fontWeight: '700' },
+    attentionPillText: { fontSize: 12, fontWeight: '700', fontVariant: ['tabular-nums'] },
     desktopTitleRow: {
       flexDirection: 'row',
       alignItems: 'flex-start',
@@ -1515,26 +1550,26 @@ const createStyles = (ui: UiColors) =>
       borderRadius: RADIUS.pill,
       flexShrink: 0,
     },
-    desktopStatusText: { fontSize: 11.5, fontWeight: '700' },
+    desktopStatusText: { fontSize: 11.5, fontWeight: '600' },
     quotaBadges: {
       flexDirection: 'row', alignItems: 'stretch', gap: SPACING.xs, maxWidth: '56%',
     },
     quotaBadgesStacked: { flexDirection: 'column' },
     quotaBadge: {
-      justifyContent: 'center', backgroundColor: ui.primarySoft, borderRadius: RADIUS.sm,
-      paddingVertical: SPACING.xs, paddingHorizontal: SPACING.sm, minWidth: 58, flexShrink: 1,
+      justifyContent: 'center', backgroundColor: ui.primarySoft, borderWidth: 1, borderColor: ui.primaryBorder,
+      borderRadius: RADIUS.sm, paddingVertical: SPACING.xs, paddingHorizontal: SPACING.sm, minWidth: 58, flexShrink: 1,
     },
     quotaBadgeLabel: { color: ui.textSecondary, fontSize: 11, fontWeight: '600' },
-    quotaBadgeValue: { color: ui.accentText, fontSize: 15, fontWeight: '700', fontVariant: ['tabular-nums'] },
+    quotaBadgeValue: { color: ui.accentText, fontSize: 14.5, fontWeight: '700', fontVariant: ['tabular-nums'] },
     outlineBtn: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 5,
       borderWidth: 1,
-      borderColor: ui.border,
-      backgroundColor: ui.surfaceElevated,
+      borderColor: ui.borderStrong,
+      backgroundColor: ui.surface,
       paddingHorizontal: 11,
-      minHeight: 44,
+      minHeight: 40,
       borderRadius: RADIUS.sm,
     },
     outlineBtnText: { color: ui.text, fontSize: 13, fontWeight: '600' },
@@ -1542,24 +1577,23 @@ const createStyles = (ui: UiColors) =>
       flexDirection: 'row',
       alignItems: 'center',
       gap: 5,
-      paddingHorizontal: 13,
-      minHeight: 44,
+      paddingHorizontal: 12,
+      minHeight: 40,
       borderRadius: RADIUS.sm,
     },
-    newBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
+    newBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
     scroll: { flex: 1 },
-    scrollContent: { padding: SPACING.lg, paddingBottom: 32 },
+    scrollContent: { paddingHorizontal: SPACING.lg, paddingTop: SPACING.xs, paddingBottom: 32 },
     pipelineCard: {
       backgroundColor: ui.primarySoft,
-      borderRadius: RADIUS.md,
+      borderRadius: RADIUS.lg,
       padding: SPACING.md,
-      marginBottom: SPACING.lg,
-      ...cardElevation(ui),
-      borderColor: ui.primary,
+      marginBottom: SPACING.md,
+      borderColor: ui.primaryBorder,
       borderWidth: 1,
     },
     pipeTitle: { color: ui.accentText, fontSize: 14, fontWeight: '700' },
-    pipeSub: { color: ui.textSecondary, fontSize: 12, marginTop: 3 },
+    pipeSub: { color: ui.textSecondary, fontSize: 12.5, marginTop: 3 },
     compactEmptyCard: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -1581,8 +1615,8 @@ const createStyles = (ui: UiColors) =>
       alignItems: 'center',
       gap: 5,
       paddingHorizontal: 12,
-      minHeight: 38,
-      borderRadius: RADIUS.md,
+      minHeight: 36,
+      borderRadius: RADIUS.sm,
       flexShrink: 0,
     },
     emptyHistoryBox: {
@@ -1596,13 +1630,13 @@ const createStyles = (ui: UiColors) =>
     sessionCard: {
       backgroundColor: ui.surface,
       borderRadius: RADIUS.lg,
-      padding: SPACING.lg,
-      marginBottom: SPACING.md,
+      padding: 14,
+      marginBottom: SPACING.sm,
       ...cardElevation(ui),
     },
     sessionCardWaiting: {
       borderWidth: 1,
-      borderColor: ui.warning,
+      borderColor: ui.warningBorder,
       backgroundColor: ui.warningSoft,
     },
     rowBetween: {
@@ -1623,7 +1657,7 @@ const createStyles = (ui: UiColors) =>
       alignItems: 'center',
       gap: 5,
       paddingHorizontal: 9,
-      paddingVertical: 4,
+      paddingVertical: 3,
       borderRadius: RADIUS.pill,
       flexShrink: 0,
     },
@@ -1638,9 +1672,11 @@ const createStyles = (ui: UiColors) =>
       alignItems: 'center',
       gap: 4,
       backgroundColor: ui.surfaceElevated,
-      paddingHorizontal: 8,
-      paddingVertical: 4,
-      borderRadius: 6,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: ui.borderDivider,
+      paddingHorizontal: 7,
+      paddingVertical: 3,
+      borderRadius: RADIUS.sm,
     },
     tagChipText: { flexShrink: 1, color: ui.textSecondary, fontSize: 12, fontWeight: '500' },
     sessionTimeText: {
@@ -1650,16 +1686,21 @@ const createStyles = (ui: UiColors) =>
     },
     previewMono: {
       ...TYPOGRAPHY.mono,
-      marginTop: SPACING.md,
+      marginTop: SPACING.sm,
       color: ui.codeText,
       backgroundColor: ui.codeBg,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: ui.borderDivider,
       paddingHorizontal: 10,
-      paddingVertical: 8,
+      paddingVertical: 7,
       borderRadius: RADIUS.sm,
       overflow: 'hidden',
     },
     cardFooter: {
       marginTop: SPACING.md,
+      paddingTop: SPACING.sm,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: ui.borderDivider,
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
@@ -1667,24 +1708,27 @@ const createStyles = (ui: UiColors) =>
     approveChip: {
       backgroundColor: ui.warning,
       paddingHorizontal: 12,
-      minHeight: 44,
+      minHeight: 38,
       borderRadius: RADIUS.sm,
       justifyContent: 'center',
     },
-    approveChipText: { color: ui.onWarning, fontSize: 13, fontWeight: '800' },
+    approveChipText: { color: ui.onWarning, fontSize: 13, fontWeight: '700' },
     cardActionBtn: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 4,
       paddingHorizontal: 10,
-      minHeight: 44,
+      minHeight: 38,
       borderRadius: RADIUS.sm,
       backgroundColor: ui.surfaceElevated,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: ui.borderDivider,
     },
     cardActionText: { color: ui.textSecondary, fontSize: 13, fontWeight: '600' },
     groupedCard: {
       backgroundColor: ui.surface,
       borderRadius: RADIUS.lg,
+      overflow: 'hidden',
       ...cardElevation(ui),
     },
     historyFilterRow: {
@@ -1696,7 +1740,7 @@ const createStyles = (ui: UiColors) =>
     historySearchBox: {
       flex: 1,
       minWidth: 0,
-      minHeight: 42,
+      minHeight: 40,
       flexDirection: 'row',
       alignItems: 'center',
       gap: 6,
@@ -1704,40 +1748,40 @@ const createStyles = (ui: UiColors) =>
       paddingRight: 6,
       borderRadius: RADIUS.sm,
       borderWidth: 1,
-      borderColor: ui.border,
+      borderColor: ui.borderStrong,
       backgroundColor: ui.surface,
     },
     historySearchInput: {
       flex: 1,
       minWidth: 0,
-      height: 40,
+      height: 38,
       paddingVertical: 0,
       paddingHorizontal: 0,
       color: ui.text,
       fontSize: 14,
     },
     historyClearBtn: {
-      width: 28,
-      height: 28,
-      borderRadius: 14,
+      width: 26,
+      height: 26,
+      borderRadius: 13,
       alignItems: 'center',
       justifyContent: 'center',
       backgroundColor: ui.surfaceElevated,
     },
     historyTimeBtn: {
       flexShrink: 0,
-      minHeight: 42,
+      minHeight: 40,
       flexDirection: 'row',
       alignItems: 'center',
       gap: 4,
       paddingHorizontal: 10,
       borderRadius: RADIUS.sm,
       borderWidth: 1,
-      borderColor: ui.border,
+      borderColor: ui.borderStrong,
       backgroundColor: ui.surface,
     },
     historyTimeBtnActive: {
-      borderColor: ui.primary,
+      borderColor: ui.primaryBorder,
       backgroundColor: ui.primarySoft,
     },
     historyTimeBtnText: {
@@ -1749,8 +1793,10 @@ const createStyles = (ui: UiColors) =>
       marginTop: SPACING.sm,
       paddingHorizontal: 12,
       minHeight: 34,
-      borderRadius: RADIUS.pill,
+      borderRadius: RADIUS.sm,
       backgroundColor: ui.primarySoft,
+      borderWidth: 1,
+      borderColor: ui.primaryBorder,
       alignItems: 'center',
       justifyContent: 'center',
     },
@@ -1762,36 +1808,38 @@ const createStyles = (ui: UiColors) =>
     historyRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      paddingHorizontal: SPACING.lg,
-      paddingVertical: 14,
+      paddingHorizontal: 14,
+      paddingVertical: 12,
       gap: SPACING.md,
     },
     historyRowDivider: {
       borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: ui.border,
+      borderBottomColor: ui.borderDivider,
     },
     historyContent: { flex: 1, minWidth: 0 },
     historyTitle: {
-      fontSize: 15,
+      fontSize: 14.5,
       fontWeight: '600',
-      lineHeight: 21,
+      lineHeight: 20,
       color: ui.text,
     },
     historyMetaRow: {
       flexDirection: 'row',
       alignItems: 'center',
       flexWrap: 'wrap',
-      gap: 8,
-      marginTop: 7,
+      gap: 6,
+      marginTop: 6,
     },
     historyProjectChip: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 4,
       backgroundColor: ui.surfaceElevated,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: ui.borderDivider,
       paddingHorizontal: 7,
       paddingVertical: 2,
-      borderRadius: 6,
+      borderRadius: RADIUS.sm,
       maxWidth: '60%',
     },
     historyProjectText: {
@@ -1809,14 +1857,28 @@ const createStyles = (ui: UiColors) =>
       flexDirection: 'row',
       gap: 3,
       backgroundColor: ui.primarySoft,
-      paddingHorizontal: 12,
-      minHeight: 34,
-      borderRadius: RADIUS.pill,
+      borderWidth: 1,
+      borderColor: ui.primaryBorder,
+      paddingHorizontal: 11,
+      minHeight: 32,
+      borderRadius: RADIUS.sm,
       alignItems: 'center',
       justifyContent: 'center',
       flexShrink: 0,
     },
-    resumeLink: { color: ui.accentText, fontSize: 13, fontWeight: '700' },
+    resumeLink: { color: ui.accentText, fontSize: 12.5, fontWeight: '600' },
+    loadMoreRow: {
+      minHeight: 44,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingVertical: 10,
+      backgroundColor: ui.surfaceSubtle,
+    },
+    loadMoreText: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: ui.accentText,
+    },
     modalSheet: {
       backgroundColor: ui.surface,
       borderTopLeftRadius: RADIUS.xl,
@@ -1824,10 +1886,10 @@ const createStyles = (ui: UiColors) =>
       paddingHorizontal: SPACING.xl,
       paddingTop: 4,
       paddingBottom: SPACING.xl,
-      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopWidth: 1,
       borderColor: ui.border,
     },
-    modalTitle: { ...TYPOGRAPHY.cardTitle, fontSize: 18, color: ui.text },
+    modalTitle: { ...TYPOGRAPHY.cardTitle, fontSize: 17, color: ui.text },
     modalCloseBtn: {
       width: 32,
       minHeight: 44,
@@ -1838,39 +1900,39 @@ const createStyles = (ui: UiColors) =>
     fieldLabel: {
       ...TYPOGRAPHY.caption,
       color: ui.textMuted,
-      fontWeight: '700',
+      fontWeight: '600',
       marginTop: SPACING.md,
       marginBottom: 6,
     },
     switchLabel: { ...TYPOGRAPHY.bodyMedium, color: ui.text },
     modalInput: {
-      backgroundColor: ui.bg,
-      borderColor: ui.border,
+      backgroundColor: ui.surface,
+      borderColor: ui.borderStrong,
       borderWidth: 1,
-      borderRadius: RADIUS.md,
+      borderRadius: RADIUS.sm,
       paddingHorizontal: SPACING.md,
       paddingVertical: 10,
       color: ui.text,
-      fontSize: 14,
+      fontSize: 15,
     },
     dirChip: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 5,
-      backgroundColor: ui.bg,
-      borderColor: ui.border,
+      backgroundColor: ui.surface,
+      borderColor: ui.borderStrong,
       borderWidth: 1,
       paddingHorizontal: 10,
-      height: 34,
+      height: 36,
       borderRadius: RADIUS.sm,
     },
     dirChipText: { color: ui.text, fontSize: 13, fontWeight: '500' },
     dropdownTrigger: {
       minHeight: 42,
-      borderRadius: RADIUS.md,
+      borderRadius: RADIUS.sm,
       borderWidth: 1,
-      borderColor: ui.border,
-      backgroundColor: ui.bg,
+      borderColor: ui.borderStrong,
+      backgroundColor: ui.surface,
       paddingHorizontal: 12,
       flexDirection: 'row',
       alignItems: 'center',
@@ -1879,7 +1941,7 @@ const createStyles = (ui: UiColors) =>
     dropdownTriggerText: { fontSize: 14, color: ui.text, fontWeight: '500', flex: 1 },
     dropdownMenu: {
       marginTop: 6,
-      backgroundColor: ui.bg,
+      backgroundColor: ui.surface,
       borderRadius: RADIUS.md,
       borderWidth: 1,
       borderColor: ui.border,
@@ -1897,7 +1959,7 @@ const createStyles = (ui: UiColors) =>
       gap: 8,
     },
     dropdownItemTitle: { fontSize: 13.5, color: ui.text, fontWeight: '500' },
-    dropdownItemDesc: { fontSize: 11.5, color: ui.textMuted, marginTop: 2 },
+    dropdownItemDesc: { fontSize: 12, color: ui.textMuted, marginTop: 2 },
     modalActions: {
       flexDirection: 'row',
       gap: SPACING.sm,
@@ -1905,15 +1967,17 @@ const createStyles = (ui: UiColors) =>
     },
     cancelBtn: {
       flex: 1,
-      height: 46,
+      height: 44,
       borderRadius: RADIUS.md,
-      backgroundColor: ui.surfaceElevated,
+      backgroundColor: ui.surface,
+      borderWidth: 1,
+      borderColor: ui.borderStrong,
       alignItems: 'center',
       justifyContent: 'center',
     },
     confirmBtn: {
       flex: 1.5,
-      height: 46,
+      height: 44,
       borderRadius: RADIUS.md,
       backgroundColor: ui.primary,
       alignItems: 'center',

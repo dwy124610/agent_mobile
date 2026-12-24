@@ -22,11 +22,19 @@ describe('mobile pairing', () => {
   });
 
   test('preserves private relay choices and rejects invalid scans without sending a request', async () => {
-    for (const value of ['192.168.0.3:8790', 'wss://relay.example.com:8443', DEFAULT_RELAY_DOMAIN]) {
+    for (const value of ['192.168.0.3:8790', 'ws://172.20.10.3:18790', 'ws://127.0.0.1:48799', 'wss://relay.example.com:8443', DEFAULT_RELAY_DOMAIN]) {
       expect(migrateRelayEndpoint(value)).toBe(value);
     }
     expect(migrateRelayEndpoint('am.dyyrjj.xyz')).toBe(DEFAULT_RELAY_DOMAIN);
-    expect(readPairingCode(makeCode()).endpoint.wsBase).toBe('ws://121.41.12.23:8790');
+    expect(migrateRelayEndpoint('http://121.41.12.23:8790')).toBe(DEFAULT_RELAY_DOMAIN);
+    const legacy = new URL(makeCode());
+    for (const relay of ['http://121.41.12.23:8790', 'ws://121.41.12.23:8790']) {
+      legacy.searchParams.set('relay', relay);
+      const { payload, endpoint } = readPairingCode(legacy.toString());
+      expect(payload.relay).toBe(DEFAULT_RELAY_DOMAIN);
+      expect(endpoint.wsBase).toBe('wss://121.41.12.23:8790');
+    }
+    expect(readPairingCode(makeCode()).endpoint.wsBase).toBe('wss://121.41.12.23:8790');
     let invoked = false;
     await expect(claimHost('agent-mobile://pair?v=1', 'phone', defaultRandomBytes, async () => {
       invoked = true;
@@ -103,9 +111,17 @@ test('the terminal follows the effective app appearance unless pinned', () => {
     expect(resolveTerminalPalette('tokyo_night', isDark).isDark).toBe(true);
     expect(resolveTerminalPalette('clean_light', isDark).isDark).toBe(false);
   }
-  expect(resolveUiPalette('light', 'dark').isDark).toBe(false);
-  expect(resolveUiPalette('light', 'dark').bg).toBe('#F2F2F7');
-  expect(resolveUiPalette('dark', 'light').isDark).toBe(true);
+  const light = resolveUiPalette('light', 'dark');
+  const dark = resolveUiPalette('dark', 'light');
+  expect(light.isDark).toBe(false);
+  expect(light.bg).toBe('#FFFFFF');
+  expect(light.surface).toBe('#FFFFFF');
+  expect(light.border).toBe('#DCE3EE');
+  expect(light.primary).toBe('#1D5BFF');
+  expect(dark.isDark).toBe(true);
+  expect(dark.bg).toBe('#0B1120');
+  expect(dark.surface).toBe('#101829');
+  expect(dark.border).toBe('#1F2D45');
 });
 
 test('formats readable session titles, project labels, and local timestamps cleanly', () => {

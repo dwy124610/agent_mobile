@@ -2,14 +2,19 @@ import React, { useEffect } from 'react';
 import type { StyleProp, ViewStyle } from 'react-native';
 import Animated, {
   useAnimatedStyle,
-  useReducedMotion,
   useSharedValue,
   withDelay,
   withTiming,
 } from 'react-native-reanimated';
-import { EASE } from '../../motion';
+import { DURATION, EASE } from '../../motion';
+import { useAppReducedMotion } from '../../theme';
 
-export function AnimatedBar({
+/**
+ * GPU-composited progress / chart bar:
+ * Layout size is fixed once from `percent`, while animation runs strictly via GPU
+ * scaleX / scaleY with transformOrigin so zero Yoga layout passes occur per frame.
+ */
+export const AnimatedBar = React.memo(function AnimatedBar({
   percent,
   color,
   style,
@@ -22,24 +27,31 @@ export function AnimatedBar({
   delay?: number;
   axis?: 'width' | 'height';
 }) {
-  const reduced = useReducedMotion();
+  const reduced = useAppReducedMotion();
   const target = Math.min(100, Math.max(0, percent));
-  const v = useSharedValue(reduced ? target : 0);
+  const progress = useSharedValue(reduced ? 1 : 0.02);
 
   useEffect(() => {
     if (reduced) {
-      v.value = target;
+      progress.value = 1;
       return;
     }
-    const anim = withTiming(target, { duration: 700, easing: EASE.out });
-    v.value = delay > 0 ? withDelay(delay, anim) : anim;
-  }, [target, delay, reduced, v]);
+    const cappedDelay = Math.min(delay, 125);
+    const anim = withTiming(1, { duration: DURATION.slow, easing: EASE.out });
+    progress.value = cappedDelay > 0 ? withDelay(cappedDelay, anim) : anim;
+  }, [target, delay, reduced, progress]);
 
   const animStyle = useAnimatedStyle(() => {
     'worklet';
-    const pct = `${v.value}%` as `${number}%`;
-    return axis === 'height' ? { height: pct } : { width: pct };
+    return axis === 'height'
+      ? { transform: [{ scaleY: progress.value }] }
+      : { transform: [{ scaleX: progress.value }] };
   }, [axis]);
 
-  return <Animated.View style={[style, { backgroundColor: color }, animStyle]} />;
-}
+  const sizeStyle: ViewStyle =
+    axis === 'height'
+      ? { height: `${target}%` as `${number}%`, transformOrigin: 'bottom' }
+      : { width: `${target}%` as `${number}%`, transformOrigin: 'left' };
+
+  return <Animated.View style={[style, sizeStyle, { backgroundColor: color }, animStyle]} />;
+});

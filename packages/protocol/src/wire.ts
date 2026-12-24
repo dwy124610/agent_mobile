@@ -2,7 +2,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { hex } from '@scure/base';
 import { z } from 'zod';
 
-export const DEFAULT_RELAY_DOMAIN = 'http://121.41.12.23:8790';
+export const DEFAULT_RELAY_DOMAIN = 'https://121.41.12.23:8790';
 export const DEFAULT_RELAY_ENDPOINT = DEFAULT_RELAY_DOMAIN;
 export const PAIR_DEEP_LINK_SCHEME = 'agent-mobile';
 export const MAX_ENVELOPE_BYTES = 1_572_864;
@@ -48,7 +48,6 @@ const RETIRED_DEFAULT_HASHES = new Set([
   'b3db80e20b4b29aef91f1d55b0ad161621f68b997f33cbe4f24bcd32fbe430e1', // 1.0.1 retired domain
 ]);
 const RETIRED_DEFAULT_HOSTS = new Set(['am.dyyrjj.xyz']);
-
 // Match only retired official defaults. Never migrate private servers or nonstandard ports.
 export function migrateRelayEndpoint(endpoint: string): string {
   const name = endpoint
@@ -59,6 +58,8 @@ export function migrateRelayEndpoint(endpoint: string): string {
     .replace(/:443$/, '');
   if (
     RETIRED_DEFAULT_HOSTS.has(name) ||
+    // The former HTTP/WS default kept the same IP and port when it moved to TLS.
+    name === '121.41.12.23:8790' ||
     RETIRED_DEFAULT_HASHES.has(hex.encode(sha256(new TextEncoder().encode(name))))
   ) {
     return DEFAULT_RELAY_DOMAIN;

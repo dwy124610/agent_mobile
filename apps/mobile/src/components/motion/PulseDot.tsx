@@ -3,18 +3,18 @@ import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import Animated, {
   cancelAnimation,
   useAnimatedStyle,
-  useReducedMotion,
   useSharedValue,
   withRepeat,
   withTiming,
 } from 'react-native-reanimated';
 import { EASE } from '../../motion';
+import { useAppReducedMotion } from '../../theme';
 
-export function PulseDot({
+export const PulseDot = React.memo(function PulseDot({
   color,
   size = 8,
   active = true,
-  ringScale = 2.4,
+  ringScale = 2.2,
   style,
 }: {
   color: string;
@@ -23,7 +23,7 @@ export function PulseDot({
   ringScale?: number;
   style?: StyleProp<ViewStyle>;
 }) {
-  const reduced = useReducedMotion();
+  const reduced = useAppReducedMotion();
   const scale = useSharedValue(1);
   const ringOpacity = useSharedValue(0);
   const showPulse = active && !reduced;
@@ -37,14 +37,14 @@ export function PulseDot({
       return;
     }
     scale.value = 1;
-    ringOpacity.value = 0.45;
+    ringOpacity.value = 0.42;
     scale.value = withRepeat(
-      withTiming(ringScale, { duration: 1600, easing: EASE.out }),
+      withTiming(ringScale, { duration: 1800, easing: EASE.out }),
       -1,
       false,
     );
     ringOpacity.value = withRepeat(
-      withTiming(0, { duration: 1600, easing: EASE.out }),
+      withTiming(0, { duration: 1800, easing: EASE.out }),
       -1,
       false,
     );
@@ -89,7 +89,7 @@ export function PulseDot({
       />
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   wrap: {

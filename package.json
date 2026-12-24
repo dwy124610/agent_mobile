@@ -23,6 +23,7 @@
     "test:browser": "bun scripts/browser-smoke.mjs",
     "test:public": "AM_TEST_PUBLIC=1 bun test scripts/harness-e2e.test.ts",
     "test:simulator": "bun scripts/simulator-smoke.ts",
+    "relay:entitlement": "bun scripts/set-relay-entitlement.ts",
     "release:stage": "sh scripts/stage-release.sh"
   },
   "devDependencies": {

@@ -1,5 +1,17 @@
 # 安装包发布与中继部署
 
+## 2026-12-22 存量连接迁移修复
+
+移动端和宿主会把旧官方 `http://121.41.12.23:8790` 自动迁移到当前 HTTPS/WSS 中继。连接等待页已移除“模型路由”按钮。本机宿主已安装本地 `agent-mobile-host-1.0.29.tgz` 并确认中继在线。
+
+Android 1.0.25（22）仅完成本机 Gradle 构建，当前产物使用 Expo debug 证书，不能作为分发包。iOS build 28 因本机没有 App Store Connect 账户和 provisioning profile 未完成 Archive。TestFlight 1.0.25（27）保持原状态，未将其标记为包含本轮修复。下载页已刷新为无可校验 Android 包，避免把旧包显示成新修复版本。
+
+## 当前 IP:端口发布记录
+
+当前移动端为 `1.0.25`。Android `versionCode=21` 的正式签名 APK 已生成并记录在 `docs/MOBILE-LOCAL-STATUS.md`。iOS build `27` 已上传 App Store Connect 并核实为 `VALID`、未过期，版本仍保持 `PREPARE_FOR_SUBMISSION`。
+
+公网中继使用 `https://121.41.12.23:8790`，不使用域名。中继内置 TLS 证书的 SAN 必须包含该 IP，客户端使用 `https://IP:端口` 和 `wss://IP:端口`。当前 Apple 服务端校验使用 App Store Connect App ID `6848520626`，不要把订阅 Apple ID `6850144446` 填入 `AM_APPLE_APP_ID`。
+
 ## 分发范围
 
 宿主使用独立清单 `distribution/package.json`，包名为 `agent-mobile-host`。仓库根及 Bun 工作区仍是私有包。默认中继仍保持兼容，原 `am.dyyrjj.xyz` 配置会自动迁移，当前状态见[验收报告](VERIFICATION.md)。该版本未提交到公共 npm registry。
@@ -43,7 +55,8 @@ am start
 
 - `/var/www/agent-mobile/` 对应 `dist/release/`。先上传版本化压缩包与 SHA-256，在目标机执行 `sha256sum -c <文件名>.sha256`，再原子替换 `style.css`、`site.js`、`index.html`。回滚时恢复旧静态入口文件即可。
 - `/opt/agent_mobile/relay.js` 对应 `packages/relay/dist/relay.js`。Linux x64 运行时通过 `npm install --prefix /opt/agent_mobile/runtime --ignore-scripts @oven/bun-linux-x64@1.4.5` 安装。其他架构需要修改 systemd 中的执行路径。
-- `packages/relay/deploy/agent-mobile-relay.service` 使用动态低权限用户，在 `现有中继服务器` 上直接监听 `0.0.0.0:8790`（环境变量 `AM_RELAY_HOST=0.0.0.0`、`AM_RELAY_PORT=8790`、`AM_SITE_DIR=/var/www/agent-mobile`），不占用该机 80/443 端口的既有 ERP 服务。需要在阿里云安全组与本机防火墙放行 TCP `8790`。更新前保存旧 bundle 和服务定义，配置变更后执行 `systemctl daemon-reload`。切换构建后重启 `agent-mobile-relay` 并检查健康状态。若失败，恢复旧版本、重启并复测。重启会清空中继内存中的未使用配对码，已授权设备由宿主重连后恢复。
+- `packages/relay/deploy/agent-mobile-relay.service` 使用动态低权限用户，在 `现有中继服务器` 上只监听 `127.0.0.1:8790`（环境变量 `AM_RELAY_HOST=127.0.0.1`、`AM_RELAY_PORT=8790`、`AM_SITE_DIR=/var/www/agent-mobile`），公网只通过 Caddy/Nginx 的 TLS 入口访问。不要向公网或云安全组开放 TCP `8790`。更新前保存旧 bundle 和服务定义，配置变更后执行 `systemctl daemon-reload`。切换构建后重启 `agent-mobile-relay` 并检查健康状态。若失败，恢复旧版本、重启并复测。重启会清空中继内存中的未使用配对码，已授权设备由宿主重连后恢复。
+- 如果产品选择无域名的 IP:端口模式，使用中继内置 TLS，并设置 `AM_RELAY_HOST=0.0.0.0`、`AM_RELAY_PORT=<端口>`、`AM_RELAY_TLS_CERT=<证书>`、`AM_RELAY_TLS_KEY=<私钥>`。证书 SAN 必须包含客户端访问的 IP，移动端地址使用 `https://IP:端口`。没有有效证书时只允许局域网或 VPN 访问，不能把公网明文端口当成正式会员服务入口。
 - 生产主机复用现有 SNI 分流。仅为 `am.dyyrjj.xyz` 增加到 `127.0.0.1:10460` 的映射。该端口由 `packages/relay/deploy/nginx-am.dyyrjj.xyz.conf` 处理，独立部署时按环境改为 443。HTTP-01 使用 `http-acme.conf`。证书续期通过 acme.sh 安装证书钩子执行 `nginx -t` 及 reload。变更路由前保留旧配置，验证失败时恢复并重新校验。私钥和 SSH 配置只放在服务器或本地运维环境。
 - 管理页仅通过用户电脑上的 `am open` 访问。不要在公网代理 45880，也不要上传 `~/.config/agent-mobile`、`~/.local/share/agent-mobile` 或个人终端记录。
 

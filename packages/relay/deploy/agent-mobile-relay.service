@@ -8,15 +8,27 @@ Type=simple
 DynamicUser=yes
 WorkingDirectory=/opt/agent_mobile
 Environment=NODE_ENV=production
-Environment=AM_RELAY_HOST=0.0.0.0
+# Keep the public relay process off the network. Caddy/Nginx is the only ingress.
+Environment=AM_RELAY_HOST=127.0.0.1
 Environment=AM_RELAY_PORT=8790
 Environment=AM_SITE_DIR=/var/www/agent-mobile
+Environment=AM_RELAY_TRUST_PROXY=1
+Environment=AM_RELAY_MAX_ROOMS=4096
+Environment=AM_RELAY_MAX_SOCKETS_PER_CLIENT=64
+Environment=AM_RELAY_PAIR_CLAIMS_PER_MINUTE=12
+Environment=AM_RELAY_WS_HANDSHAKES_PER_MINUTE=120
+Environment=AM_RELAY_MAX_PENDING_CLAIMS=4
+Environment=AM_RELAY_ENTITLEMENTS_FILE=/etc/agent-mobile/entitlements.json
+Environment=AM_RELAY_DEFAULT_PLAN=free
+Environment=AM_RELAY_FREE_DEVICE_LIMIT=1
+Environment=AM_RELAY_PAID_DEVICE_LIMIT=3
 ExecStart=/opt/agent_mobile/runtime/node_modules/@oven/bun-linux-x64/bin/bun /opt/agent_mobile/relay.js
 Restart=on-failure
 RestartSec=3
 LimitNOFILE=65535
 NoNewPrivileges=yes
 ProtectSystem=strict
+ReadWritePaths=/etc/agent-mobile
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

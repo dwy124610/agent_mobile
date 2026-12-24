@@ -1,7 +1,6 @@
 import React, { useCallback } from 'react';
 import {
   Pressable,
-  StyleSheet,
   type GestureResponderEvent,
   type PressableProps,
   type StyleProp,
@@ -9,12 +8,11 @@ import {
 } from 'react-native';
 import Animated, {
   useAnimatedStyle,
-  useReducedMotion,
   useSharedValue,
-  withSpring,
   withTiming,
 } from 'react-native-reanimated';
-import { SPRING, haptic as hapticApi } from '../../motion';
+import { DURATION, EASE, haptic as hapticApi } from '../../motion';
+import { useAppReducedMotion } from '../../theme';
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
@@ -27,10 +25,16 @@ export type PressableScaleProps = Omit<PressableProps, 'style'> & {
   haptic?: HapticKind;
 };
 
-export function PressableScale({
+/**
+ * Ultra-lightweight UI-thread press surface:
+ * - Zero StyleSheet.flatten() allocations per render
+ * - Reads reduced-motion from root context (0 per-button subscriptions)
+ * - yt-erp 80ms crisp press feedback (default scale 0.98)
+ */
+export const PressableScale = React.memo(function PressableScale({
   style,
-  activeOpacity = 0.9,
-  scaleTo = 0.96,
+  activeOpacity = 0.88,
+  scaleTo = 0.98,
   haptic,
   disabled,
   onPress,
@@ -38,21 +42,20 @@ export function PressableScale({
   onPressOut,
   ...rest
 }: PressableScaleProps) {
-  const reduced = useReducedMotion();
+  const reduced = useAppReducedMotion();
   const scale = useSharedValue(1);
   const pressOpacity = useSharedValue(1);
-  const noFeedback = activeOpacity === 1;
-
-  const flat = StyleSheet.flatten(style);
-  const baseOpacity = typeof flat?.opacity === 'number' ? flat.opacity : 1;
+  const noFeedback = activeOpacity === 1 && scaleTo === 1;
 
   const handlePressIn = useCallback(
     (e: GestureResponderEvent) => {
       if (!noFeedback && !disabled) {
-        if (!reduced) {
-          scale.value = withSpring(scaleTo, SPRING.press);
+        if (!reduced && scaleTo !== 1) {
+          scale.value = withTiming(scaleTo, { duration: DURATION.press, easing: EASE.standard });
         }
-        pressOpacity.value = withTiming(activeOpacity, { duration: 90 });
+        if (activeOpacity !== 1) {
+          pressOpacity.value = withTiming(activeOpacity, { duration: DURATION.press, easing: EASE.standard });
+        }
       }
       onPressIn?.(e);
     },
@@ -62,14 +65,16 @@ export function PressableScale({
   const handlePressOut = useCallback(
     (e: GestureResponderEvent) => {
       if (!noFeedback) {
-        if (!reduced) {
-          scale.value = withSpring(1, SPRING.press);
+        if (!reduced && scaleTo !== 1) {
+          scale.value = withTiming(1, { duration: DURATION.micro, easing: EASE.out });
         }
-        pressOpacity.value = withTiming(1, { duration: 140 });
+        if (activeOpacity !== 1) {
+          pressOpacity.value = withTiming(1, { duration: DURATION.micro, easing: EASE.out });
+        }
       }
       onPressOut?.(e);
     },
-    [noFeedback, reduced, scale, pressOpacity, onPressOut],
+    [noFeedback, reduced, scale, scaleTo, pressOpacity, activeOpacity, onPressOut],
   );
 
   const handlePress = useCallback(
@@ -87,9 +92,9 @@ export function PressableScale({
     if (noFeedback) return {};
     return {
       transform: [{ scale: scale.value }],
-      opacity: baseOpacity * pressOpacity.value,
+      opacity: pressOpacity.value,
     };
-  }, [noFeedback, baseOpacity]);
+  }, [noFeedback]);
 
   return (
     <AnimatedPressable
@@ -101,4 +106,4 @@ export function PressableScale({
       style={[style, animatedStyle]}
     />
   );
-}
+});

@@ -66,12 +66,12 @@ export const TERMINAL_THEMES: Record<TerminalThemeId, TerminalPalette> = {
     name: 'Clean Light',
     isDark: false,
     bg: '#FFFFFF',
-    fg: '#1E293B',
-    cursor: '#2563EB',
-    selection: 'rgba(37,99,235,0.18)',
+    fg: '#0F172A',
+    cursor: '#1D5BFF',
+    selection: 'rgba(29,91,255,0.16)',
     ansi: [
-      '#1E293B', '#DC2626', '#16A34A', '#CA8A04', '#2563EB', '#9333EA', '#0891B2', '#64748B',
-      '#475569', '#EF4444', '#22C55E', '#EAB308', '#3B82F6', '#A855F7', '#06B6D4', '#0F172A',
+      '#0F172A', '#DC2626', '#16A34A', '#CA8A04', '#1D5BFF', '#7C3AED', '#0891B2', '#64748B',
+      '#475569', '#EF4444', '#22C55E', '#EAB308', '#3B82F6', '#9333EA', '#06B6D4', '#0F172A',
     ],
   },
   solarized_light: {
@@ -94,21 +94,27 @@ export interface UiColors {
   bg: string;
   surface: string;
   surfaceElevated: string;
+  surfaceSubtle: string;
   border: string;
+  borderDivider: string;
   borderStrong: string;
   text: string;
   textSecondary: string;
   textMuted: string;
   primary: string;
   primarySoft: string;
+  primaryBorder: string;
   onPrimary: string;
   success: string;
   successSoft: string;
+  successBorder: string;
   warning: string;
   warningSoft: string;
+  warningBorder: string;
   onWarning: string;
   danger: string;
   dangerSoft: string;
+  dangerBorder: string;
   codeBg: string;
   codeText: string;
   scrim: string;
@@ -121,68 +127,89 @@ export interface UiColors {
   accentText: string;
 }
 
+/**
+ * Cool Slate Deep Navy companion palette (mirrors yt-erp's deep navy chrome):
+ * Low-step tonal layering so dark cards integrate smoothly into the canvas without stark contrast jumps.
+ */
 export const DARK_UI: UiColors = {
   isDark: true,
-  bg: '#000000',
-  surface: '#1C1C1E',
-  surfaceElevated: '#2C2C2E',
-  border: '#38383A',
-  borderStrong: '#48484A',
-  text: '#F5F5F7',
-  textSecondary: '#D1D1D6',
-  textMuted: '#98989F',
-  primary: '#0071E3',
-  primarySoft: 'rgba(10,132,255,0.18)',
+  bg: '#0B1120',
+  surface: '#101829',
+  surfaceElevated: '#172236',
+  surfaceSubtle: '#0E1627',
+  border: '#1F2D45',
+  borderDivider: '#192438',
+  borderStrong: '#2E3F5C',
+  text: '#F1F5F9',
+  textSecondary: '#CBD5E1',
+  textMuted: '#94A3B8',
+  primary: '#3B82F6',
+  primarySoft: 'rgba(59,130,246,0.16)',
+  primaryBorder: 'rgba(96,165,250,0.34)',
   onPrimary: '#FFFFFF',
-  success: '#30D158',
-  successSoft: 'rgba(48,209,88,0.16)',
-  warning: '#FF9F0A',
-  warningSoft: 'rgba(255,159,10,0.16)',
-  onWarning: '#000000',
-  danger: '#FF6961',
-  dangerSoft: 'rgba(255,69,58,0.16)',
-  codeBg: '#0A0A0C',
-  codeText: '#E5E5EA',
-  scrim: 'rgba(0,0,0,0.45)',
-  tabBarBg: '#0E0E10',
-  tabActiveBg: 'rgba(10,132,255,0.20)',
+  success: '#34D399',
+  successSoft: 'rgba(52,211,153,0.14)',
+  successBorder: 'rgba(52,211,153,0.32)',
+  warning: '#FBBF24',
+  warningSoft: 'rgba(251,191,36,0.14)',
+  warningBorder: 'rgba(251,191,36,0.32)',
+  onWarning: '#0F172A',
+  danger: '#FB7185',
+  dangerSoft: 'rgba(251,113,133,0.14)',
+  dangerBorder: 'rgba(251,113,133,0.32)',
+  codeBg: '#080D19',
+  codeText: '#E2E8F0',
+  scrim: 'rgba(2,6,23,0.54)',
+  tabBarBg: '#0E1627',
+  tabActiveBg: 'rgba(59,130,246,0.18)',
   diffAddBg: 'rgba(16,185,129,0.18)',
   diffAddText: '#6EE7B7',
-  diffDelBg: 'rgba(239,68,68,0.18)',
-  diffDelText: '#FCA5A5',
-  accentText: '#4DA3FF',
+  diffDelBg: 'rgba(244,63,94,0.18)',
+  diffDelText: '#FDA4AF',
+  accentText: '#60A5FA',
 };
 
+/**
+ * yt-erp Cool Slate + Royal Cobalt Light Palette:
+ * Pure white unified canvas (#FFFFFF) + white hairline-bordered cards (#DCE3EE) + micro elevation.
+ * Subtle slate tint (#F4F7FB) reserved only for functional micro-surfaces (chips, tracks, code blocks).
+ */
 export const LIGHT_UI: UiColors = {
   isDark: false,
-  bg: '#F2F2F7',
+  bg: '#FFFFFF',
   surface: '#FFFFFF',
-  surfaceElevated: '#EDEDF2',
-  border: '#E3E3E8',
-  borderStrong: '#C7C7CC',
-  text: '#1D1D1F',
-  textSecondary: '#3A3A3C',
-  textMuted: '#6E6E73',
-  primary: '#0071E3',
-  primarySoft: 'rgba(0,113,227,0.10)',
+  surfaceElevated: '#F4F7FB',
+  surfaceSubtle: '#F8FAFC',
+  border: '#DCE3EE',
+  borderDivider: '#E8EDF5',
+  borderStrong: '#C4CEDD',
+  text: '#0F172A',
+  textSecondary: '#334155',
+  textMuted: '#475569',
+  primary: '#1D5BFF',
+  primarySoft: '#EEF4FF',
+  primaryBorder: '#B7D0FF',
   onPrimary: '#FFFFFF',
   success: '#047857',
-  successSoft: 'rgba(5,150,105,0.12)',
-  warning: '#A35B00',
-  warningSoft: 'rgba(217,119,6,0.12)',
+  successSoft: '#ECFDF5',
+  successBorder: '#86E7BC',
+  warning: '#92400E',
+  warningSoft: '#FFF8EB',
+  warningBorder: '#FBCC7A',
   onWarning: '#FFFFFF',
-  danger: '#BE2032',
-  dangerSoft: 'rgba(220,38,38,0.10)',
-  codeBg: '#F5F5F7',
-  codeText: '#1D1D1F',
-  scrim: 'rgba(0,0,0,0.25)',
-  tabBarBg: '#F9F9FB',
-  tabActiveBg: 'rgba(0,113,227,0.10)',
-  diffAddBg: 'rgba(22,163,74,0.12)',
-  diffAddText: '#166534',
-  diffDelBg: 'rgba(220,38,38,0.12)',
-  diffDelText: '#991B1B',
-  accentText: '#0066CC',
+  danger: '#C81E3A',
+  dangerSoft: '#FFF1F2',
+  dangerBorder: '#FDA4AF',
+  codeBg: '#F4F7FB',
+  codeText: '#1E293B',
+  scrim: 'rgba(15,23,42,0.38)',
+  tabBarBg: '#FFFFFF',
+  tabActiveBg: '#EEF4FF',
+  diffAddBg: 'rgba(5,150,105,0.10)',
+  diffAddText: '#065F46',
+  diffDelBg: 'rgba(225,29,72,0.10)',
+  diffDelText: '#9F1239',
+  accentText: '#1546DB',
 };
 
 export function resolveUiPalette(

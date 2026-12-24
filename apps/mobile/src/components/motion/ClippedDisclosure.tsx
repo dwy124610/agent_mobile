@@ -8,7 +8,13 @@ import Animated, {
 } from 'react-native-reanimated';
 import { DURATION, EASE } from '../../motion';
 
-export function ClippedDisclosure({ expanded, reducedMotion, testID, contentStyle, children }: {
+export const ClippedDisclosure = React.memo(function ClippedDisclosure({
+  expanded,
+  reducedMotion,
+  testID,
+  contentStyle,
+  children,
+}: {
   expanded: boolean;
   reducedMotion: boolean;
   testID?: string;
@@ -16,23 +22,39 @@ export function ClippedDisclosure({ expanded, reducedMotion, testID, contentStyl
   children: React.ReactNode;
 }) {
   const height = useSharedValue(0);
-  // Only the clip height changes. Siblings follow normal layout without a
-  // second spring and the absolutely positioned content measures at full size.
+  // Only the clip height changes (180ms yt-erp collapsible contract).
   const progress = useDerivedValue(() => {
     const target = expanded ? 1 : 0;
-    return reducedMotion ? target : withTiming(target, { duration: DURATION.fast, easing: EASE.standard });
+    return reducedMotion
+      ? target
+      : withTiming(target, { duration: DURATION.base, easing: EASE.standard });
   });
-  const animatedClip = useAnimatedStyle(() => ({ height: height.value * progress.value }));
+  const animatedClip = useAnimatedStyle(() => ({
+    height: height.value * progress.value,
+    opacity: progress.value,
+  }));
   return (
-    <Animated.View style={[styles.clip, animatedClip]} pointerEvents={expanded ? 'auto' : 'none'}
-      accessibilityElementsHidden={!expanded} importantForAccessibility={expanded ? 'auto' : 'no-hide-descendants'}>
-      <View style={[styles.measure, contentStyle]} testID={testID}
-        onLayout={event => { height.value = event.nativeEvent.layout.height; }}>
+    <Animated.View
+      style={[styles.clip, animatedClip]}
+      pointerEvents={expanded ? 'auto' : 'none'}
+      accessibilityElementsHidden={!expanded}
+      importantForAccessibility={expanded ? 'auto' : 'no-hide-descendants'}
+    >
+      <View
+        style={[styles.measure, contentStyle]}
+        testID={testID}
+        onLayout={(event) => {
+          const next = event.nativeEvent.layout.height;
+          if (Math.abs(height.value - next) > 0.5) {
+            height.value = next;
+          }
+        }}
+      >
         {children}
       </View>
     </Animated.View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   clip: { overflow: 'hidden' },

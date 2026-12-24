@@ -57,6 +57,15 @@ export const ed25519PublicFromPrivate = (privateKey: string): string =>
 export const hostIdFromSigningPubKey = (signingPublicKey: string): string =>
   encodeBase64Url(sha256(domainTag('host-id', signingPublicKey))).slice(0, 28);
 
+/** Stable RFC 4122 UUID used to bind an Apple subscription to a relay host. */
+export function appAccountTokenForHost(hostId: string): string {
+  const bytes = sha256(domainTag('app-account', hostId));
+  bytes[6] = (bytes[6]! & 0x0f) | 0x50;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = Array.from(bytes.subarray(0, 16), (value) => value.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 export function deriveSessionKey(
   myPrivateKey: string,
   peerPublicKey: string,

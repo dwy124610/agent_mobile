@@ -9,6 +9,7 @@
     "bundle": "bun build src/cli.ts --target=bun --outfile=dist/relay.js"
   },
   "dependencies": {
-    "@agent-mobile/protocol": "workspace:*"
+    "@agent-mobile/protocol": "workspace:*",
+    "@apple/app-store-server-library": "4.0.0"
   }
 }
