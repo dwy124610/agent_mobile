@@ -1,17 +1,19 @@
 # 移动端本地验收记录
 
-# 当前前端视觉与渲染性能优化状态（2026-12-25 +0800）
+# 当前前端视觉与渲染性能优化状态（2026-12-25 07:48 +0800）
 
-本轮对标 `yt-erp` 视觉、布局与动效契约（Cool Slate + Royal Cobalt，纯白统一画布 + 1px 细边微影卡片 + 清晰短距动效），全面升级了 PC 本机控制台、官网安装页、本地下载页与移动端全部页面，并完成了亚 10ms 交互渲染优化。工作区修改尚未提交。
+本轮对标 `yt-erp` 视觉、布局与动效契约（Cool Slate + Royal Cobalt，纯白统一画布 + 1px 细边微影卡片 + 清晰短距动效），全面升级了 PC 本机控制台、官网安装页、本地下载页与移动端全部页面，并完成了亚 10ms 交互渲染优化。构建源码已提交推送至 `origin/main`（`58324163e0dd698f2e71cbc8fd7d4f354fb4e57c`），iOS `1.0.25 (29)` 已完成签名归档、TestFlight 上传与 App Store Connect API 独立核验。
 
 | 平台 | 当前状态 | 核验结果 |
 | --- | --- | --- |
-| PC 端（控制台 / 官网 / 本地下载页） | 已完成源码升级并重编 Bundle | `bun run build:host`、`bun run build:relay`、`bun run test:browser` 通过；Playwright Chrome 实测关键交互（页签切换 p95 `0.3ms`、连接模式切换 `0.2ms`、主题切换 `0.1ms`、教程弹窗开合与切页 `4.9ms`、脚本搜索过滤 `0.2ms`、终端展开/收起 `0.0ms`、Agent 乐观切换 `0.0ms`）全部 `<10ms`，桌面 `1440px` 与移动 `390px` 截图视觉核验通过。 |
-| 移动端 JS / TypeScript 源码 | `1.0.25`（未递增版本号 / 未重新打原生包） | `tsc --noEmit`（根仓 + `apps/mobile`）、全仓 77 项 Bun 测试与 `npx expo export --platform ios`（1535 模块 Hermes `.hbc` 打包）通过。 |
-| Android 原生包 | **未构建包含本次 UI 升级的新 APK** | 既有 `dist/mobile-local/agent-mobile-1.0.25-22.apk`（SHA-256 `25d701be51db21df4c38f99638da2abda584dd62baf8c9c6518ead57ed84e0a0`，正式证书 `9d3d75d8a331033cd366b315e9a7e456d6a5642c0fc4f5935074edf9e35badf2`）构建于 2026-12-22，**不含本轮前端升级**，未将其复标为新版产物，也未改动本地下载页。待确认后按 `apps/mobile/app.json` 递增 `versionCode` 重新签名构建与模拟器真入口验收。 |
-| iOS / TestFlight | **未归档、未上传包含本次 UI 升级的新构建** | 上次独立核实（2026-12-22）的 TestFlight `1.0.25 (28)`（`VALID` / `IN_BETA_TESTING`）**不含本轮前端升级**；本轮未重新调用 App Store Connect API 核验实时状态，也未上传或发布新构建。 |
+| PC 端（控制台 / 官网 / 本地下载页） | 已完成源码升级并重编 Bundle（`5832416`） | `bun run check`（`tsc --noEmit` + 77 项 Bun 测试 / 602 断言 + `build:host` + `build:relay`）与 `bun run test:browser` 全部通过；Playwright Chrome 实测关键交互（页签切换 p95 `0.3ms`、连接模式切换 `0.2ms`、主题切换 `0.1ms`、教程弹窗开合与切页 `4.9ms`、脚本搜索过滤 `0.2ms`、终端展开/收起 `0.0ms`、Agent 乐观切换 `0.0ms`）全部 `<10ms`，桌面 `1440px` 与移动 `390px` 截图视觉核验通过。 |
+| iOS / TestFlight | **`1.0.25 (29)` · 已启用内部测试** | `xin.dwy520ryj.agentmobile`（arm64 Release），基于 `58324163e0dd698f2e71cbc8fd7d4f354fb4e57c` 归档至 `apps/mobile/ios/build/AgentMobile-1.0.25-b29.xcarchive`（`CFBundleShortVersionString=1.0.25`、`CFBundleVersion=29`，含 `AgentMobile.app.dSYM` 及 7 个框架 dSYM，`codesign --verify --deep --strict` 通过）。导出 IPA `apps/mobile/ios/build/export-1.0.25-b29/AgentMobile.ipa`（`20,207,614` 字节，SHA-256 `ac35c2447748d6938bb911ad8868056e5339e7ffbe8da6f4a8de5d93654d0711`，原有 `iOS Distribution` 证书 SHA-1 `A6C82AC93770BB2EF8735AB752BE130E26E29555`，团队 `UUH2XCRF4Y`，`testFlightInternalTestingOnly=true`）。2026-12-25 07:48:34 +0800 经 App Store Connect API（App ID `6848520626`）独立核实：`buildId=1779d6d5-4f9d-41c8-821a-2fdaf28fdb9a`，`uploadedDate=2026-12-24T15:46:23-08:00`，`expirationDate=2027-03-24T16:46:23-07:00`，`processingState=VALID`，`expired=false`，`internalBuildState=IN_BETA_TESTING`，`externalBuildState=NOT_APPLICABLE`，`autoNotifyEnabled=true`，已自动关联「内部测试组」（`hasAccessToAllBuilds=true`）。未变更测试组，未提交外部测试或 App Store 公开审核。 |
+| Android 原生包 | **未构建包含本次 UI 升级的新 APK** | 既有 `dist/mobile-local/agent-mobile-1.0.25-22.apk`（SHA-256 `25d701be51db21df4c38f99638da2abda584dd62baf8c9c6518ead57ed84e0a0`，正式证书 `9d3d75d8a331033cd366b315e9a7e456d6a5642c0fc4f5935074edf9e35badf2`）构建于 2026-12-22，**不含 `5832416` 前端升级**，未将其复标为新版产物。待需要发 Android 包时再按 `apps/mobile/app.json` 递增 `versionCode` 重新签名构建与模拟器真入口验收。 |
+| 本地下载页 | 当前未运行常驻服务（`:45981` 未监听） | 本轮仅发 iOS TestFlight，未启动或对外展示含旧 Android 包的本地下载页；启动时需显式使用 `AM_SUPPORT_QR`（不入库）并仅绑定私网接口，iOS 文案保持“添加客服，申请加入 TestFlight”。 |
 
-源码基线为 `c97380f24e2bf353e202808245dffd66cd45d571`（含既有未提交修改与本轮前端升级）。
+- **验证边界**：`1.0.25 (29)` 已完成编译、原生签名、dSYM 生成、IPA 导出与 TestFlight 内部测试状态独立 API 核验；真机上的实际 UI 观感、手势/键盘滚动、配对重连、权限弹窗及真实 Apple IAP 订阅尚未在实体 iPhone 上人工复核。
+
+源码基线为 `58324163e0dd698f2e71cbc8fd7d4f354fb4e57c`（`origin/main`）。
 
 # 当前连接修复状态（2026-12-22 10:06 +0800）
 
